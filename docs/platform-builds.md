@@ -44,3 +44,12 @@ The `ios.yml` workflow builds a simulator app only; it does not produce a signed
 ## Current mobile limitations
 
 The first native mobile build is a development port of the shared workspace, not a completed mobile release. Remote Hermes connections require HTTPS and the gateway's authentication. Local Unix gateway discovery is a desktop-only workflow. Persistent mobile credential storage currently returns an explicit unsupported error: disable **Remember** when connecting and re-enter the token after app restarts. Push delivery, mobile lifecycle/reconnection qualification, voice, native sharing/download behavior, and real-device computer gestures remain work to complete. Do not treat responsive browser tests as native iOS/Android qualification.
+
+## Verified packaging — 14 November 2026
+
+- [Desktop build 43554799647](https://github.com/Browny01/bridge-agents/actions/runs/43554799647) passed for Linux x86_64, Windows x64, macOS Apple Silicon, and macOS Intel. Bundles were downloaded and collected in the ignored `artifacts/0.1.0/installers` directory.
+- Android ARM64 optimized APK built locally, with Bridge launcher/adaptive assets verified inside the APK. Its development signature passed Android `apksigner` verification (v2/v3); the APK is approximately 30 MiB. This is suitable for personal sideload testing, not store distribution.
+- [iOS simulator build 43554826933](https://github.com/Browny01/bridge-agents/actions/runs/43554826933) passed. A follow-up build applies Bridge assets after generating the native project.
+- Physical iPhone provisioning is pending: T3 could see the linked Mac but denied creating its project because the calling thread lacked the required full-access permission. Register the private repository as a project on that Mac, or enable the required T3 access before continuing.
+
+Successful packaging does not establish runtime correctness on physical devices. No paid signing, notarization, App Store, or Play Store release was performed.
