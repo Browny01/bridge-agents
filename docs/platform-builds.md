@@ -49,7 +49,7 @@ The first native mobile build is a development port of the shared workspace, not
 
 - [Desktop build 43554799647](https://github.com/Browny01/bridge-agents/actions/runs/43554799647) passed for Linux x86_64, Windows x64, macOS Apple Silicon, and macOS Intel. Bundles were downloaded and collected in the ignored `artifacts/0.1.0/installers` directory.
 - Android ARM64 optimized APK built locally, with Bridge launcher/adaptive assets verified inside the APK. Its development signature passed Android `apksigner` verification (v2/v3); the APK is approximately 30 MiB. This is suitable for personal sideload testing, not store distribution.
-- [iOS simulator build 43554826933](https://github.com/Browny01/bridge-agents/actions/runs/43554826933) passed. A follow-up build applies Bridge assets after generating the native project.
+- [iOS simulator build 43578527645](https://github.com/Browny01/bridge-agents/actions/runs/43578527645) passed, including Bridge assets applied after generating the native project.
 - Physical iPhone provisioning is pending: T3 could see the linked Mac but denied creating its project because the calling thread lacked the required full-access permission. Register the private repository as a project on that Mac, or enable the required T3 access before continuing.
 
 Successful packaging does not establish runtime correctness on physical devices. No paid signing, notarization, App Store, or Play Store release was performed.
