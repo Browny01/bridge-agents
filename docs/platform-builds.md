@@ -53,3 +53,12 @@ The first native mobile build is a development port of the shared workspace, not
 - Physical iPhone provisioning is pending: T3 could see the linked Mac but denied creating its project because the calling thread lacked the required full-access permission. Register the private repository as a project on that Mac, or enable the required T3 access before continuing.
 
 Successful packaging does not establish runtime correctness on physical devices. No paid signing, notarization, App Store, or Play Store release was performed.
+
+## Hosted iPhone verification — 14 November 2026
+
+[Run 43578924230](https://github.com/Browny01/bridge-agents/actions/runs/43578924230) passed both iOS jobs without the linked Mac or Apple credentials:
+
+- Optimized unsigned physical-device IPA: 19 MiB, ARM64 Mach-O executable, `iPhoneOS` platform, minimum iOS 15.0, bundle identifier `org.orbit.agent`. No provisioning profile is embedded. The IPA and its checksum are included in the private draft release.
+- Simulator startup: installed, launched, remained alive for 15 seconds, and shut down cleanly. The captured screenshot was inspected and shows the rendered Bridge welcome screen, logo, navigation, connect button, and composer. Evidence is available in the run's `bridge-ios-simulator-launch-evidence` artifact.
+
+This verifies compilation and initial simulator rendering only. Authenticated chat, remote computer control, permissions, suspend/resume, and real-device behavior remain unverified on iOS. Signing and physical iPhone installation remain pending.
