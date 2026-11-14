@@ -1,4 +1,4 @@
-name: iOS simulator development build
+name: iOS development builds
 on:
   workflow_dispatch:
 permissions:
@@ -20,6 +20,30 @@ jobs:
       - run: npm run tauri -- ios init --ci
       - run: npm run tauri -- icon ../../assets/bridge-icon.png
       - run: npm run tauri -- ios build --debug --target aarch64-sim
+      - name: Launch on iPhone simulator
+        run: |
+          set -euo pipefail
+          app=$(find apps/bridge/src-tauri/gen/apple/build -type d -name '*.app' -print -quit)
+          test -n "$app"
+          device=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(v["udid"] for k,vs in d["devices"].items() if "iOS" in k for v in vs if "iPhone" in v["name"]))')
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$app"
+          xcrun simctl launch "$device" org.orbit.agent | tee simulator-launch.txt
+          pid=$(awk '/org.orbit.agent:/ {print $NF}' simulator-launch.txt)
+          test -n "$pid"
+          sleep 15
+          kill -0 "$pid"
+          xcrun simctl io "$device" screenshot Bridge-ios-simulator.png
+          xcrun simctl terminate "$device" org.orbit.agent
+          xcrun simctl shutdown "$device"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bridge-ios-simulator-launch-evidence
+          path: |
+            simulator-launch.txt
+            Bridge-ios-simulator.png
       - name: Preserve simulator app bundle
         run: |
           app=$(find apps/bridge/src-tauri/gen/apple/build -type d -name '*.app' -print -quit)
@@ -29,4 +53,31 @@ jobs:
         with:
           name: bridge-ios-simulator-only
           path: Bridge-ios-simulator.zip
+          if-no-files-found: error
+
+  iphone:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - run: brew install xcodegen
+      - run: npm ci
+      - run: npm run tauri -- ios init --ci
+      - run: npm run tauri -- icon ../../assets/bridge-icon.png
+      - run: npm run tauri -- ios build --target aarch64 --no-sign
+      - name: Collect unsigned iPhone package
+        run: |
+          ipa=$(find apps/bridge/src-tauri/gen/apple/build -type f -name '*.ipa' -print -quit)
+          test -n "$ipa"
+          cp "$ipa" Bridge-iphone-UNSIGNED.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bridge-iphone-unsigned-requires-provisioning
+          path: Bridge-iphone-UNSIGNED.ipa
           if-no-files-found: error
