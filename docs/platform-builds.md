@@ -39,7 +39,7 @@ npm run tauri -- ios dev --open
 
 Select your Apple Personal Team and connected iPhone in Xcode. A physical-device app must be provisioned for that device; an unsigned archive is not installable. See [iPhone development](iphone-development.md) for free-account constraints. Release archives use `npm run tauri -- ios build` with an appropriate signing setup.
 
-The `ios.yml` workflow builds a simulator app only; it does not produce a signed, installable iPhone IPA.
+The `ios.yml` workflow builds and smoke-tests a simulator app, and separately produces an unsigned ARM64 iPhone IPA. The IPA still needs signing and device provisioning before installation. Neither job uses your linked Mac or Apple credentials.
 
 ## Current mobile limitations
 
