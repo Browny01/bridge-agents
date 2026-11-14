@@ -12,7 +12,7 @@ npm run check
 npm run tauri -- build
 ```
 
-Build on the target OS. macOS requires full Xcode; Windows requires Microsoft C++ Build Tools and WebView2. The manually dispatched `build.yml` workflow produces unsigned Linux, Windows x64, macOS Apple Silicon, and macOS Intel bundles. A workflow file is not a completed build: this workspace currently has no Git remote, so hosted jobs cannot yet be dispatched.
+Build on the target OS. macOS requires full Xcode; Windows requires Microsoft C++ Build Tools and WebView2. The manually dispatched `build.yml` workflow produces unsigned Linux, Windows x64, macOS Apple Silicon, and macOS Intel bundles. Hosted workflows run in the private `Browny01/bridge-agents` repository. A workflow definition is not proof of a successful build; check each run before distributing artifacts.
 
 ## Android development build
 
@@ -36,6 +36,8 @@ npm run tauri -- ios dev --open
 ```
 
 Select your Apple Personal Team and connected iPhone in Xcode. A physical-device app must be provisioned for that device; an unsigned archive is not installable. See [iPhone development](iphone-development.md) for free-account constraints. Release archives use `npm run tauri -- ios build` with an appropriate signing setup.
+
+The `ios.yml` workflow builds a simulator app only; it does not produce a signed, installable iPhone IPA.
 
 ## Current mobile limitations
 

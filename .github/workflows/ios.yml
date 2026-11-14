@@ -1,0 +1,31 @@
+name: iOS simulator development build
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+      - run: brew install xcodegen
+      - run: npm ci
+      - run: npm run tauri -- ios init --ci
+      - run: npm run tauri -- ios build --debug --target aarch64-sim
+      - name: Preserve simulator app bundle
+        run: |
+          app=$(find apps/bridge/src-tauri/gen/apple/build -type d -name '*.app' -print -quit)
+          test -n "$app"
+          ditto -c -k --sequesterRsrc --keepParent "$app" Bridge-ios-simulator.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bridge-ios-simulator-only
+          path: Bridge-ios-simulator.zip
+          if-no-files-found: error
