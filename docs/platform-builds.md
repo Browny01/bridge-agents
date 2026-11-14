@@ -20,6 +20,7 @@ Install Java 21, Android command-line tools, SDK/build tools matching the genera
 
 ```sh
 npm run tauri -- android init --ci --skip-targets-install
+npm run tauri -- icon ../../assets/bridge-icon.png
 npm run tauri -- android build --debug --target aarch64 --apk
 ```
 
@@ -32,6 +33,7 @@ On a Mac with full Xcode and the Tauri iOS prerequisites:
 ```sh
 npm ci
 npm run tauri -- ios init
+npm run tauri -- icon ../../assets/bridge-icon.png
 npm run tauri -- ios dev --open
 ```
 
