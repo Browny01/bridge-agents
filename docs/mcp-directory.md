@@ -1,0 +1,7 @@
+# Plugin directory
+
+Bridge bundles a searchable snapshot of all active latest-version entries returned by the [official MCP Registry API](https://github.com/modelcontextprotocol/registry/blob/main/docs/reference/api/official-registry-api.md). The popup initially loads a small featured catalog; searching or selecting All servers loads the full directory on demand and renders results in batches. No credentials or network connection to third-party publishers are needed to browse. Listing is not an endorsement or security review.
+
+Refresh from the repository root with `python scripts/refresh-mcp-directory.py`, then `python scripts/refresh-mcp-logos.py` (Python Pillow required for image conversion). Review the resulting metadata and attribution before shipping. The directory timestamp is displayed in the popup. Refreshing is a maintainer action, not a background poll on user devices.
+
+Selecting a listing prefills its HTTPS streamable-HTTP endpoint or npm/PyPI command and declared environment variables. Users review and submit configuration through the existing authenticated Hermes MCP API. Credentials, local runtime prerequisites, OAuth, unsupported transports and server-specific setup remain requirements of each publisher; directory entries are not promised as one-click installations. Missing logo artwork uses a neutral plug icon. Available artwork from trusted GitHub image hosts and featured publisher avatars is cached locally; publisher avatars identify the publisher rather than implying an official product logo.

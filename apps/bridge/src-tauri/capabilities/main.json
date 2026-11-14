@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "Only the bundled Bridge UI can access scoped agent connections.",
+  "windows": ["main"],
+  "permissions": ["core:default", "agent-transport"]
+}

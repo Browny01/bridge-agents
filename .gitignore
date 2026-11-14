@@ -1,0 +1,12 @@
+node_modules/
+dist/
+target/
+.env
+.env.*
+*.log
+apps/bridge/src-tauri/gen/
+.DS_Store
+test-results/
+playwright-report/
+
+artifacts/

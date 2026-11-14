@@ -1,0 +1,884 @@
+import { expect, test, type Page } from '@playwright/test';
+
+async function bots(page: Page) {
+  // Test-only data injected into the real UI; no fixture content is bundled with Bridge.
+  await page.evaluate(async () => {
+    const source = '/src/lib/store.ts';
+    const { useBridge } = await import(source);
+    const profiles = [
+      {
+        id: 'chief',
+        name: 'Chief of Staff',
+        preview: 'The release notes are ready.',
+        sessionId: 'chief-chat',
+        lastActive: 1794396840,
+      },
+      {
+        id: 'research',
+        name: 'Research',
+        preview: 'I found three useful references.',
+        sessionId: 'research-chat',
+      },
+      {
+        id: 'inbox',
+        name: 'Inbox Manager',
+        preview: 'Your inbox is up to date.',
+        sessionId: 'inbox-chat',
+      },
+    ];
+    const conversations = {
+      'chief-chat': {
+        messages: [
+          { id: '1', role: 'user', content: 'What’s the latest on the release?' },
+          {
+            id: '2',
+            role: 'assistant',
+            content: 'The desktop build is ready. I’ve also collected the remaining mobile checks.',
+          },
+          {
+            id: '3',
+            role: 'assistant',
+            content:
+              'The release notes include the new bot sidebar, conversation history, and computer controls.',
+          },
+          { id: '4', role: 'user', content: 'Great. Let’s review the notes before publishing.' },
+          {
+            id: '5',
+            role: 'assistant',
+            content: 'Ready when you are. We can work through them together.',
+          },
+        ],
+        running: false,
+        approvals: [],
+      },
+      'research-chat': {
+        messages: [{ id: 'r', role: 'assistant', content: 'I found three useful references.' }],
+        running: false,
+        approvals: [],
+      },
+    };
+    useBridge.setState({
+      status: 'connected',
+      profile: 'chief',
+      profiles,
+      activeId: 'chief-chat',
+      conversations,
+      sessions: [{ id: 'chief-chat', title: 'Release planning', startedAt: 1794396840 }],
+      provider: {
+        capabilities: { attachments: true },
+        models: async () => ({
+          providers: [
+            {
+              id: 'connected',
+              name: 'My provider',
+              connected: true,
+              models: ['model-one', 'model-two'],
+            },
+          ],
+        }),
+        readArtifact: async () =>
+          'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jv1sAAAAASUVORK5CYII=',
+        management: {
+          read: async (section: string) =>
+            section === 'tasks'
+              ? { jobs: [] }
+              : section === 'capabilities'
+                ? {
+                    skills: [{ name: 'research', enabled: true, description: 'Research skill' }],
+                    toolsets: [],
+                  }
+                : {},
+          write: async () => ({ ok: true }),
+        },
+        profiles: async () => profiles,
+        describeProfile: async () => ({
+          description: 'Test description',
+          soul: 'Be concise',
+          model: '',
+          provider: '',
+        }),
+        configureProfile: async (id: string, settings: { title: string }) => {
+          const p = profiles.find((p) => p.id === id);
+          if (p) p.name = settings.title;
+        },
+        createProfile: async (name: string) => {
+          profiles.push({ id: name, name, preview: '', sessionId: '' });
+          return { id: name, warnings: [] };
+        },
+        sessions: async (profile: string) =>
+          Object.hasOwn(conversations, `${profile}-chat`)
+            ? [{ id: `${profile}-chat`, title: 'Conversation', startedAt: 1794396840 }]
+            : [],
+        resume: async (id: keyof typeof conversations) => ({ id, ...conversations[id] }),
+        subscribe: () => () => {},
+        computer: {
+          status: async () => ({
+            supported: true,
+            installed: false,
+            running: false,
+            missing: [],
+            lease: { holder: 'agent', epoch: 0 },
+          }),
+        },
+      },
+    });
+  });
+}
+
+test('Bridge onboarding, settings, theme, and honest browser connection state', async ({
+  page,
+}, info) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto('/');
+  await expect(page).toHaveTitle('Bridge');
+  await expect(page.getByRole('heading', { name: 'Welcome to Bridge' })).toBeVisible();
+  await page.locator('.welcome').getByRole('button', { name: 'Connect your first bot' }).click();
+  await expect(page.getByText('You’re in the browser preview.')).toBeVisible();
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click();
+  await page.getByRole('button', { name: 'Light', exact: true }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await page.getByRole('button', { name: 'Dark', exact: true }).click();
+  await page.getByRole('button', { name: 'Connections', exact: true }).click();
+  await page.getByRole('button', { name: 'Connect local Hermes' }).click();
+  await expect(
+    page.getByRole('alert').filter({ hasText: 'Open Bridge with npm run tauri dev' }).first(),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Close settings' }).click();
+  await page.getByRole('button', { name: 'Dismiss error' }).click();
+  await page.screenshot({ path: `test-results/${info.project.name}-disconnected.png` });
+  expect(errors).toEqual([]);
+});
+
+test('bot-only sidebar, filtering, session switching, creation, and footer actions', async ({
+  page,
+}, info) => {
+  await page.goto('/');
+  await bots(page);
+  if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Show bots' }).click();
+  const sidebar = page.getByRole('complementary', { name: 'Bots', exact: true });
+  await expect(sidebar.getByRole('button', { name: 'Plugins', exact: true })).toBeVisible();
+  await expect(sidebar.getByRole('button', { name: 'Settings', exact: true })).toBeVisible();
+  await sidebar.getByRole('textbox', { name: 'Search bots' }).fill('research');
+  await expect(sidebar.locator('.bot-row')).toHaveCount(1);
+  await sidebar.locator('.bot-row').click();
+  await expect(page.locator('.chat-header')).toContainText('Research');
+  await expect(page.locator('.message-content')).toHaveText('I found three useful references.');
+  if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Show bots' }).click();
+  await sidebar.getByRole('textbox', { name: 'Search bots' }).fill('');
+  await sidebar.getByRole('button', { name: 'Plugins', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Plugins' })).toBeVisible();
+  await page.getByRole('button', { name: 'Close plugins' }).click();
+  await sidebar.getByRole('button', { name: 'Add bot or group', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'New bot', exact: true }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.getByRole('textbox', { name: 'Name', exact: true }).fill('planner');
+  await page.getByRole('button', { name: 'Create bot', exact: true }).click();
+  await expect(page.getByRole('dialog')).not.toBeVisible();
+  await expect(page.locator('.chat-header')).toContainText('planner');
+  await expect(page.getByText('Start a conversation.', { exact: true })).toBeVisible();
+});
+
+test('reference layout, bubbles, composer, details, themes and history', async ({ page }, info) => {
+  await page.goto('/');
+  await bots(page);
+  await expect(page.locator('.message-content')).toHaveCount(5);
+  if (info.project.name === 'desktop') {
+    await expect(page.getByRole('complementary', { name: 'Bot details' })).toBeVisible();
+    const resize = page.getByRole('separator', { name: 'Resize bot details' });
+    await resize.focus();
+    await page.keyboard.press('ArrowLeft');
+    await expect(resize).toHaveAttribute('aria-valuenow', '460');
+  } else {
+    await page.getByRole('button', { name: 'Show bot details' }).click();
+  }
+  await expect(page.getByRole('heading', { name: 'Routines' })).toBeVisible();
+  await page.getByRole('button', { name: 'Close bot details' }).click();
+  await page.getByRole('button', { name: 'Message options' }).click();
+  await page.getByRole('menuitem', { name: 'Choose model' }).click();
+  await expect(page.getByRole('combobox', { name: 'Connected provider' })).toBeVisible();
+  await page.getByRole('button', { name: 'Done', exact: true }).click();
+  await page.keyboard.press('Control+k');
+  await page.getByPlaceholder('Search conversations and actions').fill('new conversation');
+  await page.getByRole('button', { name: 'New conversation', exact: true }).click();
+  await expect(page.getByText('Start a conversation.', { exact: true })).toBeVisible();
+  await bots(page);
+  if (info.project.name === 'desktop')
+    await page.getByRole('button', { name: 'Show bot details' }).click();
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate(async (theme) => {
+      const source = '/src/lib/store.ts';
+      const { useBridge } = await import(source);
+      useBridge.getState().setTheme(theme);
+    }, theme);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    await page.screenshot({ path: `test-results/${info.project.name}-${theme}-chat.png` });
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('legacy device preferences survive the Bridge rename', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('orbit.theme', 'light');
+    localStorage.setItem(
+      'orbit.connections.v1',
+      JSON.stringify([
+        { id: 'old', name: 'Saved Hermes', provider: 'hermes', url: 'https://hermes.example.com' },
+      ]),
+    );
+  });
+  await page.goto('/');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await page.locator('.welcome').getByRole('button', { name: 'Connect your first bot' }).click();
+  await expect(page.getByText('Saved Hermes', { exact: true })).toBeVisible();
+});
+
+test('existing bots can be customized and saved through their provider', async ({ page }) => {
+  await page.goto('/');
+  await bots(page);
+  await page.getByRole('button', { name: 'Conversation options' }).click();
+  await page.getByRole('menuitem', { name: 'Customize bot', exact: true }).click();
+  const editor = page.getByRole('dialog');
+  await expect(editor.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue(
+    'Test description',
+  );
+  await editor.getByRole('textbox', { name: 'Display name', exact: true }).fill('My Chief');
+  await editor.getByRole('combobox', { name: 'Shape', exact: true }).selectOption('triangle');
+  await editor.getByRole('button', { name: 'Save changes', exact: true }).click();
+  await expect(editor).not.toBeVisible();
+  await expect(page.locator('.chat-header')).toContainText('My Chief');
+});
+
+test('settings are a page with saved scaling and streaming preferences', async ({ page }, info) => {
+  await page.goto('/');
+  await bots(page);
+  if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Show bots' }).click();
+  await page
+    .getByRole('complementary', { name: 'Bots', exact: true })
+    .getByRole('button', { name: 'Settings', exact: true })
+    .click();
+  await expect(page.getByRole('region', { name: 'Settings page' })).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'Stream response text', exact: true }).uncheck();
+  await page.getByRole('slider', { name: 'Interface size', exact: true }).fill('1.1');
+  await page.reload();
+  await page.evaluate(async () => {
+    const path = '/src/lib/store.ts';
+    const { useBridge } = await import(path);
+    useBridge.setState({ settings: true, settingsSection: 'appearance' });
+  });
+  await expect(
+    page.getByRole('checkbox', { name: 'Stream response text', exact: true }),
+  ).not.toBeChecked();
+  await expect(page.getByRole('slider', { name: 'Interface size', exact: true })).toHaveValue(
+    '1.1',
+  );
+  await page.screenshot({ path: `test-results/${info.project.name}-settings-page.png` });
+});
+test('connected model inventory and generated images are available in chat', async ({ page }) => {
+  await page.goto('/');
+  await bots(page);
+  await page.getByRole('button', { name: 'Message options' }).click();
+  await page.getByRole('menuitem', { name: 'Choose model' }).click();
+  await page.getByRole('combobox', { name: 'Connected provider' }).click();
+  await page.getByRole('menuitem', { name: 'My provider' }).click();
+  await page.getByRole('combobox', { name: 'Available model' }).click();
+  await expect(page.getByRole('menuitem', { name: 'model-two' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Done', exact: true }).click();
+  await page.evaluate(async () => {
+    const path = '/src/lib/store.ts';
+    const { useBridge } = await import(path);
+    useBridge.setState({
+      conversations: {
+        'chief-chat': {
+          messages: [
+            {
+              id: 'image',
+              role: 'assistant',
+              content: 'Here is your image: /workspace/output.png',
+            },
+          ],
+          running: false,
+          approvals: [],
+        },
+      },
+    });
+  });
+
+  await expect(page.locator('.artifact img')).toBeVisible();
+  await page.getByRole('button', { name: 'Enlarge output.png' }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+});
+test('working status uses the selected bot identity', async ({ page }) => {
+  await page.goto('/');
+  await bots(page);
+  await page.evaluate(async () => {
+    const path = '/src/lib/store.ts';
+    const { useBridge } = await import(path);
+    useBridge.setState({
+      conversations: { 'chief-chat': { messages: [], running: true, approvals: [] } },
+    });
+  });
+  await expect(page.getByRole('status')).toContainText('Chief of Staff is working');
+  await expect(page.locator('.bot-working .bot-avatar')).toBeVisible();
+});
+
+test('floating menus stay anchored at every interface scale', async ({ page }, info) => {
+  await page.goto('/');
+  await bots(page);
+  for (const scale of [0.75, 1, 1.5]) {
+    await page.evaluate(async (scale) => {
+      const path = '/src/lib/preferences.ts';
+      const { usePreferences } = await import(path);
+      usePreferences.setState({ scale });
+    }, scale);
+    const trigger = page.getByRole('button', { name: 'Message options', exact: true });
+    await trigger.click();
+    const menu = page.getByRole('menu');
+    await expect(menu).toBeVisible();
+    const a = await page.locator('.composer-plus').boundingBox(),
+      b = await menu.boundingBox();
+    expect(Math.abs(b!.y + b!.height - a!.y)).toBeLessThan(20);
+    expect(Math.abs(b!.x - a!.x)).toBeLessThan(35);
+    await page.keyboard.press('Escape');
+    const headerTrigger = page.locator('[aria-label="Conversation options"]');
+    await headerTrigger.click();
+    const headerBox = await headerTrigger.boundingBox(),
+      dropBox = await page.getByRole('menu').boundingBox();
+    expect(Math.abs(dropBox!.y - headerBox!.y - headerBox!.height)).toBeLessThan(20);
+    // On phones a wide menu shifts inward to stay inside the viewport.
+    expect(dropBox!.x).toBeLessThan(headerBox!.x + headerBox!.width);
+    expect(dropBox!.x + dropBox!.width).toBeGreaterThan(headerBox!.x);
+    expect(dropBox!.x + dropBox!.width).toBeLessThanOrEqual(page.viewportSize()!.width + 1);
+    await page.keyboard.press('Escape');
+  }
+  if (info.project.name === 'desktop') {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByRole('button', { name: 'Appearance', exact: true }).click();
+    const nav = page.getByRole('navigation', { name: 'Settings', exact: true });
+    await expect(nav.locator('button svg')).toHaveCount(10);
+    await page.screenshot({ path: 'test-results/settings-redesign.png' });
+  }
+});
+
+test('plugins directory opens configuration and connected servers', async ({ page }, info) => {
+  await page.goto('/');
+  await bots(page);
+  if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Show bots' }).click();
+  await page.getByRole('button', { name: 'Plugins', exact: true }).click();
+  await expect(page.locator('.plugin-card')).toHaveCount(8);
+  await expect(page.locator('.plugin-card img')).toHaveCount(8);
+  await page.screenshot({ path: `test-results/${info.project.name}-plugins-redesign.png` });
+  await page.getByRole('tab', { name: 'All servers' }).click();
+  await page.getByRole('textbox', { name: 'Search plugins' }).fill('playwright');
+  await expect(page.locator('.plugin-card').first()).toBeVisible();
+  await page.locator('.plugin-card').first().click();
+  await expect(page.getByRole('heading', { name: 'Add MCP server' })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'Name', exact: true })).not.toHaveValue('');
+  await page.getByRole('button', { name: 'Close add mcp server' }).click();
+  await page.getByRole('tab', { name: 'Connected', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'MCP servers', exact: true })).toBeVisible();
+});
+
+test('routine hover actions edit full instructions and pause on Hermes', async ({ page }, info) => {
+  test.skip(info.project.name === 'mobile', 'Inspector is desktop only');
+  await page.goto('/');
+  await bots(page);
+  await page.evaluate(async () => {
+    const path = '/src/lib/store.ts';
+    const { useBridge } = await import(path);
+    const s = useBridge.getState();
+    const job = {
+      id: 'morning',
+      name: 'Morning briefing',
+      schedule: '0 8 * * *',
+      prompt: 'Original full instructions',
+      enabled: true,
+    };
+    useBridge.setState({
+      provider: {
+        ...s.provider,
+        management: {
+          read: async (section: string) => (section === 'tasks' ? { jobs: [job] } : { job }),
+          write: async (action: string, _profile: string, params: Record<string, unknown>) => {
+            if (action === 'tasks.pause') job.enabled = false;
+            if (action === 'tasks.update') Object.assign(job, params);
+            return { ok: true };
+          },
+        },
+      },
+    });
+  });
+  const routine = page.locator('.routine-summary');
+  await expect(routine).toContainText('Morning briefing');
+  await routine.hover();
+  await routine.getByRole('button', { name: 'Edit Morning briefing' }).click();
+  await expect(page.getByRole('textbox', { name: 'Instructions', exact: true })).toHaveValue(
+    'Original full instructions',
+  );
+  await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Daily briefing');
+  await page.getByRole('button', { name: 'Save changes', exact: true }).click();
+  await expect(page.getByRole('dialog')).not.toBeVisible();
+  await routine.hover();
+  await routine.getByRole('button', { name: 'Pause Daily briefing' }).click();
+  await expect(routine).toContainText('Paused');
+});
+
+test('tool activity is compact until execution details are expanded', async ({ page }, info) => {
+  await page.goto('/');
+  await bots(page);
+  await page.evaluate(async () => {
+    const path = '/src/lib/store.ts';
+    const { useBridge } = await import(path);
+    const c = useBridge.getState().conversations['chief-chat'];
+    useBridge.setState({
+      conversations: {
+        'chief-chat': {
+          ...c,
+          messages: [
+            {
+              id: 'tool1',
+              role: 'tool',
+              content: 'Sensitive long execution output remains inside the expanded details',
+              tool: { name: 'web_search', status: 'complete' },
+            },
+            {
+              id: 'tool2',
+              role: 'tool',
+              content: '',
+              tool: { name: 'read_file', status: 'running' },
+            },
+          ],
+        },
+      },
+    });
+  });
+  const tool = page.locator('.tool-result').first();
+  await expect(tool.locator('pre')).not.toBeVisible();
+  await expect(tool.locator('summary')).not.toContainText('Sensitive long');
+  await tool.locator('summary').click();
+  await expect(tool.locator('pre')).toBeVisible();
+  await page.screenshot({ path: `test-results/${info.project.name}-tools-redesign.png` });
+});
+
+test('tool activity can be hidden in Appearance and stays hidden after reload', async ({
+  page,
+}, info) => {
+  await page.goto('/');
+  await bots(page);
+  await page.evaluate(async () => {
+    const path = '/src/lib/store.ts';
+    const { useBridge } = await import(path);
+    const c = useBridge.getState().conversations['chief-chat'];
+    useBridge.setState({
+      conversations: {
+        'chief-chat': {
+          ...c,
+          messages: [
+            {
+              id: 'tool',
+              role: 'tool',
+              content: 'Tool result',
+              tool: { name: 'search', status: 'complete' },
+            },
+            { id: 'reply', role: 'assistant', content: 'Your answer stays visible.' },
+          ],
+        },
+      },
+    });
+  });
+  await expect(page.locator('.tool-result')).toHaveCount(1);
+  if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Show bots' }).click();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click();
+  await page.getByLabel('Show tool activity in chats').uncheck();
+  await page.getByRole('button', { name: 'Close settings' }).click();
+  await expect(page.locator('.tool-result')).toHaveCount(0);
+  await expect(page.getByText('Your answer stays visible.')).toBeVisible();
+  await page.reload();
+  await bots(page);
+  await page.evaluate(async () => {
+    const path = '/src/lib/preferences.ts';
+    const { usePreferences } = await import(path);
+    if (usePreferences.getState().showToolActivity !== false)
+      throw Error('Tool visibility was not saved');
+  });
+});
+
+test('pins bots and filters slash commands only at the start of a message', async ({
+  page,
+}, info) => {
+  await page.goto('/');
+  await bots(page);
+  await page.evaluate(async () => {
+    const path = '/src/lib/store.ts';
+    const { useBridge } = await import(path);
+    const provider = useBridge.getState().provider;
+    useBridge.setState({
+      provider: {
+        ...provider,
+        management: {
+          ...provider.management,
+          read: async (section: string) =>
+            section === 'commands'
+              ? {
+                  pairs: [
+                    ['help', 'Get help'],
+                    ['history', 'Read history'],
+                    ['model', 'Change model'],
+                    ['memory', 'Manage memory'],
+                    ['new', 'New conversation'],
+                  ],
+                }
+              : {},
+        },
+      },
+    });
+  });
+  const composer = page.getByRole('textbox', { name: 'Message your agent' });
+  await composer.fill('/');
+  await expect(page.getByRole('option')).toHaveCount(4);
+  await composer.fill('/mo');
+  await expect(page.getByRole('option')).toHaveCount(1);
+  await expect(page.getByRole('option')).toContainText('Change model');
+  await composer.fill('can you do this better/nicer');
+  await expect(page.getByRole('listbox', { name: 'Slash commands' })).not.toBeVisible();
+  if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Show bots' }).click();
+  await page.getByRole('button', { name: 'Pin Research', exact: true }).click();
+  await expect(page.locator('.pinned-tile').first()).toContainText('Research');
+  await expect(page.getByRole('button', { name: 'Unpin Research' })).toBeAttached();
+});
+
+test('creates a persistent Hermes group with selected bot members', async ({ page }, info) => {
+  await page.goto('/');
+  await bots(page);
+  await page.evaluate(async () => {
+    const path = '/src/lib/store.ts';
+    const { useBridge } = await import(path);
+    const provider = useBridge.getState().provider;
+    useBridge.setState({
+      provider: {
+        ...provider,
+        management: {
+          read: async (section: string) =>
+            section === 'groupCapabilities'
+              ? { driver: true, seatable_profiles: ['chief', 'research'] }
+              : section === 'groups'
+                ? { rooms: [] }
+                : section === 'groupLog'
+                  ? { events: [], cursor: 0 }
+                  : section === 'groupState'
+                    ? { driver_status: { working: false } }
+                    : {},
+          write: async (action: string, _p: string, params: Record<string, unknown>) => {
+            if (action === 'group.create') {
+              if ((params.members as unknown[]).length !== 2) throw Error('Wrong group members');
+              return { room: { room_id: 'test-group', name: params.name } };
+            }
+            return {};
+          },
+        },
+      },
+    });
+  });
+  if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Show bots' }).click();
+  await page.getByRole('button', { name: 'Add bot or group' }).click();
+  await page.getByRole('menuitem', { name: 'Group chats' }).click();
+  await page.getByLabel('Group name').fill('Team');
+  await page.getByLabel('Chief of Staff', { exact: true }).check();
+  await page.getByLabel('Research', { exact: true }).check();
+  await page.getByRole('button', { name: 'Create group', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Team' })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'Message group' })).toBeVisible();
+});
+
+test('pages older transcript rows without duplicating existing message IDs', async ({ page }) => {
+  await page.goto('/');
+  await bots(page);
+  await page.evaluate(async () => {
+    const path = '/src/lib/store.ts';
+    const { useBridge } = await import(path);
+    const provider = useBridge.getState().provider;
+    let n = 0;
+    useBridge.setState({
+      provider: {
+        ...provider,
+        management: {
+          ...provider.management,
+          read: async (section: string) =>
+            section === 'transcript'
+              ? {
+                  rows:
+                    n++ === 0
+                      ? [{ row_id: 'older', role: 'assistant', text: 'An older answer.' }]
+                      : [{ row_id: 'oldest', role: 'user', text: 'The oldest question.' }],
+                  next_cursor: n === 1 ? 'cursor' : null,
+                }
+              : {},
+        },
+      },
+    });
+  });
+  await page.getByRole('button', { name: 'Load older messages' }).click();
+  await expect(page.getByText('An older answer.', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Load older messages' }).click();
+  await expect(page.getByRole('button', { name: 'Load older messages' })).not.toBeVisible();
+  await expect(page.locator('.message-content')).toHaveCount(7);
+});
+
+test('reasoning and speed controls follow backend model capabilities', async ({ page }) => {
+  await page.goto('/');
+  await bots(page);
+  await page.evaluate(async () => {
+    const path = '/src/lib/store.ts';
+    const { useBridge } = await import(path);
+    const p = useBridge.getState().provider;
+    useBridge.setState({
+      provider: {
+        ...p,
+        models: async () => ({
+          providers: [
+            {
+              id: 'openai-codex',
+              name: 'Codex',
+              connected: true,
+              models: ['gpt-reasoning', 'basic'],
+              capabilities: {
+                'gpt-reasoning': { reasoning: true, fast: true },
+                basic: { reasoning: false, fast: false },
+              },
+            },
+          ],
+        }),
+      },
+    });
+  });
+  await page.getByRole('button', { name: 'Message options' }).click();
+  await page.getByRole('menuitem', { name: 'Choose model', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Connected provider' }).click();
+  await page.getByRole('menuitem', { name: 'Codex', exact: false }).click();
+  await page.getByRole('combobox', { name: 'Available model' }).click();
+  await page.getByRole('menuitem', { name: 'gpt-reasoning', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Reasoning effort' }).click();
+  await page.getByRole('menuitem', { name: 'High', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Response speed' }).click();
+  await page.getByRole('menuitem', { name: 'Fast (priority)', exact: false }).click();
+  await expect(page.getByRole('combobox', { name: 'Reasoning effort' })).toContainText('High');
+  await page.getByRole('combobox', { name: 'Available model' }).click();
+  await page.getByRole('menuitem', { name: 'basic', exact: true }).click();
+  await expect(page.getByRole('combobox', { name: 'Reasoning effort' })).not.toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Response speed' })).not.toBeVisible();
+});
+
+test('sidebar formatting and focused routine/MCP editors', async ({ page }, info) => {
+  await page.goto('/');
+  await bots(page);
+  await page.evaluate(async () => {
+    const path = '/src/lib/store.ts';
+    const { useBridge } = await import(path);
+    const s = useBridge.getState();
+    const jobs: Record<string, unknown>[] = [];
+    const servers = [
+      { name: 'notes', url: 'https://example.com/mcp', enabled: true, source: 'config' },
+    ];
+    useBridge.setState({
+      profiles: s.profiles.map((p: { id: string }) =>
+        p.id === 'chief' ? { ...p, preview: '**Ready** with *notes*' } : p,
+      ),
+      provider: {
+        ...s.provider,
+        management: {
+          read: async (section: string) => (section === 'tasks' ? { jobs } : { servers }),
+          write: async (action: string, _profile: string, params: Record<string, unknown>) => {
+            if (action === 'tasks.create') jobs.push({ ...params, id: 'new-routine' });
+            if (
+              action === 'mcp.credential' &&
+              (params.name !== 'notes' || params.value !== 'test-key')
+            )
+              throw Error('Wrong credential payload');
+            return { ok: true };
+          },
+        },
+      },
+    });
+  });
+  if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Show bots' }).click();
+  await expect(page.locator('.bot-preview strong').first()).toHaveText('Ready');
+  await expect(page.locator('.bot-preview em').first()).toHaveText('notes');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Routines & tasks', exact: true }).click();
+  await page.getByRole('button', { name: 'Create routine', exact: true }).click();
+  const routine = page.getByRole('dialog', { name: 'Create routine' });
+  await routine.getByLabel('Name', { exact: true }).fill('Daily notes');
+  await routine.getByRole('textbox', { name: /^Schedule/ }).fill('0 8 * * *');
+  await routine.getByLabel('Instructions', { exact: true }).fill('Summarize the notes');
+  await page.screenshot({ path: `test-results/${info.project.name}-routine-editor.png` });
+  await routine.getByRole('button', { name: 'Create routine', exact: true }).click();
+  await expect(routine).not.toBeVisible();
+  await expect(page.locator('.task-row')).toContainText('Daily notes');
+  await page.getByRole('button', { name: 'MCP servers', exact: true }).click();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit notes' });
+  await editor.getByLabel('New API key or bearer token').fill('test-key');
+  await editor.getByRole('button', { name: 'Save credential' }).click();
+  await expect(editor).not.toBeVisible();
+  await page.getByRole('button', { name: 'Add MCP server', exact: true }).click();
+  const add = page.getByRole('dialog', { name: 'Add MCP server' });
+  await expect(add.getByLabel('HTTP URL')).toBeVisible();
+  await expect(add.getByLabel('Local command (stdio)')).not.toBeVisible();
+  await add.getByRole('button', { name: 'Local command', exact: true }).click();
+  await expect(add.getByLabel('Local command (stdio)')).toBeVisible();
+  await expect(add.getByLabel('HTTP URL')).not.toBeVisible();
+  await page.screenshot({ path: `test-results/${info.project.name}-mcp-editor.png` });
+});
+
+test('upward scrolling stays put with hidden tools and question cards accept answers', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await bots(page);
+  await page.evaluate(async () => {
+    const source = '/src/lib/store.ts',
+      prefsSource = '/src/lib/preferences.ts';
+    const { useBridge } = await import(source);
+    const { usePreferences } = await import(prefsSource);
+    usePreferences.setState({ showToolActivity: false });
+    const s = useBridge.getState();
+    const requests = [
+      {
+        id: 'q',
+        sessionId: 'chief-chat',
+        method: 'clarify',
+        params: {
+          questions: [
+            {
+              qid: 'one',
+              question: 'Save as drafts?',
+              choices: ['Yes, save as drafts', 'No thanks'],
+            },
+          ],
+        },
+      },
+    ];
+    const listeners = new Set<(e: unknown) => void>();
+    useBridge.setState({
+      conversations: {
+        ...s.conversations,
+        'chief-chat': {
+          running: false,
+          approvals: [],
+          messages: Array.from({ length: 120 }, (_, i) => ({
+            id: String(i),
+            role: i % 3 === 0 ? 'tool' : 'assistant',
+            content: 'Message ' + i + ' with a useful update. '.repeat(12),
+          })),
+        },
+      },
+      provider: {
+        ...s.provider,
+        subscribe: (fn: (e: unknown) => void) => {
+          listeners.add(fn);
+          return () => listeners.delete(fn);
+        },
+        interactions: () => requests,
+        answerInteraction: async (_r: unknown, answer: Record<string, string>) => {
+          if (answer.one !== 'Yes, save as drafts') throw Error('Wrong answer');
+          requests.splice(0);
+          listeners.forEach((fn) => fn({ type: 'interaction.changed' }));
+        },
+      },
+    });
+  });
+  await page.getByRole('button', { name: 'A Yes, save as drafts' }).click();
+  await page.getByRole('button', { name: 'Submit answer' }).click();
+  await expect(page.locator('.question-card')).toHaveCount(0);
+  const scroll = page.locator('.conversation-scroll');
+  await scroll.hover();
+  await page.mouse.wheel(0, -300);
+  await page.waitForTimeout(500);
+  const top = await scroll.evaluate((el) => el.scrollTop);
+  await page.waitForTimeout(500);
+  expect(Math.abs((await scroll.evaluate((el) => el.scrollTop)) - top)).toBeLessThan(5);
+  await expect(page.locator('.tool-result')).toHaveCount(0);
+});
+
+test('image expansion preserves transcript position and secure input stays out of history', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await bots(page);
+  await page.evaluate(async () => {
+    const path = '/src/lib/store.ts';
+    const { useBridge } = await import(path);
+    useBridge.setState({
+      conversations: {
+        'chief-chat': {
+          running: false,
+          approvals: [],
+          messages: [
+            ...Array.from({ length: 60 }, (_, i) => ({
+              id: String(i),
+              role: 'assistant',
+              content: 'Update ' + i + ' with detail. '.repeat(20),
+            })),
+            { id: 'image', role: 'assistant', content: 'MEDIA:/workspace/output.png' },
+          ],
+        },
+      },
+    });
+  });
+  const scroll = page.locator('.conversation-scroll');
+  await page.getByRole('button', { name: 'Enlarge output.png' }).click();
+  const top = await scroll.evaluate((el) => el.scrollTop);
+  await page.waitForTimeout(350);
+  expect(Math.abs((await scroll.evaluate((el) => el.scrollTop)) - top)).toBeLessThan(5);
+  await page.getByRole('button', { name: 'Close output.png' }).click();
+  await scroll.hover();
+  await page.mouse.wheel(0, -250);
+  await page.waitForTimeout(350);
+  const up = await scroll.evaluate((el) => el.scrollTop);
+  await page.waitForTimeout(350);
+  expect(Math.abs((await scroll.evaluate((el) => el.scrollTop)) - up)).toBeLessThan(5);
+  await page.evaluate(async () => {
+    const path = '/src/lib/store.ts';
+    const { useBridge } = await import(path);
+    const s = useBridge.getState();
+    const requests = [
+      {
+        id: 'secure',
+        sessionId: 'chief-chat',
+        method: 'secret',
+        params: { prompt: 'Provide the test API key', env_var: 'TEST_KEY' },
+      },
+    ];
+    const listeners = new Set<(e: unknown) => void>();
+    useBridge.setState({
+      provider: {
+        ...s.provider,
+        interactions: () => requests,
+        subscribe: (fn: (e: unknown) => void) => {
+          listeners.add(fn);
+          return () => listeners.delete(fn);
+        },
+        answerInteraction: async (_r: unknown, value: string) => {
+          if (value !== 'synthetic-test-only') throw Error('Wrong value');
+          requests.splice(0);
+          listeners.forEach((fn) => fn({ type: 'interaction.changed' }));
+        },
+      },
+    });
+  });
+  const input = page.getByLabel('Secure value');
+  await expect(input).toHaveAttribute('type', 'password');
+  await input.fill('synthetic-test-only');
+  await page.getByRole('button', { name: 'Send securely' }).click();
+  await expect(input).not.toBeVisible();
+  await expect(
+    page.locator('.message-content').filter({ hasText: 'synthetic-test-only' }),
+  ).toHaveCount(0);
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(
+    'synthetic-test-only',
+  );
+});

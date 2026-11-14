@@ -1,0 +1,227 @@
+export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
+export interface ConnectionConfig {
+  id: string;
+  name: string;
+  provider: 'hermes';
+  url: string;
+  local?: boolean;
+}
+export interface AgentCapabilities {
+  chat: boolean;
+  computer: boolean;
+  attachments: boolean;
+  approvals: boolean;
+  profiles: boolean;
+  voice: boolean;
+  tasks: boolean;
+  memory: boolean;
+  mcp: boolean;
+}
+export interface BotCustomization {
+  title: string;
+  description: string;
+  soul: string;
+  model: string;
+  provider: string;
+  color: string;
+  reasoning?: string;
+  serviceTier?: string;
+  shape: 'circle' | 'triangle' | 'rounded';
+}
+export interface AgentProfile {
+  id: string;
+  name: string;
+  model?: string;
+  preview?: string;
+  lastActive?: number;
+  sessionId?: string;
+  appearance?: Partial<BotCustomization>;
+  appearanceRevision?: number;
+}
+export interface AgentAttachment {
+  name: string;
+  reference?: string;
+  image?: { path: string; mime: string };
+}
+export interface AgentTool {
+  id: string;
+  name: string;
+  status: 'running' | 'complete';
+  detail: string;
+}
+export interface AgentMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'tool';
+  content: string;
+  tool?: AgentTool;
+  attachments?: { name: string; path?: string; url?: string }[];
+}
+export interface AgentSession {
+  id: string;
+  title: string;
+  preview?: string;
+  startedAt: number;
+  running?: boolean;
+}
+export interface Approval {
+  id: string;
+  sessionId: string;
+  description: string;
+  command?: string;
+  choices: string[];
+  generation?: number;
+  rpc?: boolean;
+}
+export interface AgentEvent {
+  type: string;
+  sessionId?: string;
+  payload: Record<string, unknown>;
+  seq?: number;
+  epoch?: string;
+  generation?: number;
+}
+export interface ComputerLease {
+  holder: 'human' | 'agent';
+  epoch: number;
+  viewer_hash?: string | null;
+}
+export interface ComputerStatus {
+  supported: boolean;
+  installed: boolean;
+  running: boolean;
+  missing: string[];
+  blocker?: string | null;
+  lease: ComputerLease;
+  profile_key: string;
+}
+export interface ComputerTicket extends ComputerStatus {
+  ticket: string;
+  path: string;
+  viewer_id: string;
+}
+export interface AgentComputer {
+  status(profile: string): Promise<ComputerStatus>;
+  start(profile: string): Promise<ComputerStatus>;
+  observe(profile: string, viewerId?: string): Promise<ComputerTicket>;
+  takeOver(profile: string, viewerId: string): Promise<ComputerLease>;
+  handBack(profile: string, viewerId: string): Promise<ComputerLease>;
+}
+export interface AgentVoice {
+  id: string;
+  transcribe(audio: Blob, signal: AbortSignal): AsyncIterable<string>;
+  speak(text: string, signal: AbortSignal): AsyncIterable<Uint8Array>;
+}
+export interface AgentTask {
+  id: string;
+  name: string;
+  status: 'scheduled' | 'running' | 'complete' | 'error';
+  nextRun?: number;
+}
+export interface AgentInteraction {
+  id: string | number;
+  sessionId: string;
+  method: string;
+  params: Record<string, unknown>;
+  generation?: number;
+  canonical?: boolean;
+}
+export interface SessionSnapshot {
+  id: string;
+  messages: AgentMessage[];
+  running: boolean;
+  model?: string;
+  approvals: Approval[];
+  lastSeq?: number;
+  epoch?: string;
+}
+export interface ModelCatalog {
+  providers: {
+    id: string;
+    name: string;
+    models: string[];
+    capabilities?: Record<string, { reasoning?: boolean; fast?: boolean }>;
+    connected: boolean;
+  }[];
+}
+export interface ManagementApi {
+  read(
+    section: string,
+    profile: string,
+    params?: Record<string, unknown>,
+  ): Promise<Record<string, unknown>>;
+  write(
+    action: string,
+    profile: string,
+    params: Record<string, unknown>,
+  ): Promise<Record<string, unknown>>;
+}
+export interface AgentProvider {
+  readonly management?: ManagementApi;
+  models?(profile: string, sessionId?: string): Promise<ModelCatalog>;
+  readArtifact?(path: string, profile: string, sessionId?: string): Promise<string>;
+  readonly capabilities: AgentCapabilities;
+  readonly computer: AgentComputer;
+  connect(): Promise<void>;
+  disconnect(): void;
+  profiles(): Promise<AgentProfile[]>;
+  createProfile?(
+    name: string,
+    options?: Partial<BotCustomization>,
+  ): Promise<{ id: string; warnings: string[] }>;
+  describeProfile?(id: string): Promise<Partial<BotCustomization>>;
+  configureProfile?(id: string, options: BotCustomization, revision?: number): Promise<void>;
+  sessions(profile: string, options?: { title?: string; limit?: number }): Promise<AgentSession[]>;
+  create(
+    profile: string,
+    model?: string,
+    provider?: string,
+    options?: { reasoning?: string; serviceTier?: string },
+  ): Promise<SessionSnapshot>;
+  resume(id: string, profile: string): Promise<SessionSnapshot>;
+  submit(id: string, profile: string, text: string, attachments?: AgentAttachment[]): Promise<void>;
+  cancel(id: string, profile: string): Promise<void>;
+  interactions?(): AgentInteraction[];
+  answerInteraction?(
+    request: AgentInteraction,
+    answers: Record<string, string | null> | string,
+    profile: string,
+  ): Promise<void>;
+  approve(approval: Approval, profile: string, choice: string): Promise<void>;
+  attach(id: string, profile: string, file: File): Promise<AgentAttachment>;
+  subscribe(listener: (event: AgentEvent) => void): () => void;
+}
+export interface WireSocket {
+  send(text: string): void | Promise<void>;
+  close(): void;
+  onmessage: ((text: string) => void) | null;
+  onclose: (() => void) | null;
+}
+export type SocketFactory = () => Promise<WireSocket>;
+export const noCapabilities: AgentCapabilities = {
+  chat: false,
+  computer: false,
+  attachments: false,
+  approvals: false,
+  profiles: false,
+  voice: false,
+  tasks: false,
+  memory: false,
+  mcp: false,
+};
+export function validateEndpoint(raw: string): URL {
+  const url = new URL(raw);
+  if (
+    !['https:', 'http:'].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    !['', '/'].includes(url.pathname)
+  )
+    throw new Error('Enter an HTTPS origin without a path, credentials, query, or fragment.');
+  if (url.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
+    throw new Error(
+      'Remote connections require HTTPS. Use a TLS reverse proxy or a local SSH tunnel.',
+    );
+  return url;
+}

@@ -1,0 +1,173 @@
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+const mocks = vi.hoisted(() => ({
+  open: vi.fn(),
+  instances: [] as Array<{ emit: (event: unknown) => void; resume: ReturnType<typeof vi.fn> }>,
+  failure: '',
+}));
+vi.mock('./native', () => ({ nativeAvailable: true, NativeGateway: { open: mocks.open } }));
+vi.mock('@bridge/hermes', () => ({
+  HermesProvider: class {
+    emit = (_event: unknown) => {
+      void _event;
+    };
+    resume = vi.fn(async (id: string) => ({ id, messages: [], running: false, approvals: [] }));
+    constructor(private factory: () => Promise<unknown>) {
+      mocks.instances.push(this);
+    }
+    async connect() {
+      await this.factory();
+      if (mocks.failure) throw Error(mocks.failure);
+    }
+    disconnect() {}
+    subscribe(callback: (event: unknown) => void) {
+      this.emit = callback;
+      return () => {
+        this.emit = () => {};
+      };
+    }
+    async profiles() {
+      return [
+        { id: 'default', name: 'Hermes' },
+        { id: 'chief', name: 'Chief', sessionId: 'latest' },
+      ];
+    }
+    async sessions() {
+      return [{ id: 'saved-chat' }, { id: 'latest' }];
+    }
+  },
+}));
+const config = {
+  id: 'local',
+  name: 'My gateway',
+  url: 'http://127.0.0.1',
+  local: true,
+  provider: 'hermes' as const,
+};
+beforeEach(() => {
+  vi.resetModules();
+  vi.useFakeTimers();
+  vi.stubGlobal('requestAnimationFrame', (fn: () => void) => setTimeout(fn, 16));
+  vi.stubGlobal('cancelAnimationFrame', clearTimeout);
+  mocks.open.mockReset().mockResolvedValue({});
+  mocks.instances = [];
+  mocks.failure = '';
+  const values = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => values.get(k) ?? null,
+    setItem: (k: string, v: string) => values.set(k, v),
+    removeItem: (k: string) => values.delete(k),
+  });
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+});
+afterEach(async () => {
+  const { useBridge } = await import('./store');
+  useBridge.getState().disconnect();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+describe('device connection recovery', () => {
+  it('restores the saved gateway, bot and conversation on launch', async () => {
+    localStorage.setItem('bridge.connections.v1', JSON.stringify([config]));
+    localStorage.setItem(
+      'bridge.workspace.v1',
+      JSON.stringify({ connectionId: 'local', profile: 'chief', sessionId: 'saved-chat' }),
+    );
+    const { useBridge } = await import('./store');
+    await useBridge.getState().restoreConnection();
+    expect(mocks.open).toHaveBeenCalledWith(config, '', false);
+    expect(useBridge.getState().profile).toBe('chief');
+    expect(useBridge.getState().activeId).toBe('saved-chat');
+  });
+  it('reconnects after closure and reloads the selected session without submitting messages', async () => {
+    const { useBridge } = await import('./store');
+    await useBridge.getState().connect(config);
+    await useBridge.getState().setProfile('chief');
+    await useBridge.getState().openSession('saved-chat');
+    useBridge.setState({ busy: true });
+    mocks.instances[0].emit({ type: 'connection.closed' });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(mocks.instances).toHaveLength(2);
+    expect(mocks.instances[1].resume).toHaveBeenCalledWith('saved-chat', 'chief');
+    expect(useBridge.getState().status).toBe('connected');
+    expect(useBridge.getState().busy).toBe(false);
+  });
+  it('backs off network failures and stops after an explicit disconnect', async () => {
+    const { useBridge } = await import('./store');
+    mocks.failure = 'Gateway connection failed. Check the network.';
+    await useBridge.getState().connect(config);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(mocks.instances).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(mocks.instances).toHaveLength(2);
+    useBridge.getState().disconnect();
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(mocks.instances).toHaveLength(2);
+    expect(JSON.parse(localStorage.getItem('bridge.workspace.v1')!)).toEqual({
+      autoConnect: false,
+    });
+  });
+  it('does not loop on refused credentials and never stores tokens in browser storage', async () => {
+    const { useBridge } = await import('./store');
+    mocks.failure = 'Gateway authentication refused';
+    await useBridge.getState().connect({ ...config, local: false }, 'private-token', true);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(mocks.instances).toHaveLength(1);
+    expect(localStorage.getItem('bridge.connections.v1')).toBeNull();
+    expect(localStorage.getItem('bridge.workspace.v1')).toBeNull();
+    expect(mocks.open).toHaveBeenCalledWith({ ...config, local: false }, 'private-token', true);
+  });
+});
+
+it('reconciles sequenced events arriving during resume without duplicating snapshot tokens', async () => {
+  const { useBridge } = await import('./store');
+  await useBridge.getState().connect(config);
+  const instance = mocks.instances[0];
+  let finish!: (value: unknown) => void;
+  instance.resume.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const opening = useBridge.getState().openSession('saved-chat');
+  instance.emit({
+    type: 'message.delta',
+    sessionId: 'saved-chat',
+    epoch: 'epoch',
+    seq: 4,
+    payload: { text: 'already in snapshot' },
+  });
+  instance.emit({
+    type: 'message.complete',
+    sessionId: 'saved-chat',
+    epoch: 'epoch',
+    seq: 6,
+    payload: { text: 'Final answer' },
+  });
+  finish({
+    id: 'saved-chat',
+    messages: [],
+    running: true,
+    approvals: [],
+    ...{ lastSeq: 5, epoch: 'epoch' },
+  });
+  await opening;
+  const c = useBridge.getState().conversations['saved-chat'];
+  expect(c.running).toBe(false);
+  expect(c.messages).toHaveLength(1);
+  expect(c.messages[0].content).toBe('Final answer');
+});
+it('survives repeated transport failures while retaining the selected bot and server session', async () => {
+  const { useBridge } = await import('./store');
+  await useBridge.getState().connect(config);
+  await useBridge.getState().setProfile('chief');
+  await useBridge.getState().openSession('saved-chat');
+  for (let i = 0; i < 25; i++) {
+    mocks.instances.at(-1)!.emit({ type: 'connection.closed' });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(useBridge.getState().status).toBe('connected');
+    expect(useBridge.getState().activeId).toBe('saved-chat');
+    expect(useBridge.getState().profile).toBe('chief');
+  }
+  expect(mocks.instances).toHaveLength(26);
+});

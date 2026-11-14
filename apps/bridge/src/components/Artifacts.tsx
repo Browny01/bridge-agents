@@ -1,0 +1,175 @@
+import { memo, useEffect, useState } from 'react';
+import { Download, FileText, LoaderCircle } from 'lucide-react';
+import { readImage } from '../lib/artifactCache';
+import { useBridge } from '../lib/store';
+import { WorkspaceDialog } from './WorkspaceDialog';
+export function artifactPaths(text: string): string[] {
+  return [
+    ...new Set(
+      text.match(
+        new RegExp(
+          String.raw`(?<![/A-Za-z0-9])/(?!/)(?:[^\s<>\x60"'()[\]]+/)*[^\s<>\x60"'()[\]]+\.(?:png|jpe?g|webp|gif|pdf|csv|txt|zip|md|docx|xlsx)`,
+          'gi',
+        ),
+      ) ?? [],
+    ),
+  ].slice(0, 12);
+}
+export function visibleMessage(text: string) {
+  let result = text.replace(/!\[[^\]]*\]\(\/[^)]+\)/g, '');
+  for (const path of artifactPaths(text)) {
+    result = result
+      .replaceAll(`MEDIA:${path}`, '')
+      .replaceAll(`](${path})`, ']')
+      .replaceAll(`![${path.split('/').at(-1)}](${path})`, '')
+      .replaceAll(path, '');
+  }
+  return result.replace(/!\[[^\]]*\]\(\/[^)]+\)/g, '').trim();
+}
+export function AttachmentPreview({ url, name }: { url: string; name: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button
+        className="image-preview"
+        onClick={() => setOpen(true)}
+        aria-label={`Enlarge ${name}`}
+      >
+        <img src={url} alt={name} decoding="async" loading="lazy" />
+      </button>
+      {open && (
+        <WorkspaceDialog title={name} description="Image preview" onClose={() => setOpen(false)}>
+          <div className="popup-body">
+            <img className="enlarged-image" src={url} alt={name} />
+          </div>
+        </WorkspaceDialog>
+      )}
+    </>
+  );
+}
+function Artifact({ path, profileOverride }: { path: string; profileOverride?: string }) {
+  const provider = useBridge((s) => s.provider),
+    currentProfile = useBridge((s) => s.profile),
+    activeSession = useBridge((s) => s.activeId);
+  const profile = profileOverride ?? currentProfile,
+    session = profileOverride ? undefined : activeSession;
+  const [url, setUrl] = useState(''),
+    [error, setError] = useState(''),
+    [busy, setBusy] = useState(false);
+  const image = /\.(png|jpe?g|gif|webp)$/i.test(path),
+    name = path.split('/').at(-1)!;
+  useEffect(() => {
+    let current = true;
+    setUrl('');
+    setError('');
+    if (!image || !provider?.readArtifact) return;
+    setBusy(true);
+    void readImage(provider, path, profile, session)
+      .then((data) => {
+        if (current) setUrl(data);
+      })
+      .catch((e) => {
+        if (current) setError(String(e));
+      })
+      .finally(() => {
+        if (current) setBusy(false);
+      });
+    return () => {
+      current = false;
+    };
+  }, [path, provider, profile, session, image]);
+  async function download() {
+    setBusy(true);
+    setError('');
+    try {
+      const data = url || (await provider?.readArtifact?.(path, profile, session));
+      if (!data) throw Error('File unavailable');
+      const a = document.createElement('a');
+      a.href = data;
+      a.download = name;
+      a.click();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="artifact">
+      {image && url ? (
+        <>
+          <AttachmentPreview url={url} name={name} />
+          <div className="image-caption">
+            <span>{name}</span>
+            <button
+              className="icon-button"
+              aria-label={`Download ${name}`}
+              disabled={busy}
+              onClick={() => void download()}
+            >
+              <Download size={17} />
+            </button>
+          </div>
+        </>
+      ) : (
+        <div className={`file-card file-${name.split('.').at(-1)?.toLowerCase()}`}>
+          <span className="file-type">
+            <FileText size={24} />
+            <small>{name.split('.').at(-1)?.toUpperCase()}</small>
+          </span>
+          <span>
+            <strong>{name}</strong>
+            <small>{image ? 'Image' : `${name.split('.').at(-1)?.toUpperCase()} document`}</small>
+          </span>
+          <button
+            className="icon-button file-download"
+            aria-label={`Download ${name}`}
+            disabled={busy || !provider?.readArtifact}
+            onClick={() => void download()}
+          >
+            {busy ? <LoaderCircle className="spin" size={19} /> : <Download size={21} />}
+          </button>
+        </div>
+      )}
+      {error && (
+        <div className="attachment-error">
+          <p role="alert">Unable to load {name}.</p>
+          <button
+            onClick={() => {
+              if (!image) {
+                void download();
+                return;
+              }
+              setError('');
+              setBusy(true);
+              if (provider)
+                void readImage(provider, path, profile, session)
+                  .then(setUrl)
+                  .catch((e) => setError(String(e)))
+                  .finally(() => setBusy(false));
+            }}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+export const Artifacts = memo(function Artifacts({
+  text,
+  profileOverride,
+}: {
+  text: string;
+  profileOverride?: string;
+}) {
+  const paths = artifactPaths(text);
+  if (!paths.length) return null;
+  return (
+    <div className="artifacts">
+      {paths.map((path) => (
+        <Artifact key={path} path={path} profileOverride={profileOverride} />
+      ))}
+    </div>
+  );
+});

@@ -1,0 +1,622 @@
+import { useEffect, useState } from 'react';
+import { RefreshCw, Play, Pause, Trash2, Plus, Check, Shield, Terminal, Plug } from 'lucide-react';
+import { Button } from '@bridge/ui';
+import { WorkspaceDialog } from './WorkspaceDialog';
+import { McpEditor } from './McpEditor';
+import { RoutineEditor } from './RoutineEditor';
+import { useBridge } from '../lib/store';
+type Row = Record<string, unknown>;
+const rows = (v: unknown): Row[] => (Array.isArray(v) ? (v as Row[]) : []);
+export function Management({
+  section,
+  initialMcp,
+  autoCreate = false,
+  logos = {},
+}: {
+  section: string;
+  autoCreate?: boolean;
+  logos?: Record<string, string>;
+  initialMcp?: {
+    name: string;
+    url: string;
+    command: string;
+    args: string;
+    token: string;
+    env?: Record<string, string>;
+  };
+}) {
+  const provider = useBridge((s) => s.provider),
+    profile = useBridge((s) => s.profile);
+  const [data, setData] = useState<Row>({}),
+    [error, setError] = useState(''),
+    [busy, setBusy] = useState(false),
+    [notice, setNotice] = useState('');
+  const [selected, setSelected] = useState('memory'),
+    [memory, setMemory] = useState(''),
+    [baseline, setBaseline] = useState(''),
+    [memoryPath, setMemoryPath] = useState('');
+  const [creatingRoutine, setCreatingRoutine] = useState(false);
+  const [mcpOpen, setMcpOpen] = useState(Boolean(initialMcp) || autoCreate);
+  const [mcp, setMcp] = useState(
+    initialMcp ?? { name: '', url: '', command: '', args: '', token: '' },
+  );
+  const [transport, setTransport] = useState(initialMcp?.command ? 'local' : 'remote');
+  const [environment, setEnvironment] = useState<Record<string, string>>(initialMcp?.env ?? {});
+  const [search, setSearch] = useState('');
+  const [editingRoutine, setEditingRoutine] = useState<string>();
+  const [editingMcp, setEditingMcp] = useState<Row>();
+  const [runs, setRuns] = useState<Row[]>([]);
+  const [cap, setCap] = useState<Row>({});
+  async function load() {
+    if (!provider?.management) return;
+    setBusy(true);
+    setError('');
+    try {
+      const r = await provider.management.read(section, profile);
+      setData(r);
+      if (section === 'capabilities') setCap(r);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  useEffect(() => {
+    let current = true;
+    setData({});
+    setError('');
+    setNotice('');
+    if (!provider?.management) return;
+    setBusy(true);
+    void provider.management
+      .read(section, profile)
+      .then((r) => {
+        if (current) {
+          setData(r);
+          if (section === 'capabilities') setCap(r);
+        }
+      })
+      .catch((e) => {
+        if (current) setError(String(e));
+      })
+      .finally(() => {
+        if (current) setBusy(false);
+      });
+    return () => {
+      current = false;
+    };
+  }, [section, profile, provider]);
+  async function act(action: string, params: Row) {
+    if (!provider?.management) return;
+    setBusy(true);
+    setError('');
+    try {
+      const r = await provider.management.write(action, profile, params);
+      if (r.error || r.success === false || r.ok === false)
+        throw Error(String(r.error ?? 'The operation was refused'));
+      setNotice(
+        action === 'mcp.test' ? `${rows(r.tools).length} tools available.` : 'Saved on Hermes.',
+      );
+      await load();
+      return true;
+    } catch (e) {
+      setError(String(e));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function readMemory() {
+    if (!provider?.management) return;
+    setBusy(true);
+    setError('');
+    try {
+      const r = await provider.management.read('memory.file', profile, { kind: selected });
+      setMemory(String(r.text ?? ''));
+      setBaseline(String(r.text ?? ''));
+      setMemoryPath(String(r.path ?? ''));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function saveMemory() {
+    if (!provider?.management) return;
+    try {
+      const r = await provider.management.read('memory.file', profile, { kind: selected });
+      if (String(r.text ?? '') !== baseline)
+        throw Error('Memory changed on Hermes. Reload before saving.');
+      if (await act('memory.save', { path: memoryPath, content: memory })) setBaseline(memory);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+  if (!provider?.management)
+    return (
+      <div className="management-empty">
+        <Shield />
+        <h2>Connect a bot</h2>
+        <p>Management is available when a supported Hermes connection is active.</p>
+      </div>
+    );
+  const toggle = (key: string, name: string) =>
+    setCap((c) => ({
+      ...c,
+      [key]: rows(c[key]).map((row) =>
+        row.name === name ? { ...row, enabled: !row.enabled } : row,
+      ),
+    }));
+  return (
+    <section className="management">
+      {editingMcp && (
+        <McpEditor
+          server={editingMcp}
+          servers={rows(data.servers)}
+          onClose={() => setEditingMcp(undefined)}
+          onSaved={() => void load()}
+        />
+      )}
+      {(editingRoutine || creatingRoutine) && (
+        <RoutineEditor
+          id={editingRoutine}
+          onClose={() => {
+            setEditingRoutine(undefined);
+            setCreatingRoutine(false);
+          }}
+          onSaved={() => void load()}
+        />
+      )}
+      <div className="management-heading">
+        <div>
+          <h2>
+            {{
+              capabilities: 'Skills & tools',
+              mcp: 'MCP servers',
+              memory: 'Memory',
+              tasks: 'Routines & tasks',
+              usage: 'Usage',
+              logs: 'Diagnostics',
+            }[section] ?? section}
+          </h2>
+          <p>
+            Managing {useBridge.getState().profiles.find((p) => p.id === profile)?.name ?? profile}
+          </p>
+        </div>
+        <Button onClick={() => void load()} disabled={busy}>
+          <RefreshCw size={15} />
+          Refresh
+        </Button>
+      </div>
+      {error && (
+        <p className="notice error" role="alert">
+          {error}
+        </p>
+      )}
+      {notice && (
+        <p className="notice" role="status">
+          <Check size={15} /> {notice}
+        </p>
+      )}
+      {busy && (
+        <p className="working" role="status">
+          Loading…
+        </p>
+      )}
+      {section === 'capabilities' && (
+        <>
+          <input
+            aria-label="Search skills and tools"
+            placeholder="Search skills and tools"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          {['skills', 'toolsets'].map((key) => (
+            <div key={key}>
+              <h3>{key === 'skills' ? 'Skills' : 'Toolsets'}</h3>
+              {rows(cap[key])
+                .filter((r) => String(r.name).toLowerCase().includes(search.toLowerCase()))
+                .map((r) => (
+                  <label className="management-toggle" key={String(r.name)}>
+                    <span>
+                      <strong>{String(r.label ?? r.name)}</strong>
+                      <small>{String(r.description ?? '')}</small>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={r.enabled !== false}
+                      onChange={() => toggle(key, String(r.name))}
+                    />
+                  </label>
+                ))}
+            </div>
+          ))}
+          <Button
+            variant="primary"
+            disabled={busy}
+            onClick={() =>
+              void act('capabilities.save', {
+                disabled_skills: rows(cap.skills)
+                  .filter((r) => r.enabled === false)
+                  .map((r) => r.name),
+                enabled_toolsets: rows(cap.toolsets)
+                  .filter((r) => r.enabled !== false)
+                  .map((r) => r.name),
+              })
+            }
+          >
+            Save enabled capabilities
+          </Button>
+        </>
+      )}
+      {section === 'mcp' && (
+        <>
+          {!rows(data.servers).length && !busy && <p>No MCP servers connected to this bot yet.</p>}
+          {rows(data.servers).map((r) => (
+            <div className="management-row mcp-connected-row" key={String(r.name)}>
+              <span className="plugin-logo">
+                {logos[String(r.name)] ? (
+                  <img src={logos[String(r.name)]} alt="" />
+                ) : (
+                  <Plug size={24} />
+                )}
+              </span>
+              <div>
+                <strong>{String(r.name)}</strong>
+                <p>
+                  {String(r.url ?? r.command ?? 'Configured server')} ·{' '}
+                  {r.enabled === false ? 'Disabled' : 'Enabled'}
+                </p>
+              </div>
+              <Button
+                disabled={busy}
+                onClick={() =>
+                  void act('capabilities.save', {
+                    enabled_mcp_servers: rows(data.servers)
+                      .filter((server) =>
+                        server.name === r.name
+                          ? server.enabled === false
+                          : server.enabled !== false,
+                      )
+                      .map((server) => server.name),
+                  })
+                }
+              >
+                {r.enabled === false ? 'Enable' : 'Disable'}
+              </Button>
+              <Button onClick={() => setEditingMcp(r)}>Edit</Button>
+              <Button disabled={busy} onClick={() => void act('mcp.test', { name: r.name })}>
+                Test connection
+              </Button>
+              <Button
+                disabled={busy}
+                onClick={() => {
+                  if (confirm(`Remove MCP server ${r.name}?`))
+                    void act('mcp.remove', { name: r.name });
+                }}
+              >
+                <Trash2 size={15} />
+              </Button>
+            </div>
+          ))}
+          <Button onClick={() => setMcpOpen(true)}>
+            <Plus size={17} />
+            Add MCP server
+          </Button>
+          {mcpOpen && (
+            <WorkspaceDialog
+              compact
+              title="Add MCP server"
+              description="Connect a tool or service to this bot."
+              onClose={() => setMcpOpen(false)}
+            >
+              <div className="popup-body editor-body">
+                {error && (
+                  <p role="alert" className="notice error">
+                    {error}
+                  </p>
+                )}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void act('mcp.add', {
+                      name: mcp.name,
+                      ...(mcp.token ? { bearer_token: mcp.token } : {}),
+                      config:
+                        transport === 'remote'
+                          ? { url: mcp.url }
+                          : {
+                              command: mcp.command,
+                              args: mcp.args.split('\n').filter(Boolean),
+                              ...(Object.keys(environment).length ? { env: environment } : {}),
+                            },
+                    }).then((saved) => {
+                      if (saved) setMcpOpen(false);
+                    });
+                  }}
+                >
+                  <div
+                    className="plugin-tabs transport-tabs"
+                    role="group"
+                    aria-label="Connection type"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={transport === 'remote'}
+                      onClick={() => setTransport('remote')}
+                    >
+                      Remote URL
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={transport === 'local'}
+                      onClick={() => setTransport('local')}
+                    >
+                      Local command
+                    </button>
+                  </div>
+                  {(['name', 'url', 'command', 'args'] as const)
+                    .filter(
+                      (key) =>
+                        key === 'name' || (transport === 'remote' ? key === 'url' : key !== 'url'),
+                    )
+                    .map((key) => (
+                      <label key={key}>
+                        {
+                          {
+                            name: 'Name',
+                            url: 'HTTP URL',
+                            command: 'Local command (stdio)',
+                            args: 'Arguments (one per line)',
+                          }[key]
+                        }
+                        {key === 'args' ? (
+                          <textarea
+                            value={mcp[key]}
+                            onChange={(e) => setMcp({ ...mcp, [key]: e.target.value })}
+                          />
+                        ) : (
+                          <input
+                            value={mcp[key]}
+                            onChange={(e) => setMcp({ ...mcp, [key]: e.target.value })}
+                            required
+                            type={key === 'url' ? 'url' : 'text'}
+                          />
+                        )}
+                      </label>
+                    ))}
+                  {(transport === 'local' ? Object.entries(environment) : []).map(
+                    ([name, value]) => (
+                      <label key={name}>
+                        {name}
+                        <input
+                          type="password"
+                          autoComplete="off"
+                          value={value}
+                          onChange={(e) =>
+                            setEnvironment({ ...environment, [name]: e.target.value })
+                          }
+                        />
+                      </label>
+                    ),
+                  )}
+                  <label>
+                    Bearer token (optional)
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={mcp.token}
+                      onChange={(e) => setMcp({ ...mcp, token: e.target.value })}
+                    />
+                  </label>
+                  <footer>
+                    <Button onClick={() => setMcpOpen(false)}>Cancel</Button>
+                    <Button
+                      variant="primary"
+                      type="submit"
+                      disabled={
+                        busy || !mcp.name || !(transport === 'remote' ? mcp.url : mcp.command)
+                      }
+                    >
+                      <Plus size={15} />
+                      Add server
+                    </Button>
+                  </footer>
+                </form>
+              </div>
+            </WorkspaceDialog>
+          )}
+          <p className="field-hint">
+            Server commands run on your Hermes host. Only add servers you trust. OAuth and
+            credential provisioning remain subject to the host’s authentication requirements.
+          </p>
+        </>
+      )}
+      {section === 'memory' && (
+        <>
+          <p>
+            Active provider: <strong>{String(data.active || 'Built-in')}</strong>
+          </p>
+          <label>
+            Memory file
+            <select
+              value={selected}
+              onChange={(e) => {
+                setSelected(e.target.value);
+                setMemoryPath('');
+              }}
+            >
+              <option value="memory">Agent memory</option>
+              <option value="user">User memory</option>
+            </select>
+          </label>
+          <Button onClick={() => void readMemory()} disabled={busy}>
+            Open memory
+          </Button>
+          {memoryPath && (
+            <>
+              <textarea
+                className="memory-editor"
+                aria-label="Memory contents"
+                rows={16}
+                value={memory}
+                onChange={(e) => setMemory(e.target.value)}
+              />
+              <Button
+                variant="primary"
+                disabled={busy || memory === baseline}
+                onClick={() => void saveMemory()}
+              >
+                Save memory
+              </Button>
+            </>
+          )}
+          <h3>Memory providers</h3>
+          {rows(data.providers).map((r) => (
+            <div className="management-row" key={String(r.name)}>
+              <span>
+                {String(r.label ?? r.name)} · {String(r.status ?? '')}
+              </span>
+              <Button
+                disabled={busy || r.available === false}
+                onClick={() => void act('memory.provider', { provider: r.name })}
+              >
+                Use provider
+              </Button>
+            </div>
+          ))}
+        </>
+      )}
+      {section === 'tasks' && (
+        <>
+          {rows(data.jobs).map((r) => (
+            <div className="task-row" key={String(r.job_id ?? r.id)}>
+              <div>
+                <strong>{String(r.name || r.job_id || r.id)}</strong>
+                <p>
+                  {typeof r.schedule === 'string'
+                    ? r.schedule
+                    : String((r.schedule as Row)?.display ?? (r.schedule as Row)?.expr ?? '')}{' '}
+                  ·{' '}
+                  {String(
+                    r.state ?? r.last_status ?? (r.enabled === false ? 'Paused' : 'Scheduled'),
+                  )}
+                </p>
+                {r.next_run_at ? <small>Next: {String(r.next_run_at)}</small> : null}
+                {r.last_error ? <p className="error">{String(r.last_error)}</p> : null}
+              </div>
+              <div className="row-actions">
+                <Button
+                  disabled={busy}
+                  onClick={() =>
+                    void act(r.enabled === false ? 'tasks.resume' : 'tasks.pause', {
+                      id: r.job_id ?? r.id,
+                    })
+                  }
+                >
+                  {r.enabled === false ? <Play size={14} /> : <Pause size={14} />}
+                </Button>
+                <Button
+                  disabled={busy}
+                  onClick={() => {
+                    if (confirm('Run this routine now on Hermes?'))
+                      void act('tasks.trigger', { id: r.job_id ?? r.id });
+                  }}
+                >
+                  Run now
+                </Button>
+                <Button
+                  disabled={busy}
+                  onClick={() => void act('tasks.cancel', { id: r.job_id ?? r.id })}
+                >
+                  Cancel run
+                </Button>
+                <Button onClick={() => setEditingRoutine(String(r.job_id ?? r.id))}>Edit</Button>
+                <Button
+                  disabled={busy}
+                  onClick={async () => {
+                    setError('');
+                    try {
+                      const result = await provider.management!.read('runs', profile, {
+                        id: r.job_id ?? r.id,
+                      });
+                      setRuns(rows(result.runs));
+                      setNotice('Loaded execution history.');
+                    } catch (e) {
+                      setError(String(e));
+                    }
+                  }}
+                >
+                  History
+                </Button>
+                <Button
+                  disabled={busy}
+                  onClick={() => {
+                    if (confirm('Delete this routine from Hermes?'))
+                      void act('tasks.delete', { id: r.job_id ?? r.id });
+                  }}
+                >
+                  <Trash2 size={14} />
+                </Button>
+              </div>
+            </div>
+          ))}
+          {!rows(data.jobs).length && !busy && <p>No routines scheduled for this bot.</p>}
+          {runs.length > 0 && (
+            <section>
+              <h3>Execution history</h3>
+              {runs.map((run, i) => (
+                <div className="management-row" key={i}>
+                  <strong>{String(run.status ?? run.state ?? 'Run')}</strong>
+                  <span>{String(run.started_at ?? run.timestamp ?? '')}</span>
+                  <p>{String(run.error ?? run.summary ?? run.output_preview ?? '')}</p>
+                </div>
+              ))}
+            </section>
+          )}
+          <Button variant="primary" onClick={() => setCreatingRoutine(true)}>
+            <Plus size={17} />
+            Create routine
+          </Button>
+        </>
+      )}
+      {section === 'usage' &&
+        (data.available === false ? (
+          <p>Hermes does not report usage for this account/provider.</p>
+        ) : (
+          <>
+            <h3>{String(data.plan_name ?? 'Provider usage')}</h3>
+            {([data.plan_bar, data.topup_bar].filter(Boolean) as Row[]).map((r, i) => (
+              <div className="usage-row" key={i}>
+                <span>{String(r.kind)}</span>
+                <strong>
+                  {String(r.remaining_display ?? '')} remaining of {String(r.total_display ?? '')}
+                </strong>
+                <progress max={1} value={Number(r.fill_fraction ?? 0)} />
+              </div>
+            ))}
+          </>
+        ))}
+      {section === 'logs' && (
+        <>
+          <p>
+            <Terminal size={15} /> Recent host diagnostics. Credentials are redacted before display.
+          </p>
+          <pre className="diagnostic-log">
+            {(Array.isArray(data.lines)
+              ? data.lines.map(String).join('\n')
+              : String(data.content ?? 'No log entries.')
+            ).replace(
+              /(bearer\s+|(?:api[_-]?key|token|password|secret)\s*[=:]\s*)[^\s,;]+/gi,
+              '$1[redacted]',
+            )}
+          </pre>
+          <p className="field-hint">
+            Connection state: {useBridge.getState().status}. Host logs can include prompts and file
+            paths; review before sharing.
+          </p>
+        </>
+      )}
+    </section>
+  );
+}

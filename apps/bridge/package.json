@@ -1,0 +1,38 @@
+{
+  "name": "@bridge/app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
+    "build": "vite build",
+    "tauri": "node scripts/tauri.js"
+  },
+  "dependencies": {
+    "@bridge/core": "*",
+    "@bridge/hermes": "*",
+    "@bridge/ui": "*",
+    "@tauri-apps/api": "^2.9.0",
+    "@tanstack/react-virtual": "^3.13.12",
+    "@novnc/novnc": "^1.6.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "rehype-highlight": "^7.0.2",
+    "lucide-react": "^0.553.0",
+    "motion": "^12.23.24",
+    "zustand": "^5.0.8",
+    "@radix-ui/react-dialog": "^1.1.15",
+    "@radix-ui/react-dropdown-menu": "^2.1.16",
+    "@radix-ui/react-tooltip": "^1.2.8",
+    "clsx": "^2.1.1",
+    "tailwind-merge": "^3.4.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.9.4",
+    "tailwindcss": "^4.1.17",
+    "@tailwindcss/vite": "^4.1.17"
+  },
+  "license": "MIT"
+}
