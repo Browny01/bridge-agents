@@ -43,7 +43,7 @@ The `ios.yml` workflow builds and smoke-tests a simulator app, and separately pr
 
 ## Current mobile limitations
 
-The first native mobile build is a development port of the shared workspace, not a completed mobile release. Remote Hermes connections require HTTPS and the gateway's authentication. Local Unix gateway discovery is a desktop-only workflow. Persistent mobile credential storage currently returns an explicit unsupported error: disable **Remember** when connecting and re-enter the token after app restarts. Push delivery, mobile lifecycle/reconnection qualification, voice, native sharing/download behavior, and real-device computer gestures remain work to complete. Do not treat responsive browser tests as native iOS/Android qualification.
+The first native mobile build is a development port of the shared workspace, not a completed mobile release. Remote Hermes connections require HTTPS and the gateway's authentication. Local Unix gateway discovery is a desktop-only workflow. Current source supports **Remember** using iOS Keychain and storage encrypted by Android Keystore. Older mobile builds require Remember disabled. Device testing of the new credential stores remains pending. Push delivery, mobile lifecycle/reconnection qualification, voice, native sharing/download behavior, and real-device computer gestures remain work to complete. Do not treat responsive browser tests as native iOS/Android qualification.
 
 ## Verified packaging — 14 November 2026
 

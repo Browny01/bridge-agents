@@ -35,6 +35,21 @@ function Viewer() {
   const [clipboard, setClipboard] = useState(false);
   const [clipText, setClipText] = useState('');
   const [setup, setSetup] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  useEffect(() => {
+    const update = () => setFullscreen(document.fullscreenElement === frame.current);
+    document.addEventListener('fullscreenchange', update);
+    return () => document.removeEventListener('fullscreenchange', update);
+  }, []);
+  async function toggleFullscreen() {
+    if (!frame.current) return;
+    try {
+      if (document.fullscreenElement === frame.current) await document.exitFullscreen();
+      else await frame.current.requestFullscreen();
+    } catch (error) {
+      setError(String(error));
+    }
+  }
   const dispose = useCallback(() => {
     const instance = rfb.current;
     rfb.current = null;
@@ -176,10 +191,8 @@ function Viewer() {
               <RefreshCw size={15} />
             </IconButton>
             <IconButton
-              label="Fullscreen computer"
-              onClick={() =>
-                void frame.current?.requestFullscreen().catch((e) => setError(String(e)))
-              }
+              label={fullscreen ? 'Exit fullscreen' : 'Fullscreen computer'}
+              onClick={() => void toggleFullscreen()}
             >
               <Expand size={15} />
             </IconButton>
@@ -220,7 +233,12 @@ function Viewer() {
       </div>
       {setup && (
         <div className="notice screen-setup">
-          {status?.installed === false ? (
+          {status?.supported === false ? (
+            <p>
+              This Hermes host cannot stream Bot Screen. Use a Linux Hermes gateway for a streamed
+              desktop.
+            </p>
+          ) : status?.installed === false ? (
             <p>
               Install Bot Screen on the Hermes host with{' '}
               <code>hermes computer-use screen install</code>.
@@ -228,7 +246,9 @@ function Viewer() {
           ) : (
             <p>{status?.blocker || 'Bot Screen is not available on this host.'}</p>
           )}
-          {status?.installed === false && status?.blocker && <p>{status.blocker}</p>}
+          {(status?.supported === false || status?.installed === false) && status?.blocker && (
+            <p>{status.blocker}</p>
+          )}
           <Button variant="ghost" onClick={() => void refresh()}>
             Refresh status
           </Button>

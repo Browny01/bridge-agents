@@ -55,6 +55,7 @@ The live chat test may incur normal model usage and leaves its verification conv
 ## Structure and contributing
 
 - [Architecture](docs/architecture.md): trust boundaries, state ownership, platform split.
+- [Gateway connections](docs/gateway-connections.md): private HTTPS, account pairing design, and future backends.
 - [Hermes research](docs/research.md): inspected revisions, real protocol behavior, design references.
 - [Adapter guide](docs/adapters.md): adding another real provider.
 - [Roadmap](docs/roadmap.md): phase order and the acceptance gates before mobile.

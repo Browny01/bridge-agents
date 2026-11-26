@@ -3,6 +3,7 @@ const mocks = vi.hoisted(() => ({
   open: vi.fn(),
   instances: [] as Array<{ emit: (event: unknown) => void; resume: ReturnType<typeof vi.fn> }>,
   failure: '',
+  latest: 'latest',
 }));
 vi.mock('./native', () => ({ nativeAvailable: true, NativeGateway: { open: mocks.open } }));
 vi.mock('@bridge/hermes', () => ({
@@ -28,7 +29,7 @@ vi.mock('@bridge/hermes', () => ({
     async profiles() {
       return [
         { id: 'default', name: 'Hermes' },
-        { id: 'chief', name: 'Chief', sessionId: 'latest' },
+        { id: 'chief', name: 'Chief', sessionId: mocks.latest },
       ];
     }
     async sessions() {
@@ -51,6 +52,7 @@ beforeEach(() => {
   mocks.open.mockReset().mockResolvedValue({});
   mocks.instances = [];
   mocks.failure = '';
+  mocks.latest = 'latest';
   const values = new Map<string, string>();
   vi.stubGlobal('localStorage', {
     getItem: (k: string) => values.get(k) ?? null,
@@ -70,13 +72,34 @@ describe('device connection recovery', () => {
     localStorage.setItem('bridge.connections.v1', JSON.stringify([config]));
     localStorage.setItem(
       'bridge.workspace.v1',
-      JSON.stringify({ connectionId: 'local', profile: 'chief', sessionId: 'saved-chat' }),
+      JSON.stringify({
+        connectionId: 'local',
+        profile: 'chief',
+        sessionId: 'saved-chat',
+        followLatest: false,
+      }),
     );
     const { useBridge } = await import('./store');
     await useBridge.getState().restoreConnection();
     expect(mocks.open).toHaveBeenCalledWith(config, '', false);
     expect(useBridge.getState().profile).toBe('chief');
     expect(useBridge.getState().activeId).toBe('saved-chat');
+  });
+  it('follows remote conversation changes until the user opens history', async () => {
+    const { useBridge } = await import('./store');
+    await useBridge.getState().connect(config);
+    await useBridge.getState().setProfile('chief');
+    expect(useBridge.getState().activeId).toBe('latest');
+    mocks.latest = 'from-phone';
+    mocks.instances[0].emit({ type: 'sessions.changed', payload: {} });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(useBridge.getState().activeId).toBe('from-phone');
+    await useBridge.getState().openSession('saved-chat');
+    mocks.latest = 'another-on-phone';
+    mocks.instances[0].emit({ type: 'sessions.changed', payload: {} });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(useBridge.getState().activeId).toBe('saved-chat');
+    expect(mocks.instances[0].resume).toHaveBeenLastCalledWith('saved-chat', 'chief');
   });
   it('reconnects after closure and reloads the selected session without submitting messages', async () => {
     const { useBridge } = await import('./store');

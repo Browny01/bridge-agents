@@ -19,6 +19,7 @@ function savedWorkspace(): {
   profile?: string;
   sessionId?: string;
   autoConnect?: boolean;
+  followLatest?: boolean;
 } {
   try {
     return JSON.parse(localStorage.getItem(workspaceKey) ?? '{}') ?? {};
@@ -67,7 +68,7 @@ interface BridgeState {
   profile: string;
   sessions: AgentSession[];
   activeId?: string;
-  selectedSessions: Record<string, string | undefined>;
+  followLatest: boolean;
   conversations: Record<string, Conversation>;
   busy: boolean;
   view: 'chat' | 'computer' | 'agents';
@@ -88,7 +89,7 @@ interface BridgeState {
   remove: (id: string) => Promise<void>;
   setProfile: (id: string) => Promise<void>;
   refresh: () => Promise<void>;
-  openSession: (id: string) => Promise<void>;
+  openSession: (id: string, mode?: 'history' | 'latest' | 'sync') => Promise<void>;
   newChat: () => void;
   send: (
     text: string,
@@ -123,7 +124,7 @@ function retryConnection(config: ConnectionConfig) {
 export const useBridge = create<BridgeState>((set, get) => ({
   connections: loadConfigs(),
   status: 'disconnected',
-  selectedSessions: {},
+  followLatest: true,
   profiles: [],
   profile: 'default',
   sessions: [],
@@ -154,7 +155,11 @@ export const useBridge = create<BridgeState>((set, get) => ({
     const saved = savedWorkspace();
     const workspace =
       previous.connectionId === config.id && previous.profiles.length
-        ? { profile: previous.profile, sessionId: previous.activeId }
+        ? {
+            profile: previous.profile,
+            sessionId: previous.activeId,
+            followLatest: previous.followLatest,
+          }
         : saved.connectionId === config.id
           ? saved
           : {};
@@ -172,7 +177,6 @@ export const useBridge = create<BridgeState>((set, get) => ({
         sessions: [],
         activeId: undefined,
         conversations: {},
-        selectedSessions: {},
         busy: false,
       });
     if (token) sessionTokens.set(config.id, token);
@@ -213,6 +217,50 @@ export const useBridge = create<BridgeState>((set, get) => ({
           return { conversations };
         });
     };
+    let syncTimer: ReturnType<typeof setTimeout> | undefined;
+    let syncing = false;
+    let syncPending = false;
+    const scheduleSync = () => {
+      syncPending = true;
+      if (syncTimer !== undefined || syncing) return;
+      syncTimer = setTimeout(async () => {
+        syncTimer = undefined;
+        if (generation !== connectionGeneration || get().status !== 'connected') return;
+        if (get().busy) {
+          scheduleSync();
+          return;
+        }
+        syncing = true;
+        syncPending = false;
+        const { profile, activeId } = get();
+        try {
+          await get().refresh();
+          const state = get();
+          if (
+            generation !== connectionGeneration ||
+            state.profile !== profile ||
+            state.activeId !== activeId ||
+            state.busy
+          )
+            return;
+          const latest =
+            state.profiles.find((bot) => bot.id === profile)?.sessionId ?? state.sessions[0]?.id;
+          // Leave an unsent new draft and explicit history selections where the user put them.
+          const id = state.followLatest ? (latest ?? activeId) : activeId;
+          if (id && !state.conversations[activeId ?? '']?.running)
+            await state.openSession(id, 'sync');
+        } catch {
+          // The live socket keeps delivering events if a background refresh fails.
+        } finally {
+          syncing = false;
+          if (syncPending && generation === connectionGeneration) scheduleSync();
+        }
+      }, 450);
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') scheduleSync();
+    };
+    globalThis.document?.addEventListener('visibilitychange', onVisible);
     const stop = provider.subscribe((event) => {
       if (generation !== connectionGeneration) return;
       if (
@@ -270,13 +318,12 @@ export const useBridge = create<BridgeState>((set, get) => ({
               : p,
           ),
         }));
-      if (event.type === 'message.complete')
-        void get()
-          .refresh()
-          .catch(() => {});
+      if (event.type === 'sessions.changed' || event.type === 'message.complete') scheduleSync();
     });
     unsubscribe = () => {
       stop();
+      clearTimeout(syncTimer);
+      globalThis.document?.removeEventListener('visibilitychange', onVisible);
       if (frameHandle !== undefined) cancelAnimationFrame(frameHandle);
       pending = [];
     };
@@ -296,6 +343,7 @@ export const useBridge = create<BridgeState>((set, get) => ({
         connections,
         status: 'connected',
         settings: false,
+        followLatest: workspace.followLatest !== false,
         profile:
           profiles.find((p) => p.id === workspace.profile)?.id ?? profiles[0]?.id ?? 'default',
       });
@@ -305,16 +353,19 @@ export const useBridge = create<BridgeState>((set, get) => ({
           connectionId: config.id,
           profile: get().profile,
           sessionId: workspace.sessionId,
+          followLatest: get().followLatest,
         }),
       );
       await get().refresh();
       if (generation === connectionGeneration) {
         retryCount = 0;
         const id =
-          get().sessions.find((s) => s.id === workspace.sessionId)?.id ??
+          (!get().followLatest
+            ? get().sessions.find((s) => s.id === workspace.sessionId)?.id
+            : undefined) ??
           get().profiles.find((p) => p.id === get().profile)?.sessionId ??
           get().sessions[0]?.id;
-        if (id) await get().openSession(id);
+        if (id) await get().openSession(id, get().followLatest ? 'latest' : 'history');
       }
     } catch (e) {
       if (generation === connectionGeneration) {
@@ -349,7 +400,6 @@ export const useBridge = create<BridgeState>((set, get) => ({
       profiles: [],
       activeId: undefined,
       conversations: {},
-      selectedSessions: {},
       busy: false,
     });
   },
@@ -368,20 +418,17 @@ export const useBridge = create<BridgeState>((set, get) => ({
   setProfile: async (profile) => {
     if (get().busy || get().profile === profile) return;
     const generation = ++sessionGeneration;
-    const previous = get();
     set({
       profile,
+      followLatest: true,
       activeId: undefined,
       sessions: [],
-      selectedSessions: { ...previous.selectedSessions, [previous.profile]: previous.activeId },
     });
     await get().refresh();
     if (generation !== sessionGeneration) return;
     const state = get();
-    const id = Object.hasOwn(state.selectedSessions, profile)
-      ? state.selectedSessions[profile]
-      : (state.profiles.find((p) => p.id === profile)?.sessionId ?? state.sessions[0]?.id);
-    if (id) await get().openSession(id);
+    const id = state.profiles.find((p) => p.id === profile)?.sessionId ?? state.sessions[0]?.id;
+    if (id) await get().openSession(id, 'latest');
   },
   refresh: async () => {
     const { provider, profile } = get();
@@ -394,22 +441,34 @@ export const useBridge = create<BridgeState>((set, get) => ({
     if (generation === connectionGeneration && get().profile === profile)
       set({ sessions, profiles });
   },
-  openSession: async (id) => {
+  openSession: async (id, mode = 'history') => {
     if (get().busy) return;
     const { provider, profile } = get();
     if (!provider) return;
     const generation = ++sessionGeneration;
-    set({ busy: true, error: undefined });
+    const connection = connectionGeneration;
+    const background = mode === 'sync';
+    const activeId = get().activeId;
+    const initial = activeId ? get().conversations[activeId] : undefined;
+    if (!background) set({ busy: true, error: undefined, followLatest: mode === 'latest' });
+    const resumeEvents: AgentEvent[] = [];
+    resuming.set(id, resumeEvents);
     try {
-      const resumeEvents: AgentEvent[] = [];
-      resuming.set(id, resumeEvents);
       const snapshot = await provider.resume(id, profile);
       const duringResume = resumeEvents;
       if (resuming.get(id) === resumeEvents) resuming.delete(id);
-      if (generation !== sessionGeneration) return;
+      if (
+        generation !== sessionGeneration ||
+        connection !== connectionGeneration ||
+        (background &&
+          (get().busy ||
+            get().activeId !== activeId ||
+            (activeId && initial !== get().conversations[activeId] && !resumeEvents.length)))
+      )
+        return;
       set((s) => ({
         activeId: snapshot.id,
-        view: 'chat',
+        ...(background ? {} : { view: 'chat' as const }),
         conversations: {
           ...s.conversations,
           [snapshot.id]: duringResume.reduce(
@@ -425,14 +484,15 @@ export const useBridge = create<BridgeState>((set, get) => ({
         busy: false,
       }));
     } catch (e) {
-      resuming.delete(id);
-      if (generation === sessionGeneration) set({ busy: false, error: String(e) });
+      if (resuming.get(id) === resumeEvents) resuming.delete(id);
+      if (!background && generation === sessionGeneration && connection === connectionGeneration)
+        set({ busy: false, error: String(e) });
     }
   },
   newChat: () => {
     if (get().busy) return;
     ++sessionGeneration;
-    set({ activeId: undefined, view: 'chat', error: undefined, busy: false });
+    set({ activeId: undefined, followLatest: false, view: 'chat', error: undefined, busy: false });
   },
   send: async (text, files, model, modelProvider, options) => {
     const { provider, profile, status } = get();
@@ -455,6 +515,7 @@ export const useBridge = create<BridgeState>((set, get) => ({
         id = snapshot.id;
         set((s) => ({
           activeId: id,
+          followLatest: true,
           conversations: { ...s.conversations, [id!]: { ...snapshot } },
         }));
       }
@@ -573,7 +634,9 @@ useBridge.subscribe((state, previous) => {
   if (
     state.status === 'connected' &&
     state.connectionId &&
-    (state.profile !== previous.profile || state.activeId !== previous.activeId)
+    (state.profile !== previous.profile ||
+      state.activeId !== previous.activeId ||
+      state.followLatest !== previous.followLatest)
   )
     localStorage.setItem(
       workspaceKey,
@@ -581,6 +644,7 @@ useBridge.subscribe((state, previous) => {
         connectionId: state.connectionId,
         profile: state.profile,
         sessionId: state.activeId,
+        followLatest: state.followLatest,
       }),
     );
 });

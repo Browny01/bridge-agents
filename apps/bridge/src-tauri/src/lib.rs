@@ -76,8 +76,22 @@ fn endpoint(raw: &str) -> Result<Url, String> {
     }
     Ok(url)
 }
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(target_os = "android")]
+use keyring_core as keyring;
+
 fn credential(origin: &str) -> Result<keyring::Entry, String> {
+    #[cfg(target_os = "android")]
+    {
+        static STORE: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+        STORE
+            .get_or_init(|| {
+                let store = android_native_keyring_store::Store::new()
+                    .map_err(|_| "Android Keystore unavailable".to_string())?;
+                keyring::set_default_store(store);
+                Ok(())
+            })
+            .clone()?;
+    }
     // Preserve existing device credentials across the Bridge product rename.
     keyring::Entry::new("org.orbit.agent", origin)
         .map_err(|_| "Secure credential storage unavailable".into())
@@ -85,17 +99,9 @@ fn credential(origin: &str) -> Result<keyring::Entry, String> {
 #[tauri::command]
 fn forget_credential(url: String) -> Result<(), String> {
     let origin = endpoint(&url)?.origin().ascii_serialization();
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    {
-        match credential(&origin)?.delete_credential() {
-            Ok(_) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(_) => Err("Could not remove saved credential".into()),
-        }
-    }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    {
-        let _ = origin;
-        Err("Persistent credentials are not implemented on mobile".into())
+    match credential(&origin)?.delete_credential() {
+        Ok(_) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(_) => Err("Could not remove saved credential".into()),
     }
 }
 #[cfg(unix)]
@@ -182,13 +188,20 @@ async fn open(
     let (ws, response) = tokio::time::timeout(Duration::from_secs(15), connect_async(request))
         .await
         .map_err(|_| "Gateway connection timed out")?
-        .map_err(|error| match error {
-            tokio_tungstenite::tungstenite::Error::Http(response)
-                if matches!(response.status().as_u16(), 401 | 403) =>
-            {
-                "Gateway authentication refused. Update the saved session token or access policy."
+        .map_err(|error| {
+            use tokio_tungstenite::tungstenite::Error;
+            match error {
+                Error::Http(response) => match response.status().as_u16() {
+                    301..=399 => "Gateway redirected the connection. Use the final HTTPS gateway origin. If it opens a Cloudflare Access sign-in page, use a private HTTPS route Bridge can authenticate to.",
+                    401 | 403 => "Gateway authentication refused. Check the session token and make sure this device is allowed by the gateway or VPN.",
+                    404 => "The server has no Hermes WebSocket at /api/ws. Check the HTTPS port and that the reverse proxy forwards the gateway route.",
+                    502..=504 => "The proxy cannot reach Hermes. Confirm Hermes is running and the proxy points to its gateway listener.",
+                    _ => "The server did not accept a Hermes WebSocket upgrade. Check the configured gateway and proxy.",
+                },
+                Error::Tls(_) => "Gateway TLS verification failed. Use the certificate's HTTPS hostname and check its validity.",
+                Error::Io(_) => "Cannot reach the gateway. Check the hostname, port, network, and whether your VPN is connected.",
+                _ => "The server could not establish a Hermes WebSocket. Check the gateway address and WebSocket proxy support.",
             }
-            _ => "Gateway connection failed. Check the network, TLS, and gateway address.",
         })?;
     if native
         && response
@@ -249,7 +262,6 @@ async fn open_gateway(
     };
     let origin = url.origin().ascii_serialization();
     let mut token = options.token.unwrap_or_default();
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if !options.local && token.is_empty() {
         match credential(&origin)?.get_password() {
             Ok(value) => token = value,
@@ -281,7 +293,6 @@ async fn open_gateway(
         };
     }
     if options.remember && !options.local {
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if credential(&origin)
             .and_then(|entry| {
                 entry
@@ -294,11 +305,6 @@ async fn open_gateway(
             return Err(
                 "Connected, but secure credential storage failed. Retry without Remember.".into(),
             );
-        }
-        #[cfg(any(target_os = "android", target_os = "ios"))]
-        {
-            let _ = close_socket(id, state).await;
-            return Err("Persistent credentials are not implemented on mobile".into());
         }
     }
     Ok(id)
