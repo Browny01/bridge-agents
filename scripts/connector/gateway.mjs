@@ -5,6 +5,7 @@ import console from 'node:console';
 import { timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -13,10 +14,17 @@ const {
   BRIDGE_TAILNET_LOGIN: login,
   BRIDGE_CONNECTOR_DETAILS: details,
   BRIDGE_CONNECTOR_PORT: port,
+  BRIDGE_CONNECTOR_TLS_CERT: cert,
+  BRIDGE_CONNECTOR_TLS_KEY: key,
 } = process.env;
 const token = Buffer.from(readFileSync(details, 'utf8').split('Session token: ')[1].trim());
 const home = join(homedir(), '.hermes');
-if (!login || token.length !== 64) throw new Error('Invalid gateway configuration');
+if (Boolean(cert) !== Boolean(key) || (!cert && !login) || token.length !== 64)
+  throw new Error('Invalid gateway configuration');
+const tls =
+  cert && key
+    ? { cert: readFileSync(cert), key: readFileSync(key), minVersion: 'TLSv1.2' }
+    : undefined;
 
 function matches(value) {
   const candidate = Buffer.from(typeof value === 'string' ? value : '');
@@ -24,7 +32,10 @@ function matches(value) {
 }
 
 function allowedDevice(req) {
-  return req.headers['tailscale-user-login'] === login && !req.headers.origin;
+  return (
+    !req.headers.origin &&
+    (tls ? req.socket.encrypted === true : req.headers['tailscale-user-login'] === login)
+  );
 }
 
 function control(verb, params = {}) {
@@ -100,7 +111,7 @@ function parseTarget(req) {
   return new URL(req.url, 'http://localhost');
 }
 
-const server = http.createServer(async (req, res) => {
+async function serve(req, res) {
   try {
     if (!allowedDevice(req) || !matches(req.headers['x-hermes-session-token'])) {
       res.writeHead(403).end();
@@ -168,7 +179,9 @@ const server = http.createServer(async (req, res) => {
     if (!res.headersSent) res.writeHead(502);
     res.end();
   }
-});
+}
+const server = tls ? https.createServer(tls, serve) : http.createServer(serve);
+server.requestTimeout = 15000;
 
 server.on('upgrade', async (req, client, head) => {
   client.on('error', () => client.destroy());

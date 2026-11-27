@@ -18,7 +18,13 @@
         "height": 900,
         "minWidth": 360,
         "minHeight": 600,
-        "backgroundColor": "#080808"
+        "backgroundColor": "#080808",
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": {
+          "x": 20,
+          "y": 22
+        }
       }
     ],
     "security": {

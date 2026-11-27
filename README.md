@@ -55,6 +55,7 @@ The live chat test may incur normal model usage and leaves its verification conv
 ## Structure and contributing
 
 - [Architecture](docs/architecture.md): trust boundaries, state ownership, platform split.
+- [Desktop updates](docs/desktop-updates.md) explains first installs, signing, and publishing the update feed.
 - [Gateway connections](docs/gateway-connections.md): private HTTPS, account pairing design, and future backends.
 - [Hermes research](docs/research.md): inspected revisions, real protocol behavior, design references.
 - [Adapter guide](docs/adapters.md): adding another real provider.

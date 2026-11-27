@@ -7,3 +7,4 @@ apps/bridge/src-tauri/gen/
 test-results/
 playwright-report/
 apps/bridge/public/catalog/
+**/.wrangler/

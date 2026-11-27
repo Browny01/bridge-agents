@@ -1,6 +1,7 @@
 name: CI
 on:
   push:
+    branches: ['**']
   pull_request:
 permissions:
   contents: read
@@ -16,6 +17,7 @@ jobs:
       - run: npm ci
       - run: npm run format:check
       - run: npm run check
+      - run: node --test scripts/accounts/server.test.mjs
       - run: npx playwright install --with-deps chromium
       - run: npm run test:ui
       - run: npm audit --audit-level=moderate

@@ -2,5 +2,11 @@
   "identifier": "main",
   "description": "Only the bundled Bridge UI can access scoped agent connections.",
   "windows": ["main"],
-  "permissions": ["core:default", "agent-transport"]
+  "permissions": [
+    "core:default",
+    "agent-transport",
+    "core:window:allow-start-dragging",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-is-fullscreen"
+  ]
 }

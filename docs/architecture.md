@@ -18,7 +18,7 @@ Tauri grants only the bundled main window's capability. There is no shell, files
 
 Chat state lives in Zustand. Transcript rows use TanStack Virtual and measured heights. Assistant messages are memoized. UI chrome avoids subscribing to token updates. noVNC loads on demand and uses a WebSocket-compatible native binary channel. The computer component remains mounted when hidden, so navigation does not end a display session. Switching profile or connection intentionally disposes the viewer and attempts to return owned control. Server lease enforcement remains authoritative.
 
-Hermes is the cross-device source of truth. Bridge provides no independent sync server, local transcript cache, or background task runtime. Disconnecting the client does not stop Hermes execution. Refresh/resume reconciles history; this build has explicit reconnect controls, not automatic event replay or seamless network recovery.
+Hermes is the cross-device source of truth. The optional Bridge Accounts preview syncs encrypted appearance preferences and shared gateway addresses. Transcripts, gateway credentials, and background tasks stay outside the account service. Disconnecting the client does not stop Hermes execution. Refresh/resume reconciles history; this build has explicit reconnect controls, not automatic event replay or seamless network recovery.
 
 ## Platform boundary
 

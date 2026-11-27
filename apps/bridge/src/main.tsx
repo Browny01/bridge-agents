@@ -2,7 +2,13 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import { useBridge } from './lib/store';
+import { restoreAccount } from './lib/account';
+import { startUpdateChecks } from './lib/desktop-update';
+import { applyPlatform } from './lib/platform';
+applyPlatform();
 void useBridge.getState().restoreConnection();
+void restoreAccount();
+startUpdateChecks();
 window.addEventListener('online', () => {
   const s = useBridge.getState();
   if (s.status === 'error') {
@@ -11,6 +17,7 @@ window.addEventListener('online', () => {
   }
 });
 import './styles.css';
+import './polish.css';
 class ErrorBoundary extends React.Component<React.PropsWithChildren, { error: boolean }> {
   state = { error: false };
   static getDerivedStateFromError() {

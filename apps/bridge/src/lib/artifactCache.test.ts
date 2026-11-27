@@ -27,7 +27,7 @@ it('expires cached images and retries failed or invalid responses', async () => 
   await expect(readImage(provider, '/a.png', 'chief')).rejects.toThrow('offline');
   await expect(readImage(provider, '/a.png', 'chief')).rejects.toThrow('Unsupported image');
   await readImage(provider, '/a.png', 'chief');
-  vi.advanceTimersByTime(60_001);
+  vi.advanceTimersByTime(10 * 60_000 + 1);
   await readImage(provider, '/a.png', 'chief');
   expect(readArtifact).toHaveBeenCalledTimes(4);
 });

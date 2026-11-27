@@ -1,5 +1,5 @@
 import { memo, useEffect, useState } from 'react';
-import { Download, FileText, LoaderCircle } from 'lucide-react';
+import { Download, FileText, ImageOff, LoaderCircle } from 'lucide-react';
 import { readImage } from '../lib/artifactCache';
 import { useBridge } from '../lib/store';
 import { WorkspaceDialog } from './WorkspaceDialog';
@@ -26,16 +26,43 @@ export function visibleMessage(text: string) {
   }
   return result.replace(/!\[[^\]]*\]\(\/[^)]+\)/g, '').trim();
 }
-export function AttachmentPreview({ url, name }: { url: string; name: string }) {
+export function AttachmentPreview({
+  url,
+  name,
+  thumb,
+}: {
+  url: string;
+  name: string;
+  thumb?: boolean;
+}) {
   const [open, setOpen] = useState(false);
+  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   return (
     <>
       <button
-        className="image-preview"
+        className={`image-preview ${thumb ? 'thumb' : ''}`}
+        data-state={state}
         onClick={() => setOpen(true)}
         aria-label={`Enlarge ${name}`}
       >
-        <img src={url} alt={name} decoding="async" loading="lazy" />
+        {state === 'error' ? (
+          <span className="image-failed">
+            <ImageOff size={18} />
+          </span>
+        ) : (
+          <img
+            ref={(img) => {
+              // Cached images can finish before React attaches onLoad.
+              if (img?.complete && img.naturalWidth && state === 'loading') setState('ready');
+            }}
+            src={url}
+            alt={name}
+            decoding="async"
+            loading="lazy"
+            onLoad={() => setState('ready')}
+            onError={() => setState('error')}
+          />
+        )}
       </button>
       {open && (
         <WorkspaceDialog title={name} description="Image preview" onClose={() => setOpen(false)}>
@@ -47,6 +74,12 @@ export function AttachmentPreview({ url, name }: { url: string; name: string }) 
     </>
   );
 }
+function formatSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+export { formatSize };
 function Artifact({ path, profileOverride }: { path: string; profileOverride?: string }) {
   const provider = useBridge((s) => s.provider),
     currentProfile = useBridge((s) => s.profile),
@@ -96,7 +129,11 @@ function Artifact({ path, profileOverride }: { path: string; profileOverride?: s
   }
   return (
     <div className="artifact">
-      {image && url ? (
+      {image && !url && !error ? (
+        <div className="image-skeleton" role="img" aria-busy="true" aria-label={`Loading ${name}`}>
+          <LoaderCircle className="spin" size={18} />
+        </div>
+      ) : image && url ? (
         <>
           <AttachmentPreview url={url} name={name} />
           <div className="image-caption">

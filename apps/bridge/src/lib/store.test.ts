@@ -85,6 +85,24 @@ describe('device connection recovery', () => {
     expect(useBridge.getState().profile).toBe('chief');
     expect(useBridge.getState().activeId).toBe('saved-chat');
   });
+  it('switches between overlapping bot IDs without reopening either gateway', async () => {
+    const { useBridge } = await import('./store');
+    const remote = { ...config, id: 'remote', local: false, url: 'https://remote.test' };
+    await useBridge.getState().connect(config);
+    await useBridge.getState().connect(remote, 'token');
+    expect(useBridge.getState().backgroundProfiles.local.map((p) => p.id)).toContain('chief');
+    const remoteProvider = useBridge.getState().provider;
+    await useBridge.getState().connect(config);
+    expect(mocks.open).toHaveBeenCalledTimes(2);
+    expect(useBridge.getState().connectionId).toBe('local');
+    expect(useBridge.getState().backgroundProfiles.remote.map((p) => p.id)).toContain('chief');
+    await useBridge.getState().connect(remote);
+    expect(useBridge.getState().provider).toBe(remoteProvider);
+    expect(mocks.open).toHaveBeenCalledTimes(2);
+    useBridge.getState().disconnect('local');
+    expect(useBridge.getState().backgroundProfiles.local).toBeUndefined();
+    expect(useBridge.getState().provider).toBe(remoteProvider);
+  });
   it('follows remote conversation changes until the user opens history', async () => {
     const { useBridge } = await import('./store');
     await useBridge.getState().connect(config);

@@ -2,7 +2,7 @@ import js from '@eslint/js';
 import ts from 'typescript-eslint';
 import hooks from 'eslint-plugin-react-hooks';
 export default ts.config(
-  { ignores: ['**/dist/**', '**/target/**', '**/gen/**', 'node_modules/**'] },
+  { ignores: ['**/dist/**', '**/target/**', '**/gen/**', '**/.wrangler/**', 'node_modules/**'] },
   js.configs.recommended,
   ...ts.configs.recommended,
   {

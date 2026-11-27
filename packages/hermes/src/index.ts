@@ -672,9 +672,11 @@ export class HermesProvider implements AgentProvider {
   async attach(id: string, profile: string, file: File) {
     if (file.size > 10 * 1024 * 1024) throw new Error('Attachments are limited to 10 MB.');
     const data = new Uint8Array(await file.arrayBuffer());
-    let binary = '';
-    for (const byte of data) binary += String.fromCharCode(byte);
-    const base64 = btoa(binary);
+    // Encode in 32 KB slices; per-byte string concatenation takes seconds for 10 MB files.
+    const slices: string[] = [];
+    for (let i = 0; i < data.length; i += 0x8000)
+      slices.push(String.fromCharCode(...data.subarray(i, i + 0x8000)));
+    const base64 = btoa(slices.join(''));
     if (file.type.startsWith('image/')) {
       const r = await this.rpc.call<{ attached: boolean; path: string; mime?: string }>(
         'image.attach_bytes',

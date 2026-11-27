@@ -80,6 +80,10 @@ fn endpoint(raw: &str) -> Result<Url, String> {
 use keyring_core as keyring;
 
 fn credential(origin: &str) -> Result<keyring::Entry, String> {
+    secure_entry("org.orbit.agent", origin)
+}
+
+fn secure_entry(service: &str, origin: &str) -> Result<keyring::Entry, String> {
     #[cfg(target_os = "android")]
     {
         static STORE: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
@@ -93,8 +97,7 @@ fn credential(origin: &str) -> Result<keyring::Entry, String> {
             .clone()?;
     }
     // Preserve existing device credentials across the Bridge product rename.
-    keyring::Entry::new("org.orbit.agent", origin)
-        .map_err(|_| "Secure credential storage unavailable".into())
+    keyring::Entry::new(service, origin).map_err(|_| "Secure credential storage unavailable".into())
 }
 #[tauri::command]
 fn forget_credential(url: String) -> Result<(), String> {
@@ -103,6 +106,129 @@ fn forget_credential(url: String) -> Result<(), String> {
         Ok(_) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(_) => Err("Could not remove saved credential".into()),
     }
+}
+#[tauri::command]
+fn account_key(
+    origin: String,
+    action: String,
+    value: Option<String>,
+) -> Result<Option<String>, String> {
+    let origin = endpoint(&origin)?.origin().ascii_serialization();
+    let entry = secure_entry("org.orbit.agent.account-sessions", &origin)?;
+    match action.as_str() {
+        "read" => match entry.get_password() {
+            Ok(key) => Ok(Some(key)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(_) => Err("Could not read the account key from secure storage".into()),
+        },
+        "write" => {
+            let key = value
+                .filter(|s| {
+                    s.len() == 89
+                        && s.as_bytes()[44] == b'.'
+                        && s.split('.').all(|key| {
+                            key.len() == 44
+                                && key.ends_with('=')
+                                && key
+                                    .bytes()
+                                    .take(43)
+                                    .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+                        })
+                })
+                .ok_or("Invalid account key")?;
+            entry
+                .set_password(&key)
+                .map_err(|_| "Could not save the account key")?;
+            if let Ok(previous) = secure_entry("org.orbit.agent.accounts", &origin) {
+                let _ = previous.delete_credential();
+            }
+            Ok(None)
+        }
+        "forget" => match entry.delete_credential() {
+            Ok(_) | Err(keyring::Error::NoEntry) => Ok(None),
+            Err(_) => Err("Could not remove the account key".into()),
+        },
+        _ => Err("Unknown account key operation".into()),
+    }
+}
+
+#[tauri::command]
+async fn account_request(
+    origin: String,
+    operation: Option<String>,
+    method: String,
+    auth: String,
+    body: Option<Value>,
+) -> Result<Value, String> {
+    let mut url = endpoint(&origin)?;
+    url.set_path(match operation.as_deref() {
+        None => "/v1/account",
+        Some("security") if method == "GET" => "/v1/security",
+        Some("verify") if method == "POST" => "/v1/email/verify",
+        Some("reset") if method == "POST" => "/v1/password/reset",
+        Some("devices") if method == "GET" => "/v1/devices",
+        Some("enroll") if method == "POST" => "/v1/devices/enroll",
+        Some("revoke") if method == "POST" => "/v1/devices/revoke",
+        Some("pair") if method == "POST" => "/v1/pairing",
+        Some("claim") if method == "POST" => "/v1/pairing/claim",
+        _ => return Err("Invalid account operation".into()),
+    });
+    if auth.len() != 44
+        || !matches!(method.as_str(), "GET" | "PUT" | "POST")
+        || body
+            .as_ref()
+            .is_some_and(|value| value.to_string().len() > 8192)
+    {
+        return Err("Invalid account request".into());
+    }
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|_| "Account transport unavailable")?;
+    let mut request = client
+        .request(method.parse().map_err(|_| "Invalid method")?, url)
+        .bearer_auth(auth);
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    let mut response = request
+        .send()
+        .await
+        .map_err(|_| "Could not reach the Bridge account server")?;
+    match response.status().as_u16() {
+        200 => {}
+        401 if operation.as_deref() == Some("claim") => {
+            return Err("Pairing code expired or was already used".into());
+        }
+        401 if operation.as_deref() == Some("enroll") => {
+            return Err("Email or password was refused.".into());
+        }
+        401 => return Err("account_session_invalid".into()),
+        400 if matches!(operation.as_deref(), Some("verify" | "reset")) => {
+            return Err("Check the email and security code, then try again. For a password reset, choose a different password.".into());
+        }
+        503 if matches!(operation.as_deref(), Some("verify" | "reset")) => {
+            return Err("Account email delivery is unavailable. Contact the account server operator.".into());
+        }
+        403 => return Err("Registration invite was refused".into()),
+        409 => return Err("account_conflict".into()),
+        422 => return Err("An account already exists for this email. Sign in instead.".into()),
+        429 => return Err("Account request limit reached. Try again shortly or contact the beta host if registration is full.".into()),
+        _ => return Err("The server did not accept the Bridge account request".into()),
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "Account response interrupted")?
+    {
+        if bytes.len() + chunk.len() > 8192 {
+            return Err("Account response is too large".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "Invalid account response".into())
 }
 #[cfg(unix)]
 fn local_ticket() -> Result<(Url, String), String> {
@@ -292,20 +418,20 @@ async fn open_gateway(
             Some(token.clone())
         };
     }
-    if options.remember && !options.local {
-        if credential(&origin)
+    if options.remember
+        && !options.local
+        && credential(&origin)
             .and_then(|entry| {
                 entry
                     .set_password(&token)
                     .map_err(|_| "Could not save gateway credential".into())
             })
             .is_err()
-        {
-            let _ = close_socket(id, state).await;
-            return Err(
-                "Connected, but secure credential storage failed. Retry without Remember.".into(),
-            );
-        }
+    {
+        let _ = close_socket(id, state).await;
+        return Err(
+            "Connected, but secure credential storage failed. Retry without Remember.".into(),
+        );
     }
     Ok(id)
 }
@@ -575,9 +701,70 @@ async fn close_socket(id: u32, state: State<'_, Transport>) -> Result<(), String
     }
     Ok(())
 }
+#[tauri::command]
+async fn desktop_update(
+    app: tauri::AppHandle,
+    install: Option<String>,
+) -> Result<Option<String>, String> {
+    #[cfg(desktop)]
+    {
+        use tauri::Manager;
+        use tauri_plugin_updater::UpdaterExt;
+        if !app.config().plugins.0.contains_key("updater") {
+            return Err(
+                "This build has no update feed. Install a release build with updates enabled."
+                    .into(),
+            );
+        }
+        #[cfg(target_os = "linux")]
+        if app.env().appimage.is_none() {
+            return Err("Use the Bridge AppImage for in-app updates. Update DEB and RPM packages through their package installer.".into());
+        }
+        let update = app
+            .updater()
+            .map_err(|_| "Update configuration is unavailable")?
+            .check()
+            .await
+            .map_err(|_| "Could not reach or read the Bridge update feed")?;
+        let Some(update) = update else {
+            return Ok(None);
+        };
+        if let Some(expected) = install {
+            if expected != update.version {
+                return Err("The available update changed. Check again before installing.".into());
+            }
+            static INSTALLING: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            use std::sync::atomic::Ordering;
+            if INSTALLING.swap(true, Ordering::AcqRel) {
+                return Err("An update is already installing.".into());
+            }
+            let result = update.download_and_install(|_, _| {}, || {}).await;
+            INSTALLING.store(false, Ordering::Release);
+            result
+                .map_err(|_| "Update could not be downloaded, signature-verified, or installed")?;
+            app.restart();
+        }
+        Ok(Some(update.version))
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, install);
+        Err("Desktop updates are unavailable on this device.".into())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let context = tauri::generate_context!();
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = if context.config().plugins.0.contains_key("updater") {
+        builder.plugin(tauri_plugin_updater::Builder::new().build())
+    } else {
+        builder
+    };
+    builder
         .manage(Transport::default())
         .invoke_handler(tauri::generate_handler![
             open_gateway,
@@ -586,9 +773,12 @@ pub fn run() {
             close_socket,
             open_display,
             send_display,
-            forget_credential
+            forget_credential,
+            account_key,
+            account_request,
+            desktop_update
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error running Bridge");
 }
 

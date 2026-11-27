@@ -29,7 +29,7 @@ export function readImage(
     .then((value) => {
       if (!/^data:image\/(png|jpeg|gif|webp);base64,/.test(value)) throw Error('Unsupported image');
       if (value.length <= MAX_CHARS) {
-        cache.set(key, { value, expires: Date.now() + 60_000 });
+        cache.set(key, { value, expires: Date.now() + 10 * 60_000 });
         let size = [...cache.values()].reduce((sum, item) => sum + item.value.length, 0);
         for (const [oldKey, item] of cache) {
           if (size <= MAX_CHARS) break;

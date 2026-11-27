@@ -926,6 +926,14 @@ h3 {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.bot-line small {
+  min-width: 0;
+  max-width: 38%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
 .bot-line time {
   margin-left: auto;
   font-size: 0.78571rem;

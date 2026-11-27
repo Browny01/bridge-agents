@@ -1,8 +1,11 @@
 import { defineConfig, devices } from '@playwright/test';
+const port = 1429;
+const baseURL = `http://127.0.0.1:${port}`;
+
 export default defineConfig({
   testDir: './tests/ui',
   fullyParallel: true,
-  use: { baseURL: 'http://127.0.0.1:1420', trace: 'retain-on-failure' },
+  use: { baseURL, trace: 'retain-on-failure' },
   projects: [
     {
       name: 'desktop',
@@ -11,9 +14,9 @@ export default defineConfig({
     { name: 'mobile', use: { ...devices['iPhone 13'], defaultBrowserType: 'chromium' } },
   ],
   webServer: {
-    command: 'npm run dev',
-    url: 'http://127.0.0.1:1420',
-    reuseExistingServer: !process.env.CI,
+    command: `npm run dev -w @bridge/app -- --port ${port}`,
+    url: baseURL,
+    reuseExistingServer: false,
     timeout: 30000,
   },
 });

@@ -52,9 +52,18 @@ export default function App() {
       return [];
     }
   });
-  const pinKey = (id: string) => `${s.connectionId}:${id}`;
-  const togglePin = (id: string) => {
-    const key = pinKey(id);
+  const sidebarBots = [
+    ...s.profiles.map((profile) => ({ ...profile, gatewayId: s.connectionId })),
+    ...Object.entries(s.backgroundProfiles).flatMap(([gatewayId, profiles]) =>
+      profiles.map((profile) => ({ ...profile, gatewayId })),
+    ),
+  ];
+  const pinKey = (bot: (typeof sidebarBots)[number]) => `${bot.gatewayId}:${bot.id}`;
+  const gatewayName = (id?: string) => s.connections.find((c) => c.id === id)?.name;
+  const isSelected = (bot: (typeof sidebarBots)[number]) =>
+    s.connectionId === bot.gatewayId && s.profile === bot.id;
+  const togglePin = (bot: (typeof sidebarBots)[number]) => {
+    const key = pinKey(bot);
     const next = pins.includes(key) ? pins.filter((p) => p !== key) : [...pins, key];
     setPins(next);
     localStorage.setItem('bridge.pins.v1', JSON.stringify(next));
@@ -62,8 +71,25 @@ export default function App() {
   useEffect(() => {
     document.documentElement.style.setProperty('--ui-scale', String(prefs.scale));
     document.documentElement.style.setProperty('--text-scale', String(prefs.textScale));
-    document.documentElement.dataset.reduceMotion = String(prefs.reduceMotion);
-  }, [prefs.scale, prefs.textScale, prefs.reduceMotion]);
+    const root = document.documentElement;
+    root.dataset.reduceMotion = String(prefs.reduceMotion);
+    root.dataset.accent = prefs.accent;
+    root.dataset.width = prefs.chatWidth;
+    root.dataset.density = prefs.density;
+    root.dataset.font = prefs.font;
+    root.dataset.bubbles = String(prefs.bubbles);
+    root.dataset.wrapCode = String(prefs.wrapCode);
+  }, [
+    prefs.scale,
+    prefs.textScale,
+    prefs.reduceMotion,
+    prefs.accent,
+    prefs.chatWidth,
+    prefs.density,
+    prefs.font,
+    prefs.bubbles,
+    prefs.wrapCode,
+  ]);
   const [plugins, setPlugins] = useState(false);
   const [palette, setPalette] = useState(false);
   const [query, setQuery] = useState('');
@@ -140,10 +166,41 @@ export default function App() {
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   }, []);
-  async function selectBot(id: string) {
+  useEffect(() => {
+    // Edge swipe opens the bot list on phones; swiping it back to the left closes it.
+    let start: { x: number; y: number; open: boolean } | undefined;
+    const down = (e: TouchEvent) => {
+      if (innerWidth >= 760 || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      const open = useBridge.getState().sidebar;
+      start = t.clientX < 24 || open ? { x: t.clientX, y: t.clientY, open } : undefined;
+    };
+    const up = (e: TouchEvent) => {
+      if (!start) return;
+      const t = e.changedTouches[0];
+      const dx = t.clientX - start.x;
+      const dy = Math.abs(t.clientY - start.y);
+      if (dy < 60 && !start.open && dx > 70) useBridge.setState({ sidebar: true });
+      if (dy < 60 && start.open && dx < -70) useBridge.setState({ sidebar: false });
+      start = undefined;
+    };
+    window.addEventListener('touchstart', down, { passive: true });
+    window.addEventListener('touchend', up, { passive: true });
+    return () => {
+      window.removeEventListener('touchstart', down);
+      window.removeEventListener('touchend', up);
+    };
+  }, []);
+  async function selectBot(id: string, gatewayId?: string) {
     if (s.busy) return;
     if (innerWidth < 760) useBridge.setState({ sidebar: false });
     try {
+      if (gatewayId !== s.connectionId) {
+        const connection = s.connections.find((c) => c.id === gatewayId);
+        if (!connection) return;
+        await s.connect(connection);
+        if (useBridge.getState().status !== 'connected') return;
+      }
       await s.setProfile(id);
     } catch (e) {
       report(e);
@@ -172,8 +229,14 @@ export default function App() {
         <div
           className={`app-shell ${s.sidebar ? 'sidebar-open' : 'sidebar-closed'} ${inspector ? 'inspector-open' : ''}`}
         >
-          {s.sidebar && (
-            <aside className="sidebar" aria-label="Bots">
+          <aside
+            className="sidebar"
+            aria-label="Bots"
+            data-open={s.sidebar}
+            aria-hidden={!s.sidebar}
+            inert={!s.sidebar}
+          >
+            <div className="sidebar-inner">
               <div className="sidebar-toolbar" data-tauri-drag-region>
                 <IconButton
                   label="Collapse sidebar"
@@ -212,19 +275,20 @@ export default function App() {
               </label>
               <nav className="bot-list" aria-label="Bots">
                 <div className="pinned-bots">
-                  {s.profiles
+                  {sidebarBots
                     .filter(
                       (p) =>
-                        pins.includes(pinKey(p.id)) &&
+                        pins.includes(pinKey(p)) &&
                         p.name.toLowerCase().includes(s.search.toLowerCase()),
                     )
                     .map((p) => (
-                      <div className="pinned-tile" key={p.id}>
+                      <div className="pinned-tile" key={pinKey(p)}>
                         <button
                           className="pinned-select"
                           aria-label={p.name}
-                          aria-current={s.profile === p.id ? 'true' : undefined}
-                          onClick={() => void selectBot(p.id)}
+                          title={gatewayName(p.gatewayId)}
+                          aria-current={isSelected(p) ? 'true' : undefined}
+                          onClick={() => void selectBot(p.id, p.gatewayId)}
                         >
                           <BotAvatar id={p.id} appearance={p.appearance} />
                           <span>{p.name}</span>
@@ -233,37 +297,42 @@ export default function App() {
                           className="pin-bot"
                           aria-label={`Unpin ${p.name}`}
                           aria-pressed="true"
-                          onClick={() => togglePin(p.id)}
+                          onClick={() => togglePin(p)}
                         >
                           <PinOff size={13} />
                         </button>
                       </div>
                     ))}
                 </div>
-                {s.profiles
+                {sidebarBots
                   .toSorted(
                     (a, b) =>
-                      Number(pins.includes(pinKey(b.id))) - Number(pins.includes(pinKey(a.id))) ||
+                      Number(pins.includes(pinKey(b))) - Number(pins.includes(pinKey(a))) ||
                       (b.lastActive ?? 0) - (a.lastActive ?? 0),
                   )
                   .filter(
                     (p) =>
-                      !pins.includes(pinKey(p.id)) &&
+                      !pins.includes(pinKey(p)) &&
                       p.name.toLowerCase().includes(s.search.toLowerCase()),
                   )
                   .map((p) => (
-                    <div className="bot-row-wrap" key={p.id}>
+                    <div className="bot-row-wrap" key={pinKey(p)}>
                       <button
-                        className={`bot-row ${s.profile === p.id ? 'selected' : ''}`}
-                        aria-current={s.profile === p.id ? 'true' : undefined}
+                        className={`bot-row ${isSelected(p) ? 'selected' : ''}`}
+                        aria-current={isSelected(p) ? 'true' : undefined}
                         disabled={s.busy}
-                        key={p.id}
-                        onClick={() => void selectBot(p.id)}
+                        key={pinKey(p)}
+                        onClick={() => void selectBot(p.id, p.gatewayId)}
                       >
                         <BotAvatar id={p.id} appearance={p.appearance} />
                         <span className="bot-copy">
                           <span className="bot-line">
                             <strong>{p.name}</strong>
+                            {Object.keys(s.backgroundProfiles).length > 0 && (
+                              <small title={gatewayName(p.gatewayId)}>
+                                {gatewayName(p.gatewayId)}
+                              </small>
+                            )}
                             {!!p.lastActive && (
                               <time dateTime={new Date(p.lastActive * 1000).toISOString()}>
                                 {new Date(p.lastActive * 1000).toLocaleTimeString([], {
@@ -273,22 +342,24 @@ export default function App() {
                               </time>
                             )}
                           </span>
-                          <span className="bot-preview">
-                            <SidebarPreview text={p.preview || 'No messages yet'} />
-                          </span>
+                          {prefs.botPreviews && (
+                            <span className="bot-preview">
+                              <SidebarPreview text={p.preview || 'No messages yet'} />
+                            </span>
+                          )}
                         </span>
                       </button>
                       <button
                         className="pin-bot"
-                        aria-pressed={pins.includes(pinKey(p.id))}
-                        aria-label={`${pins.includes(pinKey(p.id)) ? 'Unpin' : 'Pin'} ${p.name}`}
-                        onClick={() => togglePin(p.id)}
+                        aria-pressed={pins.includes(pinKey(p))}
+                        aria-label={`${pins.includes(pinKey(p)) ? 'Unpin' : 'Pin'} ${p.name}`}
+                        onClick={() => togglePin(p)}
                       >
-                        {pins.includes(pinKey(p.id)) ? <PinOff size={14} /> : <Pin size={14} />}
+                        {pins.includes(pinKey(p)) ? <PinOff size={14} /> : <Pin size={14} />}
                       </button>
                     </div>
                   ))}
-                {!s.profiles.length && (
+                {!sidebarBots.length && (
                   <button className="first-bot" onClick={() => setAdding(true)}>
                     <span className="add-avatar">
                       <Plus size={22} />
@@ -296,8 +367,8 @@ export default function App() {
                     <span>Connect your first bot</span>
                   </button>
                 )}
-                {s.profiles.length > 0 &&
-                  !s.profiles.some((p) =>
+                {sidebarBots.length > 0 &&
+                  !sidebarBots.some((p) =>
                     p.name.toLowerCase().includes(s.search.toLowerCase()),
                   ) && <p className="sidebar-empty">No bots found</p>}
               </nav>
@@ -313,15 +384,16 @@ export default function App() {
                   <span>Settings</span>
                 </button>
               </div>
-            </aside>
-          )}
-          {s.sidebar && (
-            <button
-              className="sidebar-scrim"
-              aria-label="Close navigation"
-              onClick={() => useBridge.setState({ sidebar: false })}
-            />
-          )}
+            </div>
+          </aside>
+          <button
+            className="sidebar-scrim"
+            aria-label="Close navigation"
+            data-open={s.sidebar}
+            tabIndex={s.sidebar ? 0 : -1}
+            aria-hidden={!s.sidebar}
+            onClick={() => useBridge.setState({ sidebar: false })}
+          />
           <main className="main-workspace">
             <Settings />
             {plugins && <Plugins onClose={() => setPlugins(false)} />}

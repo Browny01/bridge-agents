@@ -1,13 +1,26 @@
 import { useShallow } from 'zustand/react/shallow';
-import { lazy, Suspense, memo, useMemo, useEffect, useRef, useState, type FormEvent } from 'react';
+import {
+  lazy,
+  Suspense,
+  memo,
+  useMemo,
+  useEffect,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type DragEvent,
+  type FormEvent,
+} from 'react';
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   ArrowDown,
   ArrowUp,
   ChevronDown,
+  Check,
   Clipboard,
   FileText,
+  ImagePlus,
   LoaderCircle,
   Paperclip,
   Plus,
@@ -24,7 +37,7 @@ import { useBridge } from '../lib/store';
 import { normalizeMessages } from '@bridge/hermes';
 import { Interactions } from './Interactions';
 import { ModelPicker } from './ModelPicker';
-import { Artifacts, visibleMessage, AttachmentPreview } from './Artifacts';
+import { Artifacts, visibleMessage, AttachmentPreview, formatSize } from './Artifacts';
 import { usePreferences } from '../lib/preferences';
 import { BridgeMark, BotAvatar } from './Brand';
 const EMPTY_MESSAGES: AgentMessage[] = [];
@@ -36,7 +49,35 @@ const Markdown = memo(function Markdown({ text }: { text: string }) {
     </Suspense>
   );
 });
-const Message = memo(function Message({ message }: { message: AgentMessage }) {
+function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1600);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  return (
+    <IconButton
+      label={copied ? 'Copied' : 'Copy response'}
+      data-copied={copied}
+      onClick={() =>
+        void navigator.clipboard
+          .writeText(text)
+          .then(() => setCopied(true))
+          .catch(() => {})
+      }
+    >
+      {copied ? <Check size={14} /> : <Clipboard size={14} />}
+    </IconButton>
+  );
+}
+const Message = memo(function Message({
+  message,
+  fresh,
+}: {
+  message: AgentMessage;
+  fresh?: boolean;
+}) {
   return message.role === 'tool' ? (
     <details className="tool-result">
       <summary>
@@ -55,7 +96,7 @@ const Message = memo(function Message({ message }: { message: AgentMessage }) {
       <pre>{message.tool?.detail ?? message.content}</pre>
     </details>
   ) : (
-    <article className={`message message-${message.role}`}>
+    <article className={`message message-${message.role} ${fresh ? 'message-new' : ''}`}>
       <div className="message-content">
         {message.role === 'user' && (
           <div className="user-attachments">
@@ -63,9 +104,9 @@ const Message = memo(function Message({ message }: { message: AgentMessage }) {
               a.url ? (
                 <AttachmentPreview key={i} url={a.url} name={a.name} />
               ) : (
-                <span className="file-card" key={i}>
-                  <FileText size={22} />
-                  {a.name}
+                <span className="file-chip" key={i}>
+                  <FileText size={18} />
+                  <span>{a.name}</span>
                 </span>
               ),
             )}
@@ -84,12 +125,7 @@ const Message = memo(function Message({ message }: { message: AgentMessage }) {
       </div>
       {message.role === 'assistant' && (
         <div className="message-actions">
-          <IconButton
-            label="Copy response"
-            onClick={() => void navigator.clipboard.writeText(message.content).catch(() => {})}
-          >
-            <Clipboard size={14} />
-          </IconButton>
+          <CopyButton text={message.content} />
         </div>
       )}
     </article>
@@ -176,6 +212,22 @@ export function Chat() {
       ),
     [conversation?.messages, conversation?.running, prefs.showToolActivity, prefs.streaming],
   );
+  // Only messages that arrive after a conversation is open animate in; loads and scrolling don't.
+  const [seen, setSeen] = useState<{ key?: string; ids: Set<string>; fresh: Set<string> }>({
+    ids: new Set(),
+    fresh: new Set(),
+  });
+  if (seen.key !== s.activeId) {
+    setSeen({ key: s.activeId, ids: new Set(rows.map((m) => m.id)), fresh: new Set() });
+  } else {
+    const added = rows.filter((m) => !seen.ids.has(m.id)).map((m) => m.id);
+    if (added.length)
+      setSeen({
+        key: seen.key,
+        ids: new Set([...seen.ids, ...added]),
+        fresh: added.length <= 3 && seen.ids.size ? new Set([...seen.fresh, ...added]) : seen.fresh,
+      });
+  }
   const [historyCursor, setHistoryCursor] = useState<string>(),
     [historyLoaded, setHistoryLoaded] = useState(false),
     [historyBusy, setHistoryBusy] = useState(false);
@@ -230,14 +282,14 @@ export function Chat() {
     !stick.current && item.end < (instance.scrollOffset ?? 0);
   const totalSize = virtualizer.getTotalSize();
   useEffect(() => {
-    if (stick.current && rows.length) {
+    if (stick.current && rows.length && prefs.autoScroll) {
       const frame = requestAnimationFrame(() => {
         if (stick.current && !document.querySelector('[role="dialog"]'))
           parent.current?.scrollTo({ top: parent.current.scrollHeight, behavior: 'instant' });
       });
       return () => cancelAnimationFrame(frame);
     }
-  }, [rows, totalSize]);
+  }, [rows, totalSize, prefs.autoScroll]);
   useEffect(() => {
     stick.current = true;
     setAway(false);
@@ -302,7 +354,7 @@ export function Chat() {
                   className="virtual-message"
                   style={{ transform: `translateY(${item.start}px)` }}
                 >
-                  <Message message={rows[item.index]} />
+                  <Message message={rows[item.index]} fresh={seen.fresh.has(rows[item.index].id)} />
                 </div>
               ))}
             </div>
@@ -321,23 +373,42 @@ export function Chat() {
                 Connect your first bot
               </Button>
             )}
+            {connected && prefs.starterPrompts && (
+              <div className="starter-prompts" aria-label="Suggested prompts">
+                {[
+                  'What can you help me with?',
+                  'Summarize what you did recently',
+                  'Help me plan my week',
+                  'Explain something to me simply',
+                ].map((prompt) => (
+                  <button
+                    key={prompt}
+                    onClick={() =>
+                      window.dispatchEvent(new CustomEvent('bridge:compose', { detail: prompt }))
+                    }
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>
-      {away && (
-        <IconButton
-          className="jump-bottom"
-          label="Scroll to latest message"
-          onClick={() => {
-            stick.current = true;
-            parent.current?.scrollTo({ top: parent.current.scrollHeight, behavior: 'smooth' });
-            setAway(false);
-          }}
-        >
-          <ArrowDown size={16} />
-        </IconButton>
-      )}
       <div className="chat-bottom">
+        {away && (
+          <IconButton
+            className="jump-bottom"
+            label="Scroll to latest message"
+            onClick={() => {
+              stick.current = true;
+              parent.current?.scrollTo({ top: parent.current.scrollHeight, behavior: 'smooth' });
+              setAway(false);
+            }}
+          >
+            <ArrowDown size={16} />
+          </IconButton>
+        )}
         <Interactions />
         {conversation?.approvals.map((a) => (
           <ApprovalCard key={a.id} approval={a} />
@@ -376,15 +447,84 @@ export function Chat() {
     </section>
   );
 }
-function FilePreview({ file }: { file: File }) {
+function useThumbnail(file: File) {
   const [url, setUrl] = useState('');
   useEffect(() => {
     if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) return;
-    const url = URL.createObjectURL(file);
-    setUrl(url);
-    return () => URL.revokeObjectURL(url);
+    let live = true;
+    let made = '';
+    void (async () => {
+      try {
+        // A 192px copy keeps the composer instant even with 12 MP photos.
+        const bitmap = await createImageBitmap(file, { resizeWidth: 192, resizeQuality: 'medium' });
+        const canvas = document.createElement('canvas');
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        canvas.getContext('2d')?.drawImage(bitmap, 0, 0);
+        bitmap.close();
+        const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/jpeg', 0.82));
+        made = URL.createObjectURL(blob ?? file);
+      } catch {
+        made = URL.createObjectURL(file);
+      }
+      if (live) setUrl(made);
+      else URL.revokeObjectURL(made);
+    })();
+    return () => {
+      live = false;
+      if (made) URL.revokeObjectURL(made);
+    };
   }, [file]);
-  return url ? <AttachmentPreview url={url} name={file.name} /> : <FileText size={20} />;
+  return url;
+}
+function AttachmentItem({
+  file,
+  uploading,
+  onRemove,
+}: {
+  file: File;
+  uploading: boolean;
+  onRemove: () => void;
+}) {
+  const thumb = useThumbnail(file);
+  const image = file.type.startsWith('image/');
+  const ext = file.name.split('.').at(-1)?.toUpperCase().slice(0, 4) ?? 'FILE';
+  return (
+    <li className={`attachment-item ${image ? 'is-image' : 'is-file'}`} data-uploading={uploading}>
+      {image ? (
+        thumb ? (
+          <img src={thumb} alt={file.name} decoding="async" />
+        ) : (
+          <span className="attachment-shimmer" />
+        )
+      ) : (
+        <>
+          <span className="attachment-ext">
+            <FileText size={18} />
+            <small>{ext}</small>
+          </span>
+          <span className="attachment-meta">
+            <strong>{file.name}</strong>
+            <small>{formatSize(file.size)}</small>
+          </span>
+        </>
+      )}
+      {uploading && (
+        <span className="attachment-progress" role="status" aria-label={`Uploading ${file.name}`}>
+          <LoaderCircle size={16} className="spin" />
+        </span>
+      )}
+      <button
+        type="button"
+        className="attachment-remove"
+        aria-label={`Remove ${file.name}`}
+        disabled={uploading}
+        onClick={onRemove}
+      >
+        <X size={12} strokeWidth={2.5} />
+      </button>
+    </li>
+  );
 }
 function Composer({ running }: { running: boolean }) {
   const s = useBridge(
@@ -407,6 +547,28 @@ function Composer({ running }: { running: boolean }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const connected = s.status === 'connected';
+  const [dragging, setDragging] = useState(false);
+  const canAttach = connected && !!s.provider?.capabilities.attachments && !running && !s.busy;
+  function addFiles(selected: File[]) {
+    if (!selected.length || !canAttach) return;
+    if (selected.some((f) => f.size > 10 * 1024 * 1024))
+      setError('Each attachment must be smaller than 10 MB.');
+    else {
+      setError('');
+      setFiles((current) => [...current, ...selected].slice(0, 8));
+    }
+  }
+  function onDrop(e: DragEvent) {
+    e.preventDefault();
+    setDragging(false);
+    addFiles(Array.from(e.dataTransfer.files));
+  }
+  function onPaste(e: ClipboardEvent) {
+    const pasted = Array.from(e.clipboardData.files);
+    if (!pasted.length) return;
+    e.preventDefault();
+    addFiles(pasted);
+  }
   const slashActive = /^\/[^\s]*$/.test(text);
   const slashMatches = slashActive
     ? slashCommands
@@ -453,7 +615,26 @@ function Composer({ running }: { running: boolean }) {
   }
   return (
     <>
-      <form className="composer" onSubmit={(e) => void submit(e)}>
+      <form
+        className="composer"
+        data-dragging={dragging}
+        onSubmit={(e) => void submit(e)}
+        onDragOver={(e) => {
+          if (canAttach && e.dataTransfer.types.includes('Files')) {
+            e.preventDefault();
+            setDragging(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+        }}
+        onDrop={onDrop}
+      >
+        {dragging && (
+          <div className="drop-hint" aria-hidden="true">
+            <ImagePlus size={20} /> Drop to attach
+          </div>
+        )}
         {slashMatches.length > 0 && (
           <div className="slash-menu" role="listbox" aria-label="Slash commands">
             {slashMatches.map(([name, description], i) => (
@@ -475,21 +656,16 @@ function Composer({ running }: { running: boolean }) {
           </div>
         )}
         {files.length > 0 && (
-          <div className="attachment-list">
+          <ul className="attachment-strip" aria-label="Attachments">
             {files.map((file, i) => (
-              <span key={`${file.name}-${i}`}>
-                <FilePreview file={file} />
-                {file.name}
-                <button
-                  type="button"
-                  aria-label={`Remove ${file.name}`}
-                  onClick={() => setFiles(files.filter((_, index) => index !== i))}
-                >
-                  <X size={13} />
-                </button>
-              </span>
+              <AttachmentItem
+                key={`${file.name}-${file.size}-${i}`}
+                file={file}
+                uploading={s.busy}
+                onRemove={() => setFiles(files.filter((_, index) => index !== i))}
+              />
             ))}
-          </div>
+          </ul>
         )}
         <div className="composer-row">
           <Dropdown.Root>
@@ -505,12 +681,7 @@ function Composer({ running }: { running: boolean }) {
                 align="start"
                 sideOffset={6}
               >
-                <Dropdown.Item
-                  disabled={
-                    !connected || !s.provider?.capabilities.attachments || running || s.busy
-                  }
-                  onSelect={() => input.current?.click()}
-                >
+                <Dropdown.Item disabled={!canAttach} onSelect={() => input.current?.click()}>
                   <Paperclip size={16} />
                   Attach files or images
                 </Dropdown.Item>
@@ -527,10 +698,7 @@ function Composer({ running }: { running: boolean }) {
             multiple
             className="sr-only"
             onChange={(e) => {
-              const selected = Array.from(e.target.files ?? []);
-              if (selected.some((f) => f.size > 10 * 1024 * 1024))
-                setError('Each attachment must be smaller than 10 MB.');
-              else setFiles([...files, ...selected].slice(0, 8));
+              addFiles(Array.from(e.target.files ?? []));
               e.target.value = '';
             }}
           />
@@ -546,6 +714,9 @@ function Composer({ running }: { running: boolean }) {
             }}
             placeholder={`Message ${s.profiles.find((p) => p.id === s.profile)?.name ?? 'your bot'}`}
             rows={1}
+            enterKeyHint="send"
+            autoCorrect="on"
+            onPaste={onPaste}
             onKeyDown={(e) => {
               if (
                 slashMatches.length &&
@@ -594,7 +765,7 @@ function Composer({ running }: { running: boolean }) {
               aria-label="Send message"
               disabled={!connected || s.busy}
             >
-              <ArrowUp size={21} />
+              {s.busy ? <LoaderCircle size={19} className="spin" /> : <ArrowUp size={21} />}
             </Button>
           ) : (
             <span title="Voice is not available yet">

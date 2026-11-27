@@ -276,6 +276,24 @@ test('settings are a page with saved scaling and streaming preferences', async (
   );
   await page.screenshot({ path: `test-results/${info.project.name}-settings-page.png` });
 });
+test('appearance settings apply accent, width and flat-message modes live', async ({ page }) => {
+  await page.goto('/');
+  await bots(page);
+  await page.evaluate(async () => {
+    const path = '/src/lib/store.ts';
+    const { useBridge } = await import(path);
+    useBridge.setState({ settings: true, settingsSection: 'appearance' });
+  });
+  await page.getByRole('button', { name: 'Violet', exact: true }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-accent', 'violet');
+  await page.getByRole('button', { name: 'Wide', exact: true }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-width', 'wide');
+  await page.getByRole('checkbox', { name: 'Message bubbles', exact: true }).uncheck();
+  await expect(page.locator('html')).toHaveAttribute('data-bubbles', 'false');
+  await page.getByRole('button', { name: 'Reset display & chat preferences' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-accent', 'neutral');
+  await expect(page.getByRole('checkbox', { name: 'Message bubbles', exact: true })).toBeChecked();
+});
 test('connected model inventory and generated images are available in chat', async ({ page }) => {
   await page.goto('/');
   await bots(page);
@@ -358,7 +376,7 @@ test('floating menus stay anchored at every interface scale', async ({ page }, i
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     await page.getByRole('button', { name: 'Appearance', exact: true }).click();
     const nav = page.getByRole('navigation', { name: 'Settings', exact: true });
-    await expect(nav.locator('button svg')).toHaveCount(10);
+    await expect(nav.locator('button svg')).toHaveCount(await nav.getByRole('button').count());
     await page.screenshot({ path: 'test-results/settings-redesign.png' });
   }
 });
@@ -432,6 +450,8 @@ test('tool activity is compact until execution details are expanded', async ({ p
   await page.evaluate(async () => {
     const path = '/src/lib/store.ts';
     const { useBridge } = await import(path);
+    const { usePreferences } = await import('/src/lib/' + 'preferences.ts');
+    usePreferences.setState({ showToolActivity: true });
     const c = useBridge.getState().conversations['chief-chat'];
     useBridge.setState({
       conversations: {
@@ -463,9 +483,7 @@ test('tool activity is compact until execution details are expanded', async ({ p
   await page.screenshot({ path: `test-results/${info.project.name}-tools-redesign.png` });
 });
 
-test('tool activity can be hidden in Appearance and stays hidden after reload', async ({
-  page,
-}, info) => {
+test('tool activity defaults hidden and explicit changes persist', async ({ page }, info) => {
   await page.goto('/');
   await bots(page);
   await page.evaluate(async () => {
@@ -489,20 +507,20 @@ test('tool activity can be hidden in Appearance and stays hidden after reload', 
       },
     });
   });
-  await expect(page.locator('.tool-result')).toHaveCount(1);
+  await expect(page.locator('.tool-result')).toHaveCount(0);
   if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Show bots' }).click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page.getByRole('button', { name: 'Appearance', exact: true }).click();
-  await page.getByLabel('Show tool activity in chats').uncheck();
+  await page.getByLabel('Show tool activity in chats').check();
   await page.getByRole('button', { name: 'Close settings' }).click();
-  await expect(page.locator('.tool-result')).toHaveCount(0);
+  await expect(page.locator('.tool-result')).toHaveCount(1);
   await expect(page.getByText('Your answer stays visible.')).toBeVisible();
   await page.reload();
   await bots(page);
   await page.evaluate(async () => {
     const path = '/src/lib/preferences.ts';
     const { usePreferences } = await import(path);
-    if (usePreferences.getState().showToolActivity !== false)
+    if (usePreferences.getState().showToolActivity !== true)
       throw Error('Tool visibility was not saved');
   });
 });

@@ -28,6 +28,22 @@ function savedWorkspace(): {
   }
 }
 const configsKey = 'bridge.connections.v1';
+const pausedKey = 'bridge.connections.paused.v1';
+function pausedConnections(): Set<string> {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(pausedKey) ?? '[]');
+    return new Set(Array.isArray(value) ? value.filter((id) => typeof id === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function setConnectionPaused(id: string, paused: boolean) {
+  const ids = pausedConnections();
+  if (paused) ids.add(id);
+  else ids.delete(id);
+  localStorage.setItem(pausedKey, JSON.stringify([...ids]));
+}
 function loadConfigs(): ConnectionConfig[] {
   try {
     const value: unknown = JSON.parse(
@@ -59,6 +75,7 @@ function loadConfigs(): ConnectionConfig[] {
 const empty = (): Conversation => ({ messages: [], running: false, approvals: [] });
 interface BridgeState {
   connections: ConnectionConfig[];
+  backgroundProfiles: Record<string, AgentProfile[]>;
   connectionId?: string;
   status: ConnectionStatus;
   error?: string;
@@ -85,7 +102,7 @@ interface BridgeState {
     recovering?: boolean,
   ) => Promise<void>;
   restoreConnection: () => Promise<void>;
-  disconnect: () => void;
+  disconnect: (id?: string) => void;
   remove: (id: string) => Promise<void>;
   setProfile: (id: string) => Promise<void>;
   refresh: () => Promise<void>;
@@ -121,8 +138,65 @@ function retryConnection(config: ConnectionConfig) {
     Math.min(30000, 1000 * 2 ** Math.min(retryCount++, 5)),
   );
 }
+interface OpenConnection {
+  provider: HermesProvider;
+  gateway?: NativeGateway;
+  stop?: () => void;
+}
+const background = new Map<string, OpenConnection>();
+function removeBackground(id: string) {
+  const entry = background.get(id);
+  background.delete(id);
+  entry?.stop?.();
+  useBridge.setState((state) => {
+    const backgroundProfiles = { ...state.backgroundProfiles };
+    delete backgroundProfiles[id];
+    return { backgroundProfiles };
+  });
+  return entry;
+}
+
+function makeConnection(config: ConnectionConfig, token: string, remember: boolean) {
+  const entry: OpenConnection = {
+    provider: new HermesProvider(
+      async () => (entry.gateway = await NativeGateway.open(config, token, remember)),
+      (route, method, query, body) => {
+        if (!entry.gateway) throw new Error('Gateway unavailable');
+        return entry.gateway.http(route, method, query, body);
+      },
+    ),
+  };
+  return entry;
+}
+
+function park(id: string, entry: OpenConnection, profiles: AgentProfile[]) {
+  background.set(id, entry);
+  let revision = 0;
+  entry.stop = entry.provider.subscribe((event) => {
+    if (background.get(id) !== entry) return;
+    if (event.type === 'connection.closed') {
+      removeBackground(id);
+      entry.provider.disconnect();
+    } else if (event.type === 'sessions.changed' || event.type === 'message.complete') {
+      const latest = ++revision;
+      void entry.provider
+        .profiles()
+        .then((rows) => {
+          if (background.get(id) === entry && latest === revision)
+            useBridge.setState((state) => ({
+              backgroundProfiles: { ...state.backgroundProfiles, [id]: rows },
+            }));
+        })
+        .catch(() => {});
+    }
+  });
+  useBridge.setState((state) => ({
+    backgroundProfiles: { ...state.backgroundProfiles, [id]: profiles },
+  }));
+}
 export const useBridge = create<BridgeState>((set, get) => ({
   connections: loadConfigs(),
+  backgroundProfiles: {},
   status: 'disconnected',
   followLatest: true,
   profiles: [],
@@ -146,9 +220,36 @@ export const useBridge = create<BridgeState>((set, get) => ({
     if (!nativeAvailable || get().status !== 'disconnected') return;
     const saved = savedWorkspace();
     if (saved.autoConnect === false) return;
-    const config =
-      get().connections.find((c) => c.id === saved.connectionId) ?? get().connections.at(-1);
-    if (config) await get().connect(config, '', false, true);
+    const paused = pausedConnections();
+    const candidates = get().connections.filter((c) => !paused.has(c.id));
+    const config = candidates.find((c) => c.id === saved.connectionId) ?? candidates.at(-1);
+    if (!config) return;
+    await get().connect(config, '', false, true);
+    const generation = connectionGeneration;
+    await Promise.all(
+      candidates
+        .filter((c) => c.id !== config.id)
+        .map(async (other) => {
+          const entry = makeConnection(other, '', false);
+          try {
+            await entry.provider.connect();
+            const profiles = await entry.provider.profiles();
+            if (
+              generation === connectionGeneration &&
+              !pausedConnections().has(other.id) &&
+              get().connections.some((c) => c.id === other.id)
+            )
+              park(other.id, entry, profiles);
+            else entry.provider.disconnect();
+          } catch {
+            entry.provider.disconnect();
+          }
+        }),
+    );
+    if (generation === connectionGeneration && get().status === 'error') {
+      const next = candidates.find((c) => background.has(c.id));
+      if (next) await get().connect(next, '', false);
+    }
   },
   connect: async (config, token = '', remember = true, recovering = false) => {
     const previous = get();
@@ -164,11 +265,35 @@ export const useBridge = create<BridgeState>((set, get) => ({
           ? saved
           : {};
     clearRetry();
-    if (!recovering) retryCount = 0;
+    if (!recovering) {
+      retryCount = 0;
+      setConnectionPaused(config.id, false);
+    }
     ++connectionGeneration;
     ++sessionGeneration;
     unsubscribe?.();
-    get().provider?.disconnect();
+    const parked = removeBackground(config.id);
+    const savedConnection = previous.connections.find((c) => c.id === config.id);
+    const reused =
+      parked &&
+      !token &&
+      savedConnection?.url === config.url &&
+      savedConnection.local === config.local
+        ? parked
+        : undefined;
+    if (parked && !reused) parked.provider.disconnect();
+    if (
+      previous.connectionId &&
+      previous.connectionId !== config.id &&
+      previous.status === 'connected' &&
+      previous.provider instanceof HermesProvider
+    ) {
+      park(
+        previous.connectionId,
+        { provider: previous.provider, gateway: previous.gateway },
+        previous.profiles,
+      );
+    } else previous.provider?.disconnect();
     if (!recovering)
       set({
         provider: undefined,
@@ -183,17 +308,8 @@ export const useBridge = create<BridgeState>((set, get) => ({
     token = token || sessionTokens.get(config.id) || '';
     const generation = ++connectionGeneration;
     set({ status: 'connecting', busy: false, error: undefined, connectionId: config.id });
-    let gateway: NativeGateway | undefined;
-    const provider = new HermesProvider(
-      async () => {
-        gateway = await NativeGateway.open(config, token, remember);
-        return gateway;
-      },
-      (route, method, query, body) => {
-        if (!gateway) throw new Error('Gateway unavailable');
-        return gateway.http(route, method, query, body);
-      },
-    );
+    const entry = reused ?? makeConnection(config, token, remember);
+    const { provider } = entry;
     let frameHandle: number | undefined;
     let pending: AgentEvent[] = [];
     const flush = () => {
@@ -328,7 +444,7 @@ export const useBridge = create<BridgeState>((set, get) => ({
       pending = [];
     };
     try {
-      await provider.connect();
+      if (!reused) await provider.connect();
       const profiles = await provider.profiles();
       if (generation !== connectionGeneration) {
         provider.disconnect();
@@ -338,7 +454,7 @@ export const useBridge = create<BridgeState>((set, get) => ({
       localStorage.setItem(configsKey, JSON.stringify(connections));
       set({
         provider,
-        gateway,
+        gateway: entry.gateway,
         profiles,
         connections,
         status: 'connected',
@@ -383,11 +499,21 @@ export const useBridge = create<BridgeState>((set, get) => ({
       } else provider.disconnect();
     }
   },
-  disconnect: () => {
+  disconnect: (id) => {
+    if (id) {
+      setConnectionPaused(id, true);
+      sessionTokens.delete(id);
+      if (id !== get().connectionId) {
+        removeBackground(id)?.provider.disconnect();
+        return;
+      }
+    } else {
+      for (const key of background.keys()) removeBackground(key)?.provider.disconnect();
+      sessionTokens.clear();
+    }
     clearRetry();
     retryCount = 0;
     localStorage.setItem(workspaceKey, JSON.stringify({ autoConnect: false }));
-    sessionTokens.clear();
     ++connectionGeneration;
     ++sessionGeneration;
     unsubscribe?.();
@@ -402,15 +528,23 @@ export const useBridge = create<BridgeState>((set, get) => ({
       conversations: {},
       busy: false,
     });
+    if (id) {
+      const next = get().connections.find((c) => background.has(c.id));
+      if (next) void get().connect(next, '', false);
+    }
   },
   remove: async (id) => {
     const config = get().connections.find((c) => c.id === id);
     sessionTokens.delete(id);
     if (!config) return;
-    if (config.local !== true) {
+    if (
+      config.local !== true &&
+      !get().connections.some((c) => c.id !== id && c.url === config.url)
+    ) {
       await invoke('forget_credential', { url: config.url });
     }
-    if (get().connectionId === id) get().disconnect();
+    get().disconnect(id);
+    setConnectionPaused(id, false);
     const connections = get().connections.filter((c) => c.id !== id);
     localStorage.setItem(configsKey, JSON.stringify(connections));
     set({ connections });
@@ -559,28 +693,15 @@ export const useBridge = create<BridgeState>((set, get) => ({
         }
       }
       let prompt = text;
-      const attachments: AgentAttachment[] = [];
-      for (const file of files) {
-        const ref = await provider.attach(id, profile, file);
-        if (!stillCurrent()) throw new Error('Connection changed before the message was sent.');
-        attachments.push(ref);
-        if (ref.reference) prompt += `\n${ref.reference}`;
-      }
-      const previews = await Promise.all(
-        files.map(async (file) => ({
-          name: file.name,
-          ...(file.type.startsWith('image/')
-            ? {
-                url: await new Promise<string>((resolve, reject) => {
-                  const reader = new FileReader();
-                  reader.onload = () => resolve(String(reader.result));
-                  reader.onerror = () => reject(Error('Unable to preview image'));
-                  reader.readAsDataURL(file);
-                }),
-              }
-            : {}),
-        })),
-      );
+      // Upload in parallel; previews use object URLs so large photos are never re-encoded.
+      const uploaded = await Promise.all(files.map((file) => provider.attach(id!, profile, file)));
+      if (!stillCurrent()) throw new Error('Connection changed before the message was sent.');
+      const attachments: AgentAttachment[] = uploaded;
+      for (const ref of uploaded) if (ref.reference) prompt += `\n${ref.reference}`;
+      const previews = files.map((file) => ({
+        name: file.name,
+        ...(file.type.startsWith('image/') ? { url: URL.createObjectURL(file) } : {}),
+      }));
       const target = id;
       set((s) => ({
         conversations: {

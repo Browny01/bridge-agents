@@ -10,3 +10,6 @@ test-results/
 playwright-report/
 
 artifacts/
+.wrangler/
+
+apps/bridge/src-tauri/update.release.json

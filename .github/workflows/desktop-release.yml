@@ -1,0 +1,96 @@
+name: Signed desktop update packages
+on:
+  push:
+    tags: ['desktop-v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (x.y.z)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  BRIDGE_RELEASE_VERSION: ${{ inputs.version }}
+  BRIDGE_UPDATE_URL: ${{ vars.BRIDGE_UPDATE_URL }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            rust: x86_64-unknown-linux-gnu
+            platform: linux-x86_64
+            bundles: appimage
+          - os: windows-latest
+            rust: x86_64-pc-windows-msvc
+            platform: windows-x86_64
+            bundles: msi
+          - os: macos-latest
+            rust: aarch64-apple-darwin
+            platform: darwin-aarch64
+            bundles: app,dmg
+          - os: macos-latest
+            rust: x86_64-apple-darwin
+            platform: darwin-x86_64
+            bundles: app,dmg
+    timeout-minutes: 30
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev patchelf
+      - run: npm ci
+      - run: node scripts/releases/desktop.mjs config apps/bridge/src-tauri/update.release.json
+        env:
+          BRIDGE_UPDATER_PUBKEY: ${{ vars.BRIDGE_UPDATER_PUBKEY }}
+      - run: npm run tauri -- build --config src-tauri/update.release.json --target ${{ matrix.rust }} --bundles ${{ matrix.bundles }}
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - if: runner.os == 'macOS'
+        run: codesign --verify --strict --verbose=2 apps/bridge/src-tauri/target/${{ matrix.rust }}/release/bundle/macos/Bridge.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.platform }}
+          if-no-files-found: error
+          path: |
+            apps/bridge/src-tauri/target/${{ matrix.rust }}/release/bundle/**/*.sig
+            apps/bridge/src-tauri/target/${{ matrix.rust }}/release/bundle/**/*.AppImage
+            apps/bridge/src-tauri/target/${{ matrix.rust }}/release/bundle/**/*.msi
+            apps/bridge/src-tauri/target/${{ matrix.rust }}/release/bundle/**/*.tar.gz
+            apps/bridge/src-tauri/target/${{ matrix.rust }}/release/bundle/**/*.dmg
+  stage:
+    runs-on: ubuntu-24.04
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          path: bundles
+      - run: >-
+          node scripts/releases/desktop.mjs manifest feed
+          darwin-aarch64=bundles/desktop-darwin-aarch64
+          darwin-x86_64=bundles/desktop-darwin-x86_64
+          windows-x86_64=bundles/desktop-windows-x86_64
+          linux-x86_64=bundles/desktop-linux-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-update-feed
+          path: feed/
