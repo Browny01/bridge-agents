@@ -902,3 +902,35 @@ test('image expansion preserves transcript position and secure input stays out o
     'synthetic-test-only',
   );
 });
+
+test('folders group bots, persist, collapse, and pinned bots stay centred', async ({
+  page,
+}, info) => {
+  await page.goto('/');
+  await bots(page);
+  if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Show bots' }).click();
+  // pinned tiles stay centred as more are pinned
+  await page.getByRole('button', { name: 'Pin Research', exact: true }).click();
+  const tile = page.locator('.pinned-tile').first();
+  const sidebar = page.locator('.bot-list');
+  const [t, s] = await Promise.all([tile.boundingBox(), sidebar.boundingBox()]);
+  expect(Math.abs(t!.x + t!.width / 2 - (s!.x + s!.width / 2))).toBeLessThan(s!.width * 0.2);
+  // create a folder from the + menu, name it, and file a bot into it
+  await page.getByRole('button', { name: 'Add bot or group' }).click();
+  await page.getByRole('menuitem', { name: 'New folder', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Folder name' }).fill('Work');
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: 'Move Inbox Manager to folder' }).click({ force: true });
+  await page.getByRole('menuitem', { name: 'Work' }).click();
+  const folder = page.getByRole('region', { name: 'Folder Work' });
+  await expect(folder).toContainText('Inbox Manager');
+  await folder.getByRole('button', { name: /^Work/ }).click();
+  await expect(folder).toHaveAttribute('data-open', 'false');
+  await page.reload();
+  await bots(page);
+  if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Show bots' }).click();
+  await expect(page.getByRole('region', { name: 'Folder Work' })).toBeAttached();
+  await page.getByRole('button', { name: 'Delete folder Work' }).click({ force: true });
+  await expect(page.getByRole('region', { name: 'Folder Work' })).toHaveCount(0);
+  await expect(page.locator('.bot-row', { hasText: 'Inbox Manager' })).toBeAttached();
+});

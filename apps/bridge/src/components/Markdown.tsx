@@ -1,4 +1,4 @@
-import { lazy, Suspense, memo, useRef, useState } from 'react';
+import { lazy, Suspense, memo, isValidElement, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 const HighlightedMarkdown = lazy(() => import('./HighlightedMarkdown'));
@@ -8,18 +8,23 @@ const plugins = [remarkGfm];
 function CodeBlock({ children }: { children: React.ReactNode }) {
   const ref = useRef<HTMLPreElement>(null);
   const [copied, setCopied] = useState(false);
+  const code = isValidElement<{ className?: string }>(children) ? children : undefined;
+  const lang = /language-([\w+#-]+)/.exec(code?.props.className ?? '')?.[1];
   return (
     <div className="code-block">
-      <button
-        onClick={() =>
-          void navigator.clipboard
-            .writeText(ref.current?.innerText ?? '')
-            .then(() => setCopied(true))
-            .catch(() => setCopied(false))
-        }
-      >
-        {copied ? <Check size={14} /> : <Clipboard size={14} />} {copied ? 'Copied' : 'Copy code'}
-      </button>
+      <div className="code-head">
+        <span>{lang ?? 'code'}</span>
+        <button
+          onClick={() =>
+            void navigator.clipboard
+              .writeText(ref.current?.innerText ?? '')
+              .then(() => setCopied(true))
+              .catch(() => setCopied(false))
+          }
+        >
+          {copied ? <Check size={14} /> : <Clipboard size={14} />} {copied ? 'Copied' : 'Copy code'}
+        </button>
+      </div>
       <pre ref={ref}>{children}</pre>
     </div>
   );

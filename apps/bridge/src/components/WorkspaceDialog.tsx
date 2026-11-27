@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useRef, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 export function WorkspaceDialog({
@@ -14,6 +14,7 @@ export function WorkspaceDialog({
   children: ReactNode;
   compact?: boolean;
 }) {
+  const content = useRef<HTMLDivElement>(null);
   return (
     <Dialog.Root
       open
@@ -23,7 +24,15 @@ export function WorkspaceDialog({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className={`workspace-dialog ${compact ? 'editor-dialog' : ''}`}>
+        <Dialog.Content
+          ref={content}
+          className={`workspace-dialog ${compact ? 'editor-dialog' : ''}`}
+          onOpenAutoFocus={(e) => {
+            // Don't ring the close button on open; start at the content.
+            e.preventDefault();
+            content.current?.focus();
+          }}
+        >
           <header className="dialog-heading">
             <div>
               <Dialog.Title>{title}</Dialog.Title>

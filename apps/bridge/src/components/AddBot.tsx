@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { LoaderCircle, X } from 'lucide-react';
 import { Button, IconButton } from '@bridge/ui';
@@ -16,6 +16,7 @@ export function AddBot({
   onOpenChange: (open: boolean) => void;
   profile?: AgentProfile;
 }) {
+  const content = useRef<HTMLDivElement>(null);
   const [name, setName] = useState('');
   const [created, setCreated] = useState<string>();
   const [draft, setDraft] = useState<BotCustomization>({
@@ -115,7 +116,17 @@ export function AddBot({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="small-dialog add-bot-dialog bot-editor">
+        <Dialog.Content
+          ref={content}
+          className="small-dialog add-bot-dialog bot-editor"
+          onOpenAutoFocus={(e) => {
+            e.preventDefault();
+            const field = content.current?.querySelector<HTMLElement>(
+              'input:not([type="color"]), button:not([aria-label^="Close"])',
+            );
+            (field ?? content.current)?.focus();
+          }}
+        >
           <div className="dialog-heading">
             <Dialog.Title>
               {profile ? 'Customize bot' : created ? 'Finish bot setup' : 'New bot'}

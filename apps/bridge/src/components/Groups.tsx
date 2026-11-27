@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { Users, Square, Check } from 'lucide-react';
+import { Users, Square, Check, ChevronRight, TriangleAlert } from 'lucide-react';
 import { useBridge } from '../lib/store';
 import { BotAvatar } from './Brand';
 import { WorkspaceDialog } from './WorkspaceDialog';
@@ -117,20 +117,38 @@ export function Groups({ onClose }: { onClose: () => void }) {
           )}
           {!room ? (
             <>
-              <div className="group-room-list">
-                {rooms.map((r) => (
-                  <button key={String(r.room_id)} onClick={() => setRoom(r)}>
-                    <Users size={20} />
-                    {String(r.name)}
-                  </button>
-                ))}
+              {rooms.length > 0 && (
+                <>
+                  <h3 className="group-heading">Your groups</h3>
+                  <div className="group-room-list">
+                    {rooms.map((r) => (
+                      <button key={String(r.room_id)} onClick={() => setRoom(r)}>
+                        <span className="room-icon">
+                          <Users size={18} />
+                        </span>
+                        <span>{String(r.name)}</span>
+                        <ChevronRight size={16} />
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+              <div className="group-heading">
+                <h3>New group</h3>
+                <span className="count-badge" data-full={members.length >= 2}>
+                  {members.length} of 6 selected
+                </span>
               </div>
-              <h3>New group</h3>
               <p className="field-hint">
                 Choose 2–6 bots. Each brings its own tools and instructions.
               </p>
               {caps.driver !== true && (
-                <p>Hermes must have its hosted-room driver running before bots can respond.</p>
+                <p className="callout" role="note">
+                  <TriangleAlert size={17} />
+                  <span>
+                    Hermes must have its hosted-room driver running before bots can respond.
+                  </span>
+                </p>
               )}
               <label>
                 Group name

@@ -6,6 +6,7 @@ import * as Dropdown from '@radix-ui/react-dropdown-menu';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   ChevronLeft,
+  FolderPlus,
   History,
   Users,
   MessageSquarePlus,
@@ -18,8 +19,6 @@ import {
   Search,
   Settings2,
   Paintbrush,
-  Pin,
-  PinOff,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -27,7 +26,8 @@ import { Button, IconButton } from '@bridge/ui';
 import { useBridge } from './lib/store';
 import { BotAvatar, BridgeMark } from './components/Brand';
 const Plugins = lazy(() => import('./components/Plugins').then((m) => ({ default: m.Plugins })));
-import { SidebarPreview } from './components/SidebarPreview';
+import { BotList } from './components/BotList';
+import { useFolders } from './lib/folders';
 const Groups = lazy(() => import('./components/Groups').then((m) => ({ default: m.Groups })));
 const Settings = lazy(() => import('./components/Settings').then((m) => ({ default: m.Settings })));
 import { Chat } from './components/Chat';
@@ -252,13 +252,36 @@ export default function App() {
                   </Dropdown.Trigger>
                   <Dropdown.Portal>
                     <Dropdown.Content className="dropdown-content" align="end" sideOffset={6}>
-                      <Dropdown.Item onSelect={() => setAdding(true)}>
-                        <Plus size={17} />
-                        New bot
+                      <Dropdown.Item aria-label="New bot" onSelect={() => setAdding(true)}>
+                        <span className="menu-icon">
+                          <Plus size={17} />
+                        </span>
+                        <span className="menu-text">
+                          <strong>New bot</strong>
+                          <small>Create an agent on your host</small>
+                        </span>
                       </Dropdown.Item>
-                      <Dropdown.Item onSelect={() => setGroups(true)}>
-                        <Users size={17} />
-                        Group chats
+                      <Dropdown.Item aria-label="Group chats" onSelect={() => setGroups(true)}>
+                        <span className="menu-icon">
+                          <Users size={17} />
+                        </span>
+                        <span className="menu-text">
+                          <strong>Group chats</strong>
+                          <small>Put several bots in one room</small>
+                        </span>
+                      </Dropdown.Item>
+                      <Dropdown.Separator className="menu-separator" />
+                      <Dropdown.Item
+                        aria-label="New folder"
+                        onSelect={() => useFolders.getState().addFolder()}
+                      >
+                        <span className="menu-icon">
+                          <FolderPlus size={17} />
+                        </span>
+                        <span className="menu-text">
+                          <strong>New folder</strong>
+                          <small>Organise the sidebar</small>
+                        </span>
                       </Dropdown.Item>
                     </Dropdown.Content>
                   </Dropdown.Portal>
@@ -274,103 +297,19 @@ export default function App() {
                 />
               </label>
               <nav className="bot-list" aria-label="Bots">
-                <div className="pinned-bots">
-                  {sidebarBots
-                    .filter(
-                      (p) =>
-                        pins.includes(pinKey(p)) &&
-                        p.name.toLowerCase().includes(s.search.toLowerCase()),
-                    )
-                    .map((p) => (
-                      <div className="pinned-tile" key={pinKey(p)}>
-                        <button
-                          className="pinned-select"
-                          aria-label={p.name}
-                          title={gatewayName(p.gatewayId)}
-                          aria-current={isSelected(p) ? 'true' : undefined}
-                          onClick={() => void selectBot(p.id, p.gatewayId)}
-                        >
-                          <BotAvatar id={p.id} appearance={p.appearance} />
-                          <span>{p.name}</span>
-                        </button>
-                        <button
-                          className="pin-bot"
-                          aria-label={`Unpin ${p.name}`}
-                          aria-pressed="true"
-                          onClick={() => togglePin(p)}
-                        >
-                          <PinOff size={13} />
-                        </button>
-                      </div>
-                    ))}
-                </div>
-                {sidebarBots
-                  .toSorted(
-                    (a, b) =>
-                      Number(pins.includes(pinKey(b))) - Number(pins.includes(pinKey(a))) ||
-                      (b.lastActive ?? 0) - (a.lastActive ?? 0),
-                  )
-                  .filter(
-                    (p) =>
-                      !pins.includes(pinKey(p)) &&
-                      p.name.toLowerCase().includes(s.search.toLowerCase()),
-                  )
-                  .map((p) => (
-                    <div className="bot-row-wrap" key={pinKey(p)}>
-                      <button
-                        className={`bot-row ${isSelected(p) ? 'selected' : ''}`}
-                        aria-current={isSelected(p) ? 'true' : undefined}
-                        disabled={s.busy}
-                        key={pinKey(p)}
-                        onClick={() => void selectBot(p.id, p.gatewayId)}
-                      >
-                        <BotAvatar id={p.id} appearance={p.appearance} />
-                        <span className="bot-copy">
-                          <span className="bot-line">
-                            <strong>{p.name}</strong>
-                            {Object.keys(s.backgroundProfiles).length > 0 && (
-                              <small title={gatewayName(p.gatewayId)}>
-                                {gatewayName(p.gatewayId)}
-                              </small>
-                            )}
-                            {!!p.lastActive && (
-                              <time dateTime={new Date(p.lastActive * 1000).toISOString()}>
-                                {new Date(p.lastActive * 1000).toLocaleTimeString([], {
-                                  hour: 'numeric',
-                                  minute: '2-digit',
-                                })}
-                              </time>
-                            )}
-                          </span>
-                          {prefs.botPreviews && (
-                            <span className="bot-preview">
-                              <SidebarPreview text={p.preview || 'No messages yet'} />
-                            </span>
-                          )}
-                        </span>
-                      </button>
-                      <button
-                        className="pin-bot"
-                        aria-pressed={pins.includes(pinKey(p))}
-                        aria-label={`${pins.includes(pinKey(p)) ? 'Unpin' : 'Pin'} ${p.name}`}
-                        onClick={() => togglePin(p)}
-                      >
-                        {pins.includes(pinKey(p)) ? <PinOff size={14} /> : <Pin size={14} />}
-                      </button>
-                    </div>
-                  ))}
-                {!sidebarBots.length && (
-                  <button className="first-bot" onClick={() => setAdding(true)}>
-                    <span className="add-avatar">
-                      <Plus size={22} />
-                    </span>
-                    <span>Connect your first bot</span>
-                  </button>
-                )}
-                {sidebarBots.length > 0 &&
-                  !sidebarBots.some((p) =>
-                    p.name.toLowerCase().includes(s.search.toLowerCase()),
-                  ) && <p className="sidebar-empty">No bots found</p>}
+                <BotList
+                  bots={sidebarBots}
+                  pins={pins}
+                  search={s.search}
+                  busy={s.busy}
+                  showGateway={Object.keys(s.backgroundProfiles).length > 0}
+                  showPreviews={prefs.botPreviews}
+                  isSelected={isSelected}
+                  gatewayName={gatewayName}
+                  togglePin={togglePin}
+                  select={(bot) => void selectBot(bot.id, bot.gatewayId)}
+                  onAdd={() => setAdding(true)}
+                />
               </nav>
               <div className="sidebar-bottom">
                 <button onClick={() => setPlugins(true)}>
