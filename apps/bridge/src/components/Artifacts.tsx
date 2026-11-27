@@ -135,18 +135,18 @@ function Artifact({ path, profileOverride }: { path: string; profileOverride?: s
         </div>
       ) : image && url ? (
         <>
-          <AttachmentPreview url={url} name={name} />
-          <div className="image-caption">
-            <span>{name}</span>
+          <div className="image-frame">
+            <AttachmentPreview url={url} name={name} />
             <button
-              className="icon-button"
+              className="image-download"
               aria-label={`Download ${name}`}
               disabled={busy}
               onClick={() => void download()}
             >
-              <Download size={17} />
+              <Download size={16} />
             </button>
           </div>
+          <span className="image-name">{name}</span>
         </>
       ) : (
         <div className={`file-card file-${name.split('.').at(-1)?.toLowerCase()}`}>

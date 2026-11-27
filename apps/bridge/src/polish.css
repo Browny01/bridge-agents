@@ -388,10 +388,6 @@ html[data-titlebar='true'] .app-shell.sidebar-closed .settings-top {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.message-actions {
-  opacity: 0;
-  transition: opacity 0.18s;
-}
 .message-actions .icon-button[data-copied='true'] {
   color: var(--success);
 }
@@ -714,7 +710,6 @@ html[data-titlebar='true'] .app-shell.sidebar-closed .settings-top {
 }
 @media (hover: hover) {
   .image-preview:hover {
-    transform: translateY(-1px);
     box-shadow: 0 8px 24px -8px #0006;
   }
 }
@@ -1698,4 +1693,171 @@ kbd {
   .settings-content {
     animation: none !important;
   }
+}
+
+/* ───────────── 0.1.4 refinements ───────────── */
+/* Text must stay selectable and copyable everywhere in the transcript. */
+.message,
+.message-content,
+.message-content *,
+.tool-result pre,
+.code-block,
+.code-block * {
+  -webkit-user-select: text;
+  user-select: text;
+}
+.message-content {
+  cursor: text;
+}
+.message-content button,
+.message-content summary {
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: pointer;
+}
+.message-actions {
+  position: static;
+  display: flex;
+  gap: 0.1rem;
+  height: 2rem;
+  margin: 0.15rem 0 0;
+  opacity: 0;
+  transition: opacity 0.18s var(--ease);
+}
+.message-user .message-actions {
+  justify-content: flex-end;
+}
+.message:hover .message-actions,
+.message:focus-within .message-actions {
+  opacity: 1;
+}
+.message-actions .icon-button {
+  width: 1.95rem;
+  height: 1.95rem;
+  border-radius: 0.6rem;
+  background: transparent;
+}
+.message-actions .icon-button:hover {
+  background: var(--hover);
+}
+@media (hover: none) {
+  .message-actions {
+    opacity: 0.75;
+  }
+}
+/* flat assistant replies read like a document, user messages stay as bubbles */
+:root[data-bubbles='false'] .message-assistant .message-content {
+  padding: 0.2rem 0;
+  max-width: 100%;
+  line-height: 1.62;
+}
+:root[data-bubbles='false'] .message-assistant {
+  padding-block: 0.4rem 0;
+}
+.message-user .message-content {
+  max-width: min(78%, 40rem);
+}
+.tool-result {
+  max-width: 100%;
+  margin-block: 0.1rem;
+  border-radius: 0.85rem;
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+  font-size: 0.9rem;
+}
+.tool-result summary {
+  padding: 0.5rem 0.85rem;
+}
+/* images & files in messages */
+.image-preview {
+  display: inline-block;
+  width: fit-content;
+  max-width: 100%;
+  min-width: 4rem;
+  min-height: 4rem;
+  line-height: 0;
+  vertical-align: top;
+}
+.image-preview img {
+  display: block;
+}
+.image-frame {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+}
+.image-download {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  background: #000a;
+  color: #fff;
+  opacity: 0;
+  transition:
+    opacity 0.18s,
+    transform 0.16s;
+}
+.image-frame:hover .image-download,
+.image-download:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .image-download {
+    opacity: 1;
+  }
+}
+.image-name {
+  display: block;
+  margin-top: 0.35rem;
+  max-width: 22rem;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.78rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.message-user .image-name {
+  color: #ffffffa0;
+}
+.message-user .image-preview {
+  border-color: #ffffff1a;
+  background: #ffffff10;
+}
+.reply-chip {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin: 0.2rem 0.4rem 0.1rem;
+  padding: 0.45rem 0.5rem 0.45rem 0.8rem;
+  border-left: 3px solid var(--accent);
+  border-radius: 0.6rem;
+  background: var(--hover);
+  color: var(--muted);
+  font-size: 0.88rem;
+  animation: rise 0.2s var(--ease-out) both;
+}
+.reply-chip > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.reply-chip button {
+  display: grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 50%;
+}
+.message blockquote {
+  margin: 0 0 0.6rem;
+  padding: 0.1rem 0 0.1rem 0.8rem;
+  border-left: 3px solid color-mix(in srgb, currentColor 35%, transparent);
+  color: inherit;
+  opacity: 0.8;
 }

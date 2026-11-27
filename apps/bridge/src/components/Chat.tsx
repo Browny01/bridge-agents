@@ -19,6 +19,7 @@ import {
   ChevronDown,
   Check,
   Clipboard,
+  Reply,
   FileText,
   ImagePlus,
   LoaderCircle,
@@ -49,7 +50,7 @@ const Markdown = memo(function Markdown({ text }: { text: string }) {
     </Suspense>
   );
 });
-function CopyButton({ text }: { text: string }) {
+function CopyButton({ text, label }: { text: string; label: string }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -58,7 +59,7 @@ function CopyButton({ text }: { text: string }) {
   }, [copied]);
   return (
     <IconButton
-      label={copied ? 'Copied' : 'Copy response'}
+      label={copied ? 'Copied' : label}
       data-copied={copied}
       onClick={() =>
         void navigator.clipboard
@@ -71,6 +72,14 @@ function CopyButton({ text }: { text: string }) {
     </IconButton>
   );
 }
+/** Hide transport markers such as "[Image attached at: /path] [screenshot]" from the transcript. */
+function cleanText(text: string) {
+  return text
+    .replace(/\[(?:Image|File|Document)s? attached at:[^\]]*\](?:[ \t]*\[[^\]]*\])?/gi, '')
+    .replace(/\[Attachment: [^\]]+\]/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
 const Message = memo(function Message({
   message,
   fresh,
@@ -78,6 +87,9 @@ const Message = memo(function Message({
   message: AgentMessage;
   fresh?: boolean;
 }) {
+  const text = cleanText(
+    message.role === 'assistant' ? visibleMessage(message.content) : message.content,
+  );
   return message.role === 'tool' ? (
     <details className="tool-result">
       <summary>
@@ -115,19 +127,23 @@ const Message = memo(function Message({
         {message.role === 'user' && !message.attachments?.length && (
           <Artifacts text={message.content} />
         )}
-        <Markdown
-          text={(message.role === 'assistant'
-            ? visibleMessage(message.content)
-            : message.content
-          ).replace(/\[Attachment: [^\]]+\]/g, '')}
-        />
+        {text && <Markdown text={text} />}
         {message.role === 'assistant' && <Artifacts text={message.content} />}
       </div>
-      {message.role === 'assistant' && (
-        <div className="message-actions">
-          <CopyButton text={message.content} />
-        </div>
-      )}
+      <div className="message-actions">
+        <CopyButton
+          text={text}
+          label={message.role === 'user' ? 'Copy message' : 'Copy response'}
+        />
+        {message.role === 'assistant' && (
+          <IconButton
+            label="Reply to response"
+            onClick={() => window.dispatchEvent(new CustomEvent('bridge:reply', { detail: text }))}
+          >
+            <Reply size={14} />
+          </IconButton>
+        )}
+      </div>
     </article>
   );
 });
@@ -548,6 +564,7 @@ function Composer({ running }: { running: boolean }) {
   const input = useRef<HTMLInputElement>(null);
   const connected = s.status === 'connected';
   const [dragging, setDragging] = useState(false);
+  const [quote, setQuote] = useState('');
   const canAttach = connected && !!s.provider?.capabilities.attachments && !running && !s.busy;
   function addFiles(selected: File[]) {
     if (!selected.length || !canAttach) return;
@@ -594,19 +611,35 @@ function Composer({ running }: { running: boolean }) {
       setText((e as CustomEvent<string>).detail);
       ref.current?.focus();
     }
+    function reply(e: Event) {
+      setQuote((e as CustomEvent<string>).detail);
+      ref.current?.focus();
+    }
     window.addEventListener('bridge:compose', compose);
-    return () => window.removeEventListener('bridge:compose', compose);
+    window.addEventListener('bridge:reply', reply);
+    return () => {
+      window.removeEventListener('bridge:compose', compose);
+      window.removeEventListener('bridge:reply', reply);
+    };
   }, []);
   async function submit(e?: FormEvent) {
     e?.preventDefault();
     if ((!text.trim() && !files.length) || s.busy || running) return;
     setError('');
     try {
-      await s.send(text.trim(), files, model || undefined, modelProvider || undefined, {
+      const quoted = quote
+        ? `${quote
+            .slice(0, 600)
+            .split('\n')
+            .map((line) => `> ${line}`)
+            .join('\n')}\n\n`
+        : '';
+      await s.send(quoted + text.trim(), files, model || undefined, modelProvider || undefined, {
         reasoning,
         serviceTier,
       });
       setText('');
+      setQuote('');
       if (ref.current) ref.current.style.height = 'auto';
       setFiles([]);
     } catch (e) {
@@ -653,6 +686,15 @@ function Composer({ running }: { running: boolean }) {
                 <small>{description}</small>
               </button>
             ))}
+          </div>
+        )}
+        {quote && (
+          <div className="reply-chip">
+            <Reply size={14} />
+            <span>{quote.replace(/\s+/g, ' ').slice(0, 140)}</span>
+            <button type="button" aria-label="Cancel reply" onClick={() => setQuote('')}>
+              <X size={13} />
+            </button>
           </div>
         )}
         {files.length > 0 && (

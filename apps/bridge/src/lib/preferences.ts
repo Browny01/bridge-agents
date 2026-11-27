@@ -22,12 +22,17 @@ export const defaultPreferences = {
   chatWidth: 'normal' as 'narrow' | 'normal' | 'wide',
   density: 'comfortable' as 'comfortable' | 'compact',
   font: 'sans' as 'sans' | 'serif' | 'mono',
-  bubbles: true,
+  bubbles: false,
   wrapCode: true,
   autoScroll: true,
   starterPrompts: true,
   botPreviews: true,
 };
 export const usePreferences = create(
-  persist(() => ({ ...defaultPreferences }), { name: 'bridge.preferences.v1' }),
+  persist(() => ({ ...defaultPreferences }), {
+    name: 'bridge.preferences.v1',
+    version: 2,
+    // v2 makes assistant replies flat by default (Grok-style); the toggle in Settings restores bubbles.
+    migrate: (state) => ({ ...(state as object), bubbles: false }),
+  }),
 );

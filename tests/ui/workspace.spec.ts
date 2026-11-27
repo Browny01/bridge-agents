@@ -288,11 +288,13 @@ test('appearance settings apply accent, width and flat-message modes live', asyn
   await expect(page.locator('html')).toHaveAttribute('data-accent', 'violet');
   await page.getByRole('button', { name: 'Wide', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-width', 'wide');
-  await page.getByRole('checkbox', { name: 'Message bubbles', exact: true }).uncheck();
-  await expect(page.locator('html')).toHaveAttribute('data-bubbles', 'false');
+  await page.getByRole('checkbox', { name: 'Message bubbles', exact: true }).check();
+  await expect(page.locator('html')).toHaveAttribute('data-bubbles', 'true');
   await page.getByRole('button', { name: 'Reset display & chat preferences' }).click();
   await expect(page.locator('html')).toHaveAttribute('data-accent', 'neutral');
-  await expect(page.getByRole('checkbox', { name: 'Message bubbles', exact: true })).toBeChecked();
+  await expect(
+    page.getByRole('checkbox', { name: 'Message bubbles', exact: true }),
+  ).not.toBeChecked();
 });
 test('connected model inventory and generated images are available in chat', async ({ page }) => {
   await page.goto('/');
