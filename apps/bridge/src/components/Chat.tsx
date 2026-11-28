@@ -29,12 +29,15 @@ import {
   SlidersHorizontal,
   ShieldCheck,
   Square,
+  Users,
   CircleCheck,
   X,
 } from 'lucide-react';
 import { Button, IconButton } from '@bridge/ui';
 import type { AgentMessage, Approval } from '@bridge/core';
 import { useBridge } from '../lib/store';
+import { stripAskRequests, peerReplyParts, visiblePeerText } from '@bridge/agents';
+import { usePeers } from '../lib/peers';
 import { normalizeMessages } from '@bridge/hermes';
 import { Interactions } from './Interactions';
 import { ModelPicker } from './ModelPicker';
@@ -87,9 +90,29 @@ const Message = memo(function Message({
   message: AgentMessage;
   fresh?: boolean;
 }) {
+  const peerReply = message.role === 'user' ? peerReplyParts(message.content) : undefined;
   const text = cleanText(
-    message.role === 'assistant' ? visibleMessage(message.content) : message.content,
+    message.role === 'assistant'
+      ? stripAskRequests(visibleMessage(message.content))
+      : visiblePeerText(message.content),
   );
+  if (peerReply)
+    return (
+      <article className="message message-peer">
+        <div className="peer-reply">
+          {peerReply.map((part, i) => (
+            <details key={i} open={peerReply.length === 1 && part.text.length < 600}>
+              <summary>
+                <Users size={14} />
+                <span>{part.agent} answered</span>
+                <ChevronDown size={13} />
+              </summary>
+              <Markdown text={part.text} />
+            </details>
+          ))}
+        </div>
+      </article>
+    );
   return message.role === 'tool' ? (
     <details className="tool-result">
       <summary>
@@ -147,6 +170,39 @@ const Message = memo(function Message({
     </article>
   );
 });
+function PeerStrip() {
+  const notes = usePeers((p) => p.notes);
+  const answer = usePeers((p) => p.answer);
+  const active = useBridge((s) => s.activeId);
+  const mine = notes.filter((n) => n.sessionId === active);
+  if (!mine.length) return null;
+  return (
+    <div className="peer-strip" role="status" aria-live="polite">
+      {mine.map((n) => (
+        <div className="peer-note" key={n.id}>
+          <Users size={15} />
+          <span>
+            <strong>{n.from}</strong> {n.status === 'waiting' ? 'wants to ask' : 'is asking'}{' '}
+            <strong>{n.to}</strong>
+            <small>{n.task}</small>
+          </span>
+          {n.status === 'waiting' ? (
+            <>
+              <Button variant="primary" onClick={() => answer(n.id, true)}>
+                Allow
+              </Button>
+              <Button variant="ghost" onClick={() => answer(n.id, false)}>
+                Decline
+              </Button>
+            </>
+          ) : (
+            <LoaderCircle size={14} className="spin" />
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
 function ApprovalCard({ approval }: { approval: Approval }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -380,13 +436,13 @@ export function Chat() {
             {connected ? <BotAvatar id={s.profile} /> : <BridgeMark />}
             <h1>
               {connected
-                ? (s.profiles.find((p) => p.id === s.profile)?.name ?? 'Your bot')
+                ? (s.profiles.find((p) => p.id === s.profile)?.name ?? 'Your agent')
                 : 'Welcome to Bridge'}
             </h1>
-            <p>{connected ? 'Start a conversation.' : 'Connect your bots to get started.'}</p>
+            <p>{connected ? 'Start a conversation.' : 'Connect your agents to get started.'}</p>
             {!connected && (
               <Button variant="primary" onClick={() => useBridge.setState({ settings: true })}>
-                Connect your first bot
+                Connect your first agent
               </Button>
             )}
             {connected && prefs.starterPrompts && (
@@ -439,11 +495,12 @@ export function Chat() {
             <LoaderCircle size={13} className="spin" /> Loading conversation…
           </p>
         )}
+        <PeerStrip />
         {conversation?.running && (
           <div className="bot-working" role="status" aria-live="polite">
             <BotAvatar id={bot?.id ?? s.profile} appearance={bot?.appearance} small />
             <span>
-              {bot?.name ?? 'Your bot'} is working
+              {bot?.name ?? 'Your agent'} is working
               <span className="thinking-dots" aria-hidden="true">
                 <i />
                 <i />
@@ -754,7 +811,7 @@ function Composer({ running }: { running: boolean }) {
               e.target.style.height = 'auto';
               e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`;
             }}
-            placeholder={`Message ${s.profiles.find((p) => p.id === s.profile)?.name ?? 'your bot'}`}
+            placeholder={`Message ${s.profiles.find((p) => p.id === s.profile)?.name ?? 'your agent'}`}
             rows={1}
             enterKeyHint="send"
             autoCorrect="on"

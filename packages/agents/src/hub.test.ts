@@ -6,11 +6,12 @@ import {
   askAgent,
   findAgent,
   parseAskRequests,
-  parsePlan,
-  runTeam,
+  peerBrief,
+  peerReplyParts,
+  peerReplyText,
   stripAskRequests,
+  visiblePeerText,
   type HubAgent,
-  type Team,
 } from './hub';
 
 /** A platform-agnostic stand-in: replies come from a script keyed by agent and prompt. */
@@ -51,37 +52,7 @@ const agent = (label: string, provider: LocalProvider, platform = 'test'): HubAg
   provider,
   profile: label,
 });
-const team = (over: Partial<Team> = {}): Team => ({
-  id: 't',
-  name: 'T',
-  lead: 'c:Lead',
-  members: ['c:Lead', 'c:Research', 'c:Writer'],
-  mode: 'plan',
-  rounds: 2,
-  peerAsk: 'off',
-  ...over,
-});
-const plan = (steps: unknown[]) => '```json\n' + JSON.stringify({ steps }) + '\n```';
-
 describe('hub parsing', () => {
-  it('parses plans from fenced or bare JSON and rejects cycles', () => {
-    const steps = [
-      { id: 'a', agent: 'Research', task: 'find', dependsOn: [] },
-      { id: 'b', agent: 'Writer', task: 'write', dependsOn: ['a', 'ghost'] },
-    ];
-    expect(parsePlan(plan(steps))!.map((s) => s.dependsOn)).toEqual([[], ['a']]);
-    expect(parsePlan(`Sure! ${JSON.stringify({ steps })}`)).toHaveLength(2);
-    expect(
-      parsePlan(
-        plan([
-          { id: 'a', agent: 'x', task: 't', dependsOn: ['b'] },
-          { id: 'b', agent: 'x', task: 't', dependsOn: ['a'] },
-        ]),
-      ),
-    ).toBeUndefined();
-    expect(parsePlan('no json here')).toBeUndefined();
-    expect(parsePlan(plan([{ agent: 'x' }]))).toBeUndefined();
-  });
   it('extracts and strips ask requests', () => {
     const text =
       'Thinking.\n```bridge-ask\n{"to":"Writer","task":"draft it"}\n```\nAnd\n```bridge-ask\nnot json\n```';
@@ -111,203 +82,28 @@ describe('askAgent', () => {
   });
 });
 
-describe('plan mode', () => {
-  it('splits work across platforms, runs independent steps in parallel, and synthesizes', async () => {
-    const lead = new Scripted((prompt) =>
-      prompt.includes('Split the goal')
-        ? plan([
-            { id: 's1', agent: 'Research', task: 'collect facts', dependsOn: [] },
-            { id: 's2', agent: 'Writer', task: 'collect style notes', dependsOn: [] },
-            { id: 's3', agent: 'Writer', task: 'write the post', dependsOn: ['s1', 's2'] },
-          ])
-        : 'FINAL ANSWER',
-    );
-    const log: string[] = [];
-    const slow = async (name: string, text: string) => {
-      log.push(`${name}:start`);
-      await new Promise((r) => setTimeout(r, 25));
-      log.push(`${name}:end`);
-      return text;
-    };
-    const research = new Scripted(() => slow('research', 'facts: A, B'));
-    const writer = new Scripted((prompt) =>
-      prompt.includes('write the post')
-        ? slow('post', `post using ${prompt.includes('facts: A, B') ? 'facts' : 'nothing'}`)
-        : slow('style', 'style: terse'),
-    );
-    const updates: string[] = [];
-    const run = await runTeam({
-      team: team(),
-      goal: 'Write a post',
-      agents: [
-        agent('Lead', lead, 'hermes'),
-        agent('Research', research, 'openclaw'),
-        agent('Writer', writer, 'a2a'),
-      ],
-      onUpdate: (r) => updates.push(r.status),
-    });
-    expect(run.status).toBe('done');
-    expect(run.final).toBe('FINAL ANSWER');
-    expect(run.steps.map((s) => [s.id, s.status])).toEqual([
-      ['s1', 'done'],
-      ['s2', 'done'],
-      ['s3', 'done'],
+describe('peer messages', () => {
+  it('briefs an agent about the others but not itself, and stays hidden in the transcript', () => {
+    const p = new Scripted(() => '');
+    const me = agent('Lead', p);
+    const brief = peerBrief(me, [me, agent('Research', p, 'OpenClaw')]);
+    expect(brief).toContain('Research (OpenClaw)');
+    expect(brief).not.toContain('- Lead');
+    expect(visiblePeerText(`${brief}hello`)).toBe('hello');
+    expect(peerBrief(me, [me])).toBe('');
+  });
+  it('carries answers back and renders them as parts', () => {
+    const text = peerReplyText([
+      { agent: 'Research', task: 'find x', output: 'x is 4' },
+      { agent: 'Writer', task: 'draft', output: '', error: 'offline' },
     ]);
-    expect(run.steps[2]!.output).toBe('post using facts');
-    expect(updates).toContain('planning');
-    expect(updates).toContain('synthesizing');
-    // s1 and s2 ran at the same time on different platforms; s3 waited for both.
-    expect(log.slice(0, 2).sort()).toEqual(['research:start', 'style:start']);
-    expect(log.indexOf('post:start')).toBeGreaterThan(log.indexOf('research:end'));
-    expect(log.indexOf('post:start')).toBeGreaterThan(log.indexOf('style:end'));
-    expect(lead.prompts.at(-1)).toContain('post using facts');
-    expect(writer.prompts[0]).not.toContain('post using');
-  });
-
-  it('answers directly when the lead returns no usable plan', async () => {
-    const lead = new Scripted(() => 'Just 4.');
-    const run = await runTeam({ team: team(), goal: '2+2', agents: [agent('Lead', lead)] });
-    expect(run.status).toBe('done');
-    expect(run.final).toBe('Just 4.');
-    expect(run.steps).toHaveLength(0);
-    expect(run.note).toMatch(/directly/);
-  });
-
-  it('keeps going when a step fails and skips dependents', async () => {
-    const lead = new Scripted((p) =>
-      p.includes('Split the goal')
-        ? plan([
-            { id: 'a', agent: 'Research', task: 'bad', dependsOn: [] },
-            { id: 'b', agent: 'Writer', task: 'needs a', dependsOn: ['a'] },
-            { id: 'c', agent: 'Writer', task: 'independent', dependsOn: [] },
-          ])
-        : 'partial summary',
-    );
-    const run = await runTeam({
-      team: team(),
-      goal: 'g',
-      agents: [
-        agent('Lead', lead),
-        agent('Research', new Scripted(() => '__fail__')),
-        agent('Writer', new Scripted(() => 'ok')),
-      ],
-    });
-    expect(run.steps.map((s) => s.status)).toEqual(['error', 'skipped', 'done']);
-    expect(run.steps[0]!.error).toBe('platform exploded');
-    expect(run.final).toBe('partial summary');
-  });
-
-  it('lets an agent ask a teammate directly, with consent', async () => {
-    const lead = new Scripted((p) =>
-      p.includes('Split the goal')
-        ? plan([{ id: 'a', agent: 'Writer', task: 'write', dependsOn: [] }])
-        : 'done',
-    );
-    const writer = new Scripted((p, turn) =>
-      turn === 0
-        ? '```bridge-ask\n{"to":"Research","task":"capital of France?"}\n```'
-        : p.includes('Paris')
-          ? 'Written: Paris'
-          : 'no answer',
-    );
-    const research = new Scripted((p) => (p.includes('capital of France') ? 'Paris' : '?'));
-    const asked: string[] = [];
-    const agents = [agent('Lead', lead), agent('Research', research), agent('Writer', writer)];
-    const run = await runTeam({
-      team: team({ peerAsk: 'ask' }),
-      goal: 'g',
-      agents,
-      confirmAsk: async (from, to, task) => {
-        asked.push(`${from.label}->${to.label}:${task}`);
-        return true;
-      },
-    });
-    expect(asked).toEqual(['Writer->Research:capital of France?']);
-    expect(run.steps[0]!.asks[0]).toMatchObject({
-      to: 'Research',
-      output: 'Paris',
-      status: 'done',
-    });
-    expect(run.steps[0]!.output).toBe('Written: Paris');
-
-    const refused = await runTeam({
-      team: team({ peerAsk: 'ask' }),
-      goal: 'g',
-      agents,
-      confirmAsk: async () => false,
-    });
-    expect(refused.steps[0]!.asks[0]).toMatchObject({
-      status: 'error',
-      output: 'The user declined this request.',
-    });
-  });
-
-  it('lets agents ask teammates without prompting when set to auto', async () => {
-    const lead = new Scripted((p) =>
-      p.includes('Split the goal')
-        ? plan([{ id: 'a', agent: 'Writer', task: 'write', dependsOn: [] }])
-        : 'done',
-    );
-    const writer = new Scripted((_p, turn) =>
-      turn === 0 ? '```bridge-ask\n{"to":"Research","task":"q"}\n```' : 'finished',
-    );
-    let prompted = false;
-    const run = await runTeam({
-      team: team({ peerAsk: 'auto' }),
-      goal: 'g',
-      agents: [
-        agent('Lead', lead),
-        agent('Research', new Scripted(() => 'A')),
-        agent('Writer', writer),
-      ],
-      confirmAsk: async () => ((prompted = true), false),
-    });
-    expect(prompted).toBe(false);
-    expect(run.steps[0]!.asks[0]!.output).toBe('A');
-  });
-
-  it('can be cancelled', async () => {
-    const lead = new Scripted(() => '', 200);
-    const controller = new AbortController();
-    const promise = runTeam({
-      team: team(),
-      goal: 'g',
-      agents: [agent('Lead', lead)],
-      signal: controller.signal,
-    });
-    setTimeout(() => controller.abort(), 30);
-    expect((await promise).status).toBe('cancelled');
-  });
-});
-
-describe('roundtable mode', () => {
-  it('lets agents answer each other, stops when everyone passes, and concludes', async () => {
-    const seenByWriter: string[] = [];
-    const lead = new Scripted((p) =>
-      p.includes('write the conclusion')
-        ? 'CONCLUSION'
-        : p.includes('Round 1')
-          ? 'lead idea'
-          : 'PASS',
-    );
-    const research = new Scripted((p) => (p.includes('Round 1') ? 'research view' : 'PASS'));
-    const writer = new Scripted((p) => {
-      seenByWriter.push(p);
-      return p.includes('Round 1') ? 'writer view' : 'PASS';
-    });
-    const run = await runTeam({
-      team: team({ mode: 'roundtable', rounds: 3 }),
-      goal: 'Pick a name',
-      agents: [agent('Lead', lead), agent('Research', research), agent('Writer', writer)],
-    });
-    expect(run.status).toBe('done');
-    expect(run.turns.map((t) => `${t.agent}:${t.round}`)).toEqual([
-      'Lead:1',
-      'Research:1',
-      'Writer:1',
+    expect(visiblePeerText(text)).toBe('');
+    expect(peerReplyParts(text)).toEqual([
+      { agent: 'Research', text: 'x is 4' },
+      { agent: 'Writer', text: '(could not answer: offline)' },
     ]);
-    expect(seenByWriter[0]).toContain('lead idea');
-    expect(seenByWriter[0]).toContain('research view');
-    expect(run.final).toBe('CONCLUSION');
+  });
+  it('hides an ask block that is still streaming', () => {
+    expect(stripAskRequests('Checking.\n```bridge-ask\n{"to":"Wri')).toBe('Checking.');
   });
 });

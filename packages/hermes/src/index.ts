@@ -451,7 +451,7 @@ export class HermesProvider implements AgentProvider {
     options: Partial<BotCustomization> = {},
   ): Promise<{ id: string; warnings: string[] }> {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(name))
-      throw new Error('Use 1–64 letters, numbers, hyphens, or underscores for the bot name.');
+      throw new Error('Use 1–64 letters, numbers, hyphens, or underscores for the agent name.');
     const result = await this.rpc.call<{ name: string; warnings?: string[] }>('profiles.create', {
       name,
       ...(options.description ? { description: options.description } : {}),

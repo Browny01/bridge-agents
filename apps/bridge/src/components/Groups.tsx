@@ -105,7 +105,7 @@ export function Groups({ onClose }: { onClose: () => void }) {
         description={
           room
             ? 'A shared conversation with your bots.'
-            : 'Bring your bots together in one conversation.'
+            : 'Bring your agents together in one conversation.'
         }
         onClose={onClose}
       >
@@ -146,7 +146,7 @@ export function Groups({ onClose }: { onClose: () => void }) {
                 <p className="callout" role="note">
                   <TriangleAlert size={17} />
                   <span>
-                    Hermes must have its hosted-room driver running before bots can respond.
+                    Hermes must have its hosted-room driver running before agents can respond.
                   </span>
                 </p>
               )}
@@ -215,7 +215,7 @@ export function Groups({ onClose }: { onClose: () => void }) {
               {driver.last_error ? <p role="alert">{String(driver.last_error)}</p> : null}
               {driver.working ? (
                 <p className="bot-working">
-                  Bots are working
+                  Agents are working
                   <span className="thinking-dots">
                     <i />
                     <i />
@@ -227,7 +227,7 @@ export function Groups({ onClose }: { onClose: () => void }) {
                 .filter((a) => a.kind === 'approval')
                 .map((a, i) => (
                   <div className="approval-card" key={i}>
-                    <p>{String(a.description ?? a.command ?? 'A group bot needs approval')}</p>
+                    <p>{String(a.description ?? a.command ?? 'A group agent needs approval')}</p>
                     {['deny', 'once'].map((choice) => (
                       <button
                         className="button"

@@ -132,7 +132,7 @@ export function BotList(props: Props) {
           <span className="add-avatar">
             <Plus size={22} />
           </span>
-          <span>Connect your first bot</span>
+          <span>Connect your first agent</span>
         </button>
       )}
       {bots.length > 0 && !matches.length && <p className="sidebar-empty">No bots found</p>}

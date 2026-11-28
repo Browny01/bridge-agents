@@ -81,7 +81,7 @@ export function AddBot({
       }
       if (useBridge.getState().provider !== provider)
         throw new Error(
-          'Connection changed. Reconnect to the original host to finish editing this bot.',
+          'Connection changed. Reconnect to the original host to finish editing this agent.',
         );
       if (provider.configureProfile)
         await provider.configureProfile(
@@ -102,7 +102,7 @@ export function AddBot({
       if (innerWidth < 760) useBridge.setState({ sidebar: false });
       onOpenChange(false);
     } catch (e) {
-      setError(`${created ? 'Bot exists. ' : ''}${String(e)}`);
+      setError(`${created ? 'Agent exists. ' : ''}${String(e)}`);
     } finally {
       setBusy(false);
     }
@@ -129,10 +129,10 @@ export function AddBot({
         >
           <div className="dialog-heading">
             <Dialog.Title>
-              {profile ? 'Customize bot' : created ? 'Finish bot setup' : 'New bot'}
+              {profile ? 'Customize agent' : created ? 'Finish agent setup' : 'New agent'}
             </Dialog.Title>
             <Dialog.Close asChild>
-              <IconButton label="Close add bot" disabled={busy}>
+              <IconButton label="Close add agent" disabled={busy}>
                 <X size={18} />
               </IconButton>
             </Dialog.Close>
@@ -142,10 +142,10 @@ export function AddBot({
           </div>
           <Dialog.Description>
             {connected
-              ? 'Bot settings are saved on your Hermes host.'
+              ? 'Agent settings are saved on your Hermes host.'
               : status === 'connected'
                 ? 'This platform manages its own agents. Add them there and they appear here automatically. To connect another platform, open Settings → Connections.'
-                : 'Connect an agent platform to bring your bots into Bridge.'}
+                : 'Connect an agent platform to bring your agents into Bridge.'}
           </Dialog.Description>
           {connected ? (
             <form
@@ -182,7 +182,7 @@ export function AddBot({
                   <label>
                     Color
                     <input
-                      aria-label="Bot color"
+                      aria-label="Agent color"
                       type="color"
                       value={draft.color}
                       onChange={(e) => change('color', e.target.value)}
@@ -244,7 +244,7 @@ export function AddBot({
                 disabled={busy || loading || !loaded || (!profile && !created && !name.trim())}
               >
                 {busy || loading ? <LoaderCircle size={16} className="spin" /> : null}
-                {profile || created ? 'Save changes' : 'Create bot'}
+                {profile || created ? 'Save changes' : 'Create agent'}
               </Button>
             </form>
           ) : (

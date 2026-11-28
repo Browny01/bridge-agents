@@ -50,7 +50,7 @@ export function RoutineEditor({
     <WorkspaceDialog
       compact
       title={id ? 'Edit routine' : 'Create routine'}
-      description="Update what your bot does and when it runs."
+      description="Update what your agent does and when it runs."
       onClose={onClose}
     >
       <form
@@ -111,7 +111,7 @@ export function RoutineEditor({
           <textarea
             required
             rows={7}
-            placeholder="Tell your bot what to do each time this routine runs…"
+            placeholder="Tell your agent what to do each time this routine runs…"
             disabled={!loaded}
             value={task.prompt}
             onChange={(e) => setTask({ ...task, prompt: e.target.value })}

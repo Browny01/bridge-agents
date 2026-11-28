@@ -43,7 +43,7 @@ export function McpEditor({
     <WorkspaceDialog
       compact
       title={`Edit ${name}`}
-      description="Manage this bot’s connection and credentials."
+      description="Manage this agent’s connection and credentials."
       onClose={onClose}
     >
       <div className="popup-body editor-body">

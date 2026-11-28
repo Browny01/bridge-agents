@@ -34,16 +34,16 @@ Status is what Bridge does today. “Verified” says what evidence exists; it i
 
 Sources: OpenClaw docs shipped with 2026.6.11 (`gateway/openai-http-api`, `gateway/protocol`), the A2A specification at a2a-protocol.org (1.0.0, with 0.3.0 differences), agentclientprotocol.com, opencode.ai/docs/server, docs.letta.com. The OpenClaw native WebSocket protocol needs a signed device identity and pairing; the HTTP surface was chosen for Bridge’s first adapter because it works with a shared secret and is documented as stable for tools.
 
-## Teams: agents from different platforms working together
+## Agents working together
 
-`@bridge/agents` `hub.ts` coordinates any set of connected agents. It only uses `AgentProvider`, and it communicates with agents in plain text, so no platform needs to know about Bridge.
+`@bridge/agents` `hub.ts` lets any connected agents help each other from an ordinary conversation. It only uses `AgentProvider` and plain text, so no platform needs to know about Bridge. There is no separate team or setup screen.
 
-- **Split the work.** The lead gets the goal and a roster and answers with a JSON plan (`steps`, each with an agent, a self-contained task, and `dependsOn`). Bridge validates it (unknown dependencies dropped, cycles rejected), runs independent steps in parallel (default 3 at once) across platforms, feeds each step the results it depends on, and sends all results back to the lead for the final answer. If the lead does not return a usable plan it answers directly, and Bridge says so.
-- **Roundtable.** Agents take turns for up to four rounds, each seeing only what others said since its last turn. An agent may reply `PASS`. The lead writes the conclusion.
-- **Agents asking each other.** While working, an agent may reply with a `bridge-ask` block naming a teammate and a question. Bridge delivers it to that agent in a fresh private conversation and returns the answer. Policy per team: _Not allowed_, _Ask me each time_ (default; an approval card appears), or _Allow automatically_. At most two hops and three asks per hop.
-- Failures are isolated: a failed step marks its dependents skipped and the rest continue; the lead still synthesizes what finished. Runs can be stopped; running agents are cancelled.
+- **Briefing.** On the first message of a conversation Bridge prepends a short hidden note (`<bridge-peers>`) listing the other connected agents and how to ask one. Bridge strips the note when showing the transcript.
+- **Asking.** To get help (or to split a job) an agent puts one or more `bridge-ask` JSON requests in its reply. Bridge runs them in parallel (up to three per reply), each in a fresh private conversation with the target agent, then sends all answers back to the asking agent as one follow-up message (`<bridge-peer-reply>`). The agent continues and answers you. The chat shows each answer as a collapsible card.
+- **Limits.** Asked agents cannot ask onward. At most four ask/answer rounds per message you send. An unknown agent name returns the roster so the agent can retry.
+- **Control.** Settings → Chat → _Agents asking each other_: _Automatic_ (default), _Ask me first_ (an Allow/Decline card appears in the chat), or _Off_ (nothing is added to your messages). Group chats remain the place for several agents talking in one room.
 
-Runs and results live in memory and are not written to storage. Team definitions (names, members, settings) are stored locally. On Hermes, a team run creates short-lived conversations that appear in that profile’s history. On OpenAI-compatible and A2A connections they are removed from the device store when the run ends.
+Nothing is stored beyond the conversation itself. On Hermes the asked agent’s private conversation appears in its history. On OpenAI-compatible and A2A connections it is removed from the device store afterwards.
 
 Limits: agents can only be coordinated while Bridge is open; there is no server-side hub yet. A later step is exposing the hub as an MCP server so agents can call each other without Bridge in the loop.
 

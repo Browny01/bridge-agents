@@ -39,7 +39,7 @@ async function bots(page: Page) {
             id: '3',
             role: 'assistant',
             content:
-              'The release notes include the new bot sidebar, conversation history, and computer controls.',
+              'The release notes include the new agent sidebar, conversation history, and computer controls.',
           },
           { id: '4', role: 'user', content: 'Great. Let’s review the notes before publishing.' },
           {
@@ -133,7 +133,7 @@ test('Bridge onboarding, settings, theme, and honest browser connection state', 
   await page.goto('/');
   await expect(page).toHaveTitle('Bridge');
   await expect(page.getByRole('heading', { name: 'Welcome to Bridge' })).toBeVisible();
-  await page.locator('.welcome').getByRole('button', { name: 'Connect your first bot' }).click();
+  await page.locator('.welcome').getByRole('button', { name: 'Connect your first agent' }).click();
   await expect(page.getByText('You’re in the browser preview.')).toBeVisible();
   await page.getByRole('button', { name: 'Appearance', exact: true }).click();
   await page.getByRole('button', { name: 'Light', exact: true }).click();
@@ -155,25 +155,27 @@ test('bot-only sidebar, filtering, session switching, creation, and footer actio
 }, info) => {
   await page.goto('/');
   await bots(page);
-  if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Show bots' }).click();
-  const sidebar = page.getByRole('complementary', { name: 'Bots', exact: true });
+  if (info.project.name === 'mobile')
+    await page.getByRole('button', { name: 'Show agents' }).click();
+  const sidebar = page.getByRole('complementary', { name: 'Agents', exact: true });
   await expect(sidebar.getByRole('button', { name: 'Plugins', exact: true })).toBeVisible();
   await expect(sidebar.getByRole('button', { name: 'Settings', exact: true })).toBeVisible();
-  await sidebar.getByRole('textbox', { name: 'Search bots' }).fill('research');
+  await sidebar.getByRole('textbox', { name: 'Search agents' }).fill('research');
   await expect(sidebar.locator('.bot-row')).toHaveCount(1);
   await sidebar.locator('.bot-row').click();
   await expect(page.locator('.chat-header')).toContainText('Research');
   await expect(page.locator('.message-content')).toHaveText('I found three useful references.');
-  if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Show bots' }).click();
-  await sidebar.getByRole('textbox', { name: 'Search bots' }).fill('');
+  if (info.project.name === 'mobile')
+    await page.getByRole('button', { name: 'Show agents' }).click();
+  await sidebar.getByRole('textbox', { name: 'Search agents' }).fill('');
   await sidebar.getByRole('button', { name: 'Plugins', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Plugins' })).toBeVisible();
   await page.getByRole('button', { name: 'Close plugins' }).click();
-  await sidebar.getByRole('button', { name: 'Add bot or group', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'New bot', exact: true }).click();
+  await sidebar.getByRole('button', { name: 'Add agent or group', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'New agent', exact: true }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
   await page.getByRole('textbox', { name: 'Name', exact: true }).fill('planner');
-  await page.getByRole('button', { name: 'Create bot', exact: true }).click();
+  await page.getByRole('button', { name: 'Create agent', exact: true }).click();
   await expect(page.getByRole('dialog')).not.toBeVisible();
   await expect(page.locator('.chat-header')).toContainText('planner');
   await expect(page.getByText('Start a conversation.', { exact: true })).toBeVisible();
@@ -184,16 +186,16 @@ test('reference layout, bubbles, composer, details, themes and history', async (
   await bots(page);
   await expect(page.locator('.message-content')).toHaveCount(5);
   if (info.project.name === 'desktop') {
-    await expect(page.getByRole('complementary', { name: 'Bot details' })).toBeVisible();
-    const resize = page.getByRole('separator', { name: 'Resize bot details' });
+    await expect(page.getByRole('complementary', { name: 'Agent details' })).toBeVisible();
+    const resize = page.getByRole('separator', { name: 'Resize agent details' });
     await resize.focus();
     await page.keyboard.press('ArrowLeft');
     await expect(resize).toHaveAttribute('aria-valuenow', '460');
   } else {
-    await page.getByRole('button', { name: 'Show bot details' }).click();
+    await page.getByRole('button', { name: 'Show agent details' }).click();
   }
   await expect(page.getByRole('heading', { name: 'Routines' })).toBeVisible();
-  await page.getByRole('button', { name: 'Close bot details' }).click();
+  await page.getByRole('button', { name: 'Close agent details' }).click();
   await page.getByRole('button', { name: 'Message options' }).click();
   await page.getByRole('menuitem', { name: 'Choose model' }).click();
   await expect(page.getByRole('combobox', { name: 'Connected provider' })).toBeVisible();
@@ -204,7 +206,7 @@ test('reference layout, bubbles, composer, details, themes and history', async (
   await expect(page.getByText('Start a conversation.', { exact: true })).toBeVisible();
   await bots(page);
   if (info.project.name === 'desktop')
-    await page.getByRole('button', { name: 'Show bot details' }).click();
+    await page.getByRole('button', { name: 'Show agent details' }).click();
   for (const theme of ['dark', 'light']) {
     await page.evaluate(async (theme) => {
       const source = '/src/lib/store.ts';
@@ -229,7 +231,7 @@ test('legacy device preferences survive the Bridge rename', async ({ page }) => 
   });
   await page.goto('/');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-  await page.locator('.welcome').getByRole('button', { name: 'Connect your first bot' }).click();
+  await page.locator('.welcome').getByRole('button', { name: 'Connect your first agent' }).click();
   await expect(page.getByText('Saved Hermes', { exact: true })).toBeVisible();
 });
 
@@ -237,7 +239,7 @@ test('existing bots can be customized and saved through their provider', async (
   await page.goto('/');
   await bots(page);
   await page.getByRole('button', { name: 'Conversation options' }).click();
-  await page.getByRole('menuitem', { name: 'Customize bot', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Customize agent', exact: true }).click();
   const editor = page.getByRole('dialog');
   await expect(editor.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue(
     'Test description',
@@ -252,9 +254,10 @@ test('existing bots can be customized and saved through their provider', async (
 test('settings are a page with saved scaling and streaming preferences', async ({ page }, info) => {
   await page.goto('/');
   await bots(page);
-  if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Show bots' }).click();
+  if (info.project.name === 'mobile')
+    await page.getByRole('button', { name: 'Show agents' }).click();
   await page
-    .getByRole('complementary', { name: 'Bots', exact: true })
+    .getByRole('complementary', { name: 'Agents', exact: true })
     .getByRole('button', { name: 'Settings', exact: true })
     .click();
   await expect(page.getByRole('region', { name: 'Settings page' })).toBeVisible();
@@ -331,7 +334,7 @@ test('connected model inventory and generated images are available in chat', asy
   await page.getByRole('button', { name: 'Enlarge output.png' }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
 });
-test('working status uses the selected bot identity', async ({ page }) => {
+test('working status uses the selected agent identity', async ({ page }) => {
   await page.goto('/');
   await bots(page);
   await page.evaluate(async () => {
@@ -386,7 +389,8 @@ test('floating menus stay anchored at every interface scale', async ({ page }, i
 test('plugins directory opens configuration and connected servers', async ({ page }, info) => {
   await page.goto('/');
   await bots(page);
-  if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Show bots' }).click();
+  if (info.project.name === 'mobile')
+    await page.getByRole('button', { name: 'Show agents' }).click();
   await page.getByRole('button', { name: 'Plugins', exact: true }).click();
   await expect(page.locator('.plugin-card')).toHaveCount(8);
   await expect(page.locator('.plugin-card img')).toHaveCount(8);
@@ -510,7 +514,8 @@ test('tool activity defaults hidden and explicit changes persist', async ({ page
     });
   });
   await expect(page.locator('.tool-result')).toHaveCount(0);
-  if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Show bots' }).click();
+  if (info.project.name === 'mobile')
+    await page.getByRole('button', { name: 'Show agents' }).click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page.getByRole('button', { name: 'Appearance', exact: true }).click();
   await page.getByLabel('Show tool activity in chats').check();
@@ -565,13 +570,14 @@ test('pins bots and filters slash commands only at the start of a message', asyn
   await expect(page.getByRole('option')).toContainText('Change model');
   await composer.fill('can you do this better/nicer');
   await expect(page.getByRole('listbox', { name: 'Slash commands' })).not.toBeVisible();
-  if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Show bots' }).click();
+  if (info.project.name === 'mobile')
+    await page.getByRole('button', { name: 'Show agents' }).click();
   await page.getByRole('button', { name: 'Pin Research', exact: true }).click();
   await expect(page.locator('.pinned-tile').first()).toContainText('Research');
   await expect(page.getByRole('button', { name: 'Unpin Research' })).toBeAttached();
 });
 
-test('creates a persistent Hermes group with selected bot members', async ({ page }, info) => {
+test('creates a persistent Hermes group with selected agent members', async ({ page }, info) => {
   await page.goto('/');
   await bots(page);
   await page.evaluate(async () => {
@@ -603,8 +609,9 @@ test('creates a persistent Hermes group with selected bot members', async ({ pag
       },
     });
   });
-  if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Show bots' }).click();
-  await page.getByRole('button', { name: 'Add bot or group' }).click();
+  if (info.project.name === 'mobile')
+    await page.getByRole('button', { name: 'Show agents' }).click();
+  await page.getByRole('button', { name: 'Add agent or group' }).click();
   await page.getByRole('menuitem', { name: 'Group chats' }).click();
   await page.getByLabel('Group name').fill('Team');
   await page.getByLabel('Chief of Staff', { exact: true }).check();
@@ -724,7 +731,8 @@ test('sidebar formatting and focused routine/MCP editors', async ({ page }, info
       },
     });
   });
-  if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Show bots' }).click();
+  if (info.project.name === 'mobile')
+    await page.getByRole('button', { name: 'Show agents' }).click();
   await expect(page.locator('.bot-preview strong').first()).toHaveText('Ready');
   await expect(page.locator('.bot-preview em').first()).toHaveText('notes');
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
@@ -903,20 +911,21 @@ test('image expansion preserves transcript position and secure input stays out o
   );
 });
 
-test('folders group bots, persist, collapse, and pinned bots stay centred', async ({
+test('folders group agents, persist, collapse, and pinned bots stay centred', async ({
   page,
 }, info) => {
   await page.goto('/');
   await bots(page);
-  if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Show bots' }).click();
+  if (info.project.name === 'mobile')
+    await page.getByRole('button', { name: 'Show agents' }).click();
   // pinned tiles stay centred as more are pinned
   await page.getByRole('button', { name: 'Pin Research', exact: true }).click();
   const tile = page.locator('.pinned-tile').first();
   const sidebar = page.locator('.bot-list');
   const [t, s] = await Promise.all([tile.boundingBox(), sidebar.boundingBox()]);
   expect(Math.abs(t!.x + t!.width / 2 - (s!.x + s!.width / 2))).toBeLessThan(s!.width * 0.2);
-  // create a folder from the + menu, name it, and file a bot into it
-  await page.getByRole('button', { name: 'Add bot or group' }).click();
+  // create a folder from the + menu, name it, and file an agent into it
+  await page.getByRole('button', { name: 'Add agent or group' }).click();
   await page.getByRole('menuitem', { name: 'New folder', exact: true }).click();
   await page.getByRole('textbox', { name: 'Folder name' }).fill('Work');
   await page.keyboard.press('Enter');
@@ -928,7 +937,8 @@ test('folders group bots, persist, collapse, and pinned bots stay centred', asyn
   await expect(folder).toHaveAttribute('data-open', 'false');
   await page.reload();
   await bots(page);
-  if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Show bots' }).click();
+  if (info.project.name === 'mobile')
+    await page.getByRole('button', { name: 'Show agents' }).click();
   await expect(page.getByRole('region', { name: 'Folder Work' })).toBeAttached();
   await page.getByRole('button', { name: 'Delete folder Work' }).click({ force: true });
   await expect(page.getByRole('region', { name: 'Folder Work' })).toHaveCount(0);
@@ -958,44 +968,66 @@ test('connections offer agent platforms with setup guidance', async ({ page }) =
   await expect(page.getByLabel('Session token')).toBeVisible();
 });
 
-test('a team splits a goal across agents and combines the answer', async ({ page }, info) => {
+test('an agent asks another agent from a normal chat and uses the answer', async ({ page }) => {
   await page.goto('/');
   await bots(page);
   await page.evaluate(async () => {
     const path = '/src/lib/store.ts';
-    const { useBridge } = await import(path);
+    const { useBridge, turnListeners } = await import(path);
+    await import('/src/lib/peers.ts');
     const provider = useBridge.getState().provider;
     const listeners = new Set<(e: unknown) => void>();
     let n = 0;
+    (window as unknown as { sent: string[] }).sent = [];
     useBridge.setState({
+      connectionId: 'test',
+      connections: [{ id: 'test', name: 'Test', provider: 'hermes', url: 'http://127.0.0.1' }],
       provider: {
         ...provider,
         subscribe: (l: (e: unknown) => void) => (listeners.add(l), () => listeners.delete(l)),
-        create: async () => ({ id: `hub-${++n}`, messages: [], running: false, approvals: [] }),
+        create: async () => ({ id: `peer-${++n}`, messages: [], running: false, approvals: [] }),
         cancel: async () => {},
+        refresh: async () => {},
         submit: async (id: string, profile: string, text: string) => {
-          const reply = text.includes('Split the goal')
-            ? '```json\n{"steps":[{"id":"s1","agent":"Research","task":"Find two facts","dependsOn":[]}]}\n```'
-            : text.includes('Your teammates finished')
+          (window as unknown as { sent: string[] }).sent.push(`${profile}:${text}`);
+          const reply = text.includes('needs your help')
+            ? 'The facts are A and B'
+            : text.includes('<bridge-peer-reply>')
               ? 'FINAL: the facts are A and B'
-              : `RESULT from ${profile}: A and B`;
+              : 'Checking with a teammate.\n```bridge-ask\n{"to":"Research","task":"Find two facts"}\n```';
           setTimeout(() => {
-            for (const l of listeners)
-              l({ type: 'message.complete', sessionId: id, payload: { text: reply } });
+            if (id.startsWith('peer-')) {
+              for (const l of listeners)
+                l({ type: 'message.complete', sessionId: id, payload: { text: reply } });
+              return;
+            }
+            // The open conversation: the store would receive these as provider events.
+            useBridge.setState((s: { conversations: Record<string, { messages: unknown[] }> }) => ({
+              conversations: {
+                ...s.conversations,
+                [id]: {
+                  ...s.conversations[id],
+                  running: false,
+                  messages: [
+                    ...s.conversations[id]!.messages,
+                    { id: crypto.randomUUID(), role: 'assistant', content: reply },
+                  ],
+                },
+              },
+            }));
+            turnListeners.forEach((fn: (id: string) => void) => fn(id));
           }, 20);
         },
       },
     });
   });
-  if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Show bots' }).click();
-  await page.getByRole('button', { name: 'Add bot or group' }).click();
-  await page.getByRole('menuitem', { name: 'Agent teams', exact: true }).click();
-  await page.getByRole('button', { name: 'Create a team' }).click();
-  await expect(page.getByRole('textbox', { name: 'Team name' })).toHaveValue('New team');
-  await page.getByRole('textbox', { name: 'Team goal' }).fill('Find two facts');
-  await page.getByRole('button', { name: 'Run team' }).click();
-  await expect(page.getByText('Final answer')).toBeVisible();
+  await page.getByPlaceholder('Message Chief of Staff').fill('Find two facts');
+  await page.getByRole('button', { name: 'Send message' }).click();
   await expect(page.getByText('FINAL: the facts are A and B')).toBeVisible();
-  await expect(page.locator('.team-steps li').first()).toContainText('Research');
-  await expect(page.getByText('Finished')).toBeVisible();
+  await expect(page.getByText('Research answered')).toBeVisible();
+  await expect(page.getByText('bridge-ask')).toHaveCount(0);
+  await expect(page.getByText('<bridge-peers>')).toHaveCount(0);
+  const sent = await page.evaluate(() => (window as unknown as { sent: string[] }).sent);
+  expect(sent[0]).toContain('Research');
+  expect(sent[0]).toContain('Find two facts');
 });

@@ -198,7 +198,7 @@ it('reconciles sequenced events arriving during resume without duplicating snaps
   expect(c.messages).toHaveLength(1);
   expect(c.messages[0].content).toBe('Final answer');
 });
-it('survives repeated transport failures while retaining the selected bot and server session', async () => {
+it('survives repeated transport failures while retaining the selected agent and server session', async () => {
   const { useBridge } = await import('./store');
   await useBridge.getState().connect(config);
   await useBridge.getState().setProfile('chief');

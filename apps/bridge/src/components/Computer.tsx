@@ -235,16 +235,16 @@ function Viewer() {
         <div className="notice screen-setup">
           {status?.supported === false ? (
             <p>
-              This Hermes host cannot stream Bot Screen. Use a Linux Hermes gateway for a streamed
+              This Hermes host cannot stream Agent Screen. Use a Linux Hermes gateway for a streamed
               desktop.
             </p>
           ) : status?.installed === false ? (
             <p>
-              Install Bot Screen on the Hermes host with{' '}
+              Install Agent Screen on the Hermes host with{' '}
               <code>hermes computer-use screen install</code>.
             </p>
           ) : (
-            <p>{status?.blocker || 'Bot Screen is not available on this host.'}</p>
+            <p>{status?.blocker || 'Agent Screen is not available on this host.'}</p>
           )}
           {(status?.supported === false || status?.installed === false) && status?.blocker && (
             <p>{status.blocker}</p>
@@ -261,7 +261,7 @@ function Viewer() {
         <div className="computer-controls">
           <span>
             <Monitor size={15} />
-            Hermes Bot Screen
+            Hermes Agent Screen
           </span>
           <div>
             <IconButton

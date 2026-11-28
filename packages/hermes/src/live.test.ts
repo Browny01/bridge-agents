@@ -120,7 +120,7 @@ test.skipIf(process.env.BRIDGE_LIVE_TEST !== '1')(
         true,
       );
       const display = await provider.computer.status('default');
-      console.info('Bot Screen prerequisites', {
+      console.info('Agent Screen prerequisites', {
         supported: display.supported,
         installed: display.installed,
         running: display.running,
@@ -128,7 +128,7 @@ test.skipIf(process.env.BRIDGE_LIVE_TEST !== '1')(
       expect(typeof display.running).toBe('boolean');
       expect(['agent', 'human']).toContain(display.lease.holder);
       console.info(
-        'Live Hermes verified: canonical protocol, profiles, streaming, stored history, resume, Bot Screen status.',
+        'Live Hermes verified: canonical protocol, profiles, streaming, stored history, resume, Agent Screen status.',
       );
     } finally {
       clearTimeout(completionTimer);

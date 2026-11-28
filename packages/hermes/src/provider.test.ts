@@ -189,7 +189,7 @@ test('bot roster uses canonical conversation previews and display names', async 
 test('bot creation validates names and preserves Hermes warnings', async () => {
   const { provider, frames } = await fixture();
   try {
-    await expect(provider.createProfile('../invalid')).rejects.toThrow('bot name');
+    await expect(provider.createProfile('../invalid')).rejects.toThrow('agent name');
     expect(frames.some((f) => f.method === 'profiles.create')).toBe(false);
     expect(await provider.createProfile('research')).toEqual({
       id: 'research',

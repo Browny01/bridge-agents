@@ -136,7 +136,7 @@ export function Management({
     return (
       <div className="management-empty">
         <Shield />
-        <h2>Connect a bot</h2>
+        <h2>Connect an agent</h2>
         <p>Management is available when a supported Hermes connection is active.</p>
       </div>
     );
@@ -251,7 +251,9 @@ export function Management({
       )}
       {section === 'mcp' && (
         <>
-          {!rows(data.servers).length && !busy && <p>No MCP servers connected to this bot yet.</p>}
+          {!rows(data.servers).length && !busy && (
+            <p>No MCP servers connected to this agent yet.</p>
+          )}
           {rows(data.servers).map((r) => (
             <div className="management-row mcp-connected-row" key={String(r.name)}>
               <span className="plugin-logo">

@@ -20,7 +20,6 @@ import {
   Settings2,
   Paintbrush,
   WifiOff,
-  Workflow,
   X,
 } from 'lucide-react';
 import { Button, IconButton } from '@bridge/ui';
@@ -29,7 +28,6 @@ import { BotAvatar, BridgeMark } from './components/Brand';
 const Plugins = lazy(() => import('./components/Plugins').then((m) => ({ default: m.Plugins })));
 import { BotList } from './components/BotList';
 import { useFolders } from './lib/folders';
-const Teams = lazy(() => import('./components/Teams').then((m) => ({ default: m.Teams })));
 const Groups = lazy(() => import('./components/Groups').then((m) => ({ default: m.Groups })));
 const Settings = lazy(() => import('./components/Settings').then((m) => ({ default: m.Settings })));
 import { Chat } from './components/Chat';
@@ -125,7 +123,6 @@ export default function App() {
   const [dismissedActivity, setDismissedActivity] = useState<string>();
   const [adding, setAdding] = useState(false);
   const [groups, setGroups] = useState(false);
-  const [teams, setTeams] = useState(false);
   const [editing, setEditing] = useState<AgentProfile>();
   const [inspectorWidth, setInspectorWidth] = useState(() =>
     Math.min(440, Math.round(innerWidth * 0.312)),
@@ -170,7 +167,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', key);
   }, []);
   useEffect(() => {
-    // Edge swipe opens the bot list on phones; swiping it back to the left closes it.
+    // Edge swipe opens the agent list on phones; swiping it back to the left closes it.
     let start: { x: number; y: number; open: boolean } | undefined;
     const down = (e: TouchEvent) => {
       if (innerWidth >= 760 || e.touches.length !== 1) return;
@@ -211,7 +208,7 @@ export default function App() {
   }
   const commands = [
     { label: 'New conversation', run: () => s.newChat() },
-    { label: 'Add bot', run: () => setAdding(true) },
+    { label: 'Add agent', run: () => setAdding(true) },
     { label: 'Open computer', run: () => setInspector(true) },
     { label: 'Manage connections', run: settings },
     { label: 'Toggle appearance', run: () => s.setTheme(s.theme === 'dark' ? 'light' : 'dark') },
@@ -234,7 +231,7 @@ export default function App() {
         >
           <aside
             className="sidebar"
-            aria-label="Bots"
+            aria-label="Agents"
             data-open={s.sidebar}
             aria-hidden={!s.sidebar}
             inert={!s.sidebar}
@@ -249,18 +246,18 @@ export default function App() {
                 </IconButton>
                 <Dropdown.Root>
                   <Dropdown.Trigger asChild>
-                    <button className="icon-button" aria-label="Add bot or group">
+                    <button className="icon-button" aria-label="Add agent or group">
                       <Plus size={21} strokeWidth={1.5} />
                     </button>
                   </Dropdown.Trigger>
                   <Dropdown.Portal>
                     <Dropdown.Content className="dropdown-content" align="end" sideOffset={6}>
-                      <Dropdown.Item aria-label="New bot" onSelect={() => setAdding(true)}>
+                      <Dropdown.Item aria-label="New agent" onSelect={() => setAdding(true)}>
                         <span className="menu-icon">
                           <Plus size={17} />
                         </span>
                         <span className="menu-text">
-                          <strong>New bot</strong>
+                          <strong>New agent</strong>
                           <small>Create an agent on your host</small>
                         </span>
                       </Dropdown.Item>
@@ -270,16 +267,7 @@ export default function App() {
                         </span>
                         <span className="menu-text">
                           <strong>Group chats</strong>
-                          <small>Put several bots in one room</small>
-                        </span>
-                      </Dropdown.Item>
-                      <Dropdown.Item aria-label="Agent teams" onSelect={() => setTeams(true)}>
-                        <span className="menu-icon">
-                          <Workflow size={17} />
-                        </span>
-                        <span className="menu-text">
-                          <strong>Agent teams</strong>
-                          <small>Agents from any platform, one goal</small>
+                          <small>Put several agents in one room</small>
                         </span>
                       </Dropdown.Item>
                       <Dropdown.Separator className="menu-separator" />
@@ -302,13 +290,13 @@ export default function App() {
               <label className="bot-search">
                 <Search size={16} />
                 <input
-                  aria-label="Search bots"
+                  aria-label="Search agents"
                   placeholder="Search"
                   value={s.search}
                   onChange={(e) => useBridge.setState({ search: e.target.value })}
                 />
               </label>
-              <nav className="bot-list" aria-label="Bots">
+              <nav className="bot-list" aria-label="Agents">
                 <BotList
                   bots={sidebarBots}
                   pins={pins}
@@ -329,12 +317,6 @@ export default function App() {
                     <Plug size={19} />
                   </span>
                   Plugins
-                </button>
-                <button onClick={() => setTeams(true)}>
-                  <span className="footer-icon">
-                    <Workflow size={19} />
-                  </span>
-                  Teams
                 </button>
                 <button onClick={settings}>
                   <BridgeMark />
@@ -359,7 +341,7 @@ export default function App() {
                 <div>
                   {!s.sidebar && (
                     <IconButton
-                      label="Show bots"
+                      label="Show agents"
                       onClick={() => useBridge.setState({ sidebar: true })}
                     >
                       <PanelLeftOpen size={18} />
@@ -400,7 +382,7 @@ export default function App() {
                         </Dropdown.Item>
                         <Dropdown.Item disabled={!bot} onSelect={() => setEditing(bot)}>
                           <Paintbrush size={16} />
-                          Customize bot
+                          Customize agent
                         </Dropdown.Item>
                         <Dropdown.Item onSelect={settings}>
                           <Settings2 size={16} />
@@ -410,7 +392,7 @@ export default function App() {
                     </Dropdown.Portal>
                   </Dropdown.Root>
                   <IconButton
-                    label={inspector ? 'Hide bot details' : 'Show bot details'}
+                    label={inspector ? 'Hide agent details' : 'Show agent details'}
                     aria-expanded={inspector}
                     onClick={() => setInspector(!inspector)}
                   >
@@ -458,12 +440,12 @@ export default function App() {
           <aside
             className={`bot-inspector ${inspector && !s.settings ? '' : 'hidden'}`}
             style={{ width: inspectorWidth }}
-            aria-label="Bot details"
+            aria-label="Agent details"
           >
             <div
               className="panel-resize"
               role="separator"
-              aria-label="Resize bot details"
+              aria-label="Resize agent details"
               aria-orientation="vertical"
               aria-valuenow={inspectorWidth}
               aria-valuemin={290}
@@ -487,16 +469,16 @@ export default function App() {
               onPointerUp={(e) => e.currentTarget.releasePointerCapture(e.pointerId)}
             />
             <header className="inspector-header">
-              <IconButton label="Close bot details" onClick={() => setInspector(false)}>
+              <IconButton label="Close agent details" onClick={() => setInspector(false)}>
                 <ChevronLeft size={19} />
               </IconButton>
-              <IconButton label="Bot connection settings" onClick={settings}>
+              <IconButton label="Agent connection settings" onClick={settings}>
                 <Settings2 size={18} />
               </IconButton>
             </header>
             <div className="inspector-content">
               <Computer />
-              <p className="screen-caption">{bot ? `${bot.name}’s screen` : 'Bot screen'}</p>
+              <p className="screen-caption">{bot ? `${bot.name}’s screen` : 'Agent screen'}</p>
               <TaskSummary key={s.profile} />
             </div>
           </aside>
@@ -504,11 +486,6 @@ export default function App() {
         {groups && (
           <Suspense fallback={null}>
             <Groups onClose={() => setGroups(false)} />
-          </Suspense>
-        )}
-        {teams && (
-          <Suspense fallback={null}>
-            <Teams onClose={() => setTeams(false)} />
           </Suspense>
         )}
         {adding && <AddBot open onOpenChange={setAdding} />}
@@ -528,7 +505,7 @@ export default function App() {
             <Dialog.Content className="command-dialog">
               <Dialog.Title className="sr-only">Conversation history and commands</Dialog.Title>
               <Dialog.Description className="sr-only">
-                Find a conversation for the selected bot or choose an action.
+                Find a conversation for the selected agent or choose an action.
               </Dialog.Description>
               <div className="command-input">
                 <Search size={19} />

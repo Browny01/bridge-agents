@@ -90,8 +90,8 @@ export function Connections() {
     <>
       <h2>Connections</h2>
       <p className="s-lead">
-        Bring agents from any platform into one place. They can work together from{' '}
-        <strong>Teams</strong>, whatever they run on.
+        Bring agents from any platform into one place. Once connected, they can ask each other for
+        help from any conversation, whatever they run on.
       </p>
       {!nativeAvailable && (
         <div className="notice">

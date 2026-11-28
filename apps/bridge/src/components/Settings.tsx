@@ -26,6 +26,7 @@ import {
 import { Button, IconButton } from '@bridge/ui';
 import { useBridge } from '../lib/store';
 import { BridgeMark } from './Brand';
+import { usePeers } from '../lib/peers';
 import { Group, Kbd, Row, Segmented, Slider, Swatch, Toggle } from './settings-ui';
 
 const sections: { heading: string; items: [string, string, LucideIcon][] }[] = [
@@ -85,6 +86,7 @@ function Appearance() {
   const setTheme = useBridge((state) => state.setTheme);
   const s = { theme, setTheme };
   const prefs = usePreferences();
+  const peers = usePeers();
   const set = usePreferences.setState;
   const dark =
     s.theme === 'dark' ||
@@ -172,12 +174,23 @@ function Appearance() {
           onChange={(bubbles) => set({ bubbles })}
         />
         <Toggle
-          label="Show bot previews in the sidebar"
+          label="Show agent previews in the sidebar"
           checked={prefs.botPreviews}
           onChange={(botPreviews) => set({ botPreviews })}
         />
       </Group>
       <Group title="Chat">
+        <Segmented
+          label="Agents asking each other"
+          hint="Any agent can ask another connected agent for help, or split a job between several, from a normal chat."
+          value={peers.mode}
+          options={[
+            { value: 'auto', label: 'Automatic' },
+            { value: 'ask', label: 'Ask me first' },
+            { value: 'off', label: 'Off' },
+          ]}
+          onChange={(mode) => peers.setMode(mode)}
+        />
         <Toggle
           label="Stream response text"
           hint="Show words as they arrive."
@@ -356,7 +369,7 @@ export function Settings() {
                 <DesktopUpdate />
                 <Group>
                   <Row
-                    title="Hermes chat & Bot Screen"
+                    title="Hermes chat & Agent Screen"
                     hint="Management features depend on the connected Hermes version."
                   >
                     <span className="pill">Supported</span>

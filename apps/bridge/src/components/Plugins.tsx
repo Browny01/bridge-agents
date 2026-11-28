@@ -114,7 +114,7 @@ export function Plugins({ onClose }: { onClose: () => void }) {
   return (
     <WorkspaceDialog
       title="Plugins"
-      description="Give your bots access to the tools you use."
+      description="Give your agents access to the tools you use."
       onClose={onClose}
     >
       <div className="plugin-toolbar">

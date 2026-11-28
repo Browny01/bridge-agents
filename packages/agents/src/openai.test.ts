@@ -20,7 +20,7 @@ describe('SSE parser', () => {
 });
 
 describe('OpenAI-compatible provider', () => {
-  it('lists models as bots and streams a reply with history', async () => {
+  it('lists models as agents and streams a reply with history', async () => {
     const { http, requests } = mockHttp((r) =>
       r.path === '/v1/models'
         ? { body: JSON.stringify(models) }

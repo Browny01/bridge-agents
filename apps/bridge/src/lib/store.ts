@@ -218,6 +218,10 @@ function park(id: string, entry: OpenConnection, profiles: AgentProfile[]) {
 }
 /** Every connected agent across all platforms, for multi-agent features. */
 export type ConnectedAgent = HubAgent & { appearance?: AgentProfile['appearance'] };
+/** Lets features such as agent-to-agent asks react when an agent finishes a turn. */
+export const turnListeners = new Set<(sessionId: string) => void>();
+/** Rewrites an outgoing prompt, for example to add Bridge's peer note. */
+export const promptHooks = new Set<(sessionId: string, prompt: string) => string>();
 export function connectedAgents(): ConnectedAgent[] {
   const state = useBridge.getState();
   const rows: { config?: ConnectionConfig; provider: AgentProvider; profiles: AgentProfile[] }[] =
@@ -444,7 +448,7 @@ export const useBridge = create<BridgeState>((set, get) => ({
         ['message.complete', 'approval.request', 'error'].includes(event.type) ||
         event.type.startsWith('cron.')
       ) {
-        const label = get().profiles.find((p) => p.id === get().profile)?.name ?? 'Bot';
+        const label = get().profiles.find((p) => p.id === get().profile)?.name ?? 'Agent';
         useActivity.getState().push(
           label +
             ({
@@ -480,6 +484,10 @@ export const useBridge = create<BridgeState>((set, get) => ({
             [event.sessionId!]: applyEvent(state.conversations[event.sessionId!] ?? empty(), event),
           },
         }));
+      if (event.type === 'message.complete' && event.sessionId) {
+        const done = event.sessionId;
+        queueMicrotask(() => turnListeners.forEach((listener) => listener(done)));
+      }
       if (event.type === 'message.complete')
         set((state) => ({
           profiles: state.profiles.map((p) =>
@@ -790,6 +798,7 @@ export const useBridge = create<BridgeState>((set, get) => ({
           },
         },
       }));
+      for (const hook of promptHooks) prompt = hook(target, prompt);
       await provider.submit(target, profile, prompt, attachments);
       if (stillCurrent()) await get().refresh();
     } catch (e) {
