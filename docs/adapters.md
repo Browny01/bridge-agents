@@ -14,4 +14,4 @@ The current Hermes adapter negotiates canonical versus standalone protocol using
 
 The display adapter's observe result supplies the server-minted viewer identity and a spent-after-use ticket. Client input remains view-only until an explicit Take over receives a lease. Clipboard sends require deliberate user interaction and ownership. A native display socket may only dial the connected gateway's display route. Preserve the server's human lease on network loss; never automatically hand control to an agent during an uncertain transition.
 
-OpenClaw and other frameworks are intentionally not stubbed as working providers. Add them only with real contracts and integration evidence.
+Platforms are not stubbed as working providers. Add them only with real contracts and integration evidence. OpenAI-compatible HTTP (which covers OpenClaw’s gateway, Ollama and similar) and A2A are implemented in `@bridge/agents`; see [platforms.md](platforms.md) for the research, the verification ledger, and what remains planned.

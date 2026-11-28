@@ -7,10 +7,11 @@ apps/bridge          Shared React frontend + Tauri 2 host
 packages/core       Framework-neutral messages, sessions, capabilities, providers,
                     computer, voice, tasks, connection validation
 packages/hermes     Verified Hermes RPC negotiation and normalization
+packages/agents     OpenAI-compatible and A2A providers, platform catalog, multi-agent hub
 packages/ui         Bridge button primitives and accessible Radix tooltips
 ```
 
-`AgentProvider` is the UI's agent boundary. `AgentComputer` is independent of chat selection. `AgentVoice` and `AgentTask` define extension contracts; no voice or task implementation is claimed. New providers implement these contracts and advertise only implemented capabilities. Unsupported features stay unavailable. The frontend does not need Hermes request shapes; provider construction is presently wired to Hermes, and a provider registry is appropriate when a second real backend lands.
+`AgentProvider` is the UI's agent boundary. `AgentComputer` is independent of chat selection. `AgentVoice` and `AgentTask` define extension contracts; no voice or task implementation is claimed. New providers implement these contracts and advertise only implemented capabilities. Unsupported features stay unavailable. The frontend does not need Hermes request shapes; provider construction is selected by `ConnectionConfig.provider` (`hermes`, `openai`, `a2a`) in the store. Non-Hermes traffic uses the scoped `agent_fetch` host command.
 
 The Rust host implements a scoped network boundary. It accepts HTTP origins only on loopback, requires HTTPS remotely, validates WebSocket destinations, restricts gateway RPC methods, and bounds outgoing messages. It keeps long-lived credentials in system credential stores on desktop and sends local one-use tickets only in the expected subprotocol. Display sockets can connect only to the connected gateway's `/api/display/ws` and require its viewing ticket. They have a distinct binary input command.
 

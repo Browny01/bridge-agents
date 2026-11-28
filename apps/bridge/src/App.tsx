@@ -20,6 +20,7 @@ import {
   Settings2,
   Paintbrush,
   WifiOff,
+  Workflow,
   X,
 } from 'lucide-react';
 import { Button, IconButton } from '@bridge/ui';
@@ -28,6 +29,7 @@ import { BotAvatar, BridgeMark } from './components/Brand';
 const Plugins = lazy(() => import('./components/Plugins').then((m) => ({ default: m.Plugins })));
 import { BotList } from './components/BotList';
 import { useFolders } from './lib/folders';
+const Teams = lazy(() => import('./components/Teams').then((m) => ({ default: m.Teams })));
 const Groups = lazy(() => import('./components/Groups').then((m) => ({ default: m.Groups })));
 const Settings = lazy(() => import('./components/Settings').then((m) => ({ default: m.Settings })));
 import { Chat } from './components/Chat';
@@ -123,6 +125,7 @@ export default function App() {
   const [dismissedActivity, setDismissedActivity] = useState<string>();
   const [adding, setAdding] = useState(false);
   const [groups, setGroups] = useState(false);
+  const [teams, setTeams] = useState(false);
   const [editing, setEditing] = useState<AgentProfile>();
   const [inspectorWidth, setInspectorWidth] = useState(() =>
     Math.min(440, Math.round(innerWidth * 0.312)),
@@ -270,6 +273,15 @@ export default function App() {
                           <small>Put several bots in one room</small>
                         </span>
                       </Dropdown.Item>
+                      <Dropdown.Item aria-label="Agent teams" onSelect={() => setTeams(true)}>
+                        <span className="menu-icon">
+                          <Workflow size={17} />
+                        </span>
+                        <span className="menu-text">
+                          <strong>Agent teams</strong>
+                          <small>Agents from any platform, one goal</small>
+                        </span>
+                      </Dropdown.Item>
                       <Dropdown.Separator className="menu-separator" />
                       <Dropdown.Item
                         aria-label="New folder"
@@ -317,6 +329,12 @@ export default function App() {
                     <Plug size={19} />
                   </span>
                   Plugins
+                </button>
+                <button onClick={() => setTeams(true)}>
+                  <span className="footer-icon">
+                    <Workflow size={19} />
+                  </span>
+                  Teams
                 </button>
                 <button onClick={settings}>
                   <BridgeMark />
@@ -486,6 +504,11 @@ export default function App() {
         {groups && (
           <Suspense fallback={null}>
             <Groups onClose={() => setGroups(false)} />
+          </Suspense>
+        )}
+        {teams && (
+          <Suspense fallback={null}>
+            <Teams onClose={() => setTeams(false)} />
           </Suspense>
         )}
         {adding && <AddBot open onOpenChange={setAdding} />}

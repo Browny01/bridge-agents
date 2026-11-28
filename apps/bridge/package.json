@@ -9,6 +9,7 @@
     "tauri": "node scripts/tauri.js"
   },
   "dependencies": {
+    "@bridge/agents": "*",
     "@bridge/core": "*",
     "@bridge/hermes": "*",
     "@bridge/ui": "*",

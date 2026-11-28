@@ -143,7 +143,9 @@ export function AddBot({
           <Dialog.Description>
             {connected
               ? 'Bot settings are saved on your Hermes host.'
-              : 'Connect to Hermes to bring your bots into Bridge.'}
+              : status === 'connected'
+                ? 'This platform manages its own agents. Add them there and they appear here automatically. To connect another platform, open Settings → Connections.'
+                : 'Connect an agent platform to bring your bots into Bridge.'}
           </Dialog.Description>
           {connected ? (
             <form
@@ -250,10 +252,10 @@ export function AddBot({
               variant="primary"
               onClick={() => {
                 onOpenChange(false);
-                useBridge.setState({ settings: true });
+                useBridge.setState({ settings: true, settingsSection: 'connections' });
               }}
             >
-              Connect Hermes
+              {status === 'connected' ? 'Connect another platform' : 'Connect Hermes'}
             </Button>
           )}
           {error && (

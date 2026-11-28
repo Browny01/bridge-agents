@@ -754,6 +754,243 @@ async fn desktop_update(
     }
 }
 
+// ───────────── Generic agent HTTP (OpenAI-compatible, A2A, ...) ─────────────
+// Scoped to one user-added origin per call. No redirects, bounded bodies, allowlisted
+// headers, and credentials that live in the system store (never in webview storage).
+#[derive(Default)]
+struct AgentRequests {
+    handles: Mutex<HashMap<u32, futures_util::future::AbortHandle>>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentTarget {
+    url: String,
+    token: Option<String>,
+    remember: bool,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentRequest {
+    request_id: u32,
+    path: String,
+    method: String,
+    headers: HashMap<String, String>,
+    body: Option<String>,
+    stream: bool,
+}
+#[derive(Clone, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum AgentChunk {
+    Head { status: u16, content_type: String },
+    Data { text: String },
+    End,
+}
+const AGENT_BODY_LIMIT: usize = 16 * 1024 * 1024;
+const AGENT_HEADERS: [&str; 6] = [
+    "content-type",
+    "accept",
+    "a2a-version",
+    "a2a-extensions",
+    "x-openclaw-session-key",
+    "x-openclaw-agent-id",
+];
+fn agent_path_ok(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && path.len() <= 2048
+        && !path.contains(['?', '#', '\\'])
+        && !path.split('/').any(|part| part == "..")
+        && path.chars().all(|c| !c.is_control())
+}
+fn agent_headers_ok(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    AGENT_HEADERS.contains(&name.as_str())
+        || name == "x-openclaw-model"
+        || name == "x-openclaw-message-channel"
+}
+fn agent_credential(origin: &str) -> Result<keyring::Entry, String> {
+    // Separate service so a Hermes token for the same origin is never reused for another protocol.
+    secure_entry("org.orbit.agent.http", origin)
+}
+/// Decode as much valid UTF-8 as possible; the remainder waits for the next chunk.
+fn take_utf8(buffer: &mut Vec<u8>) -> String {
+    match std::str::from_utf8(buffer) {
+        Ok(text) => {
+            let text = text.to_string();
+            buffer.clear();
+            text
+        }
+        Err(error) => {
+            let valid = error.valid_up_to();
+            if error.error_len().is_some() {
+                let text = String::from_utf8_lossy(buffer).into_owned();
+                buffer.clear();
+                text
+            } else {
+                let text = String::from_utf8_lossy(&buffer[..valid]).into_owned();
+                buffer.drain(..valid);
+                text
+            }
+        }
+    }
+}
+#[tauri::command]
+async fn agent_fetch(
+    target: AgentTarget,
+    request: AgentRequest,
+    events: Channel<AgentChunk>,
+    state: State<'_, AgentRequests>,
+) -> Result<Value, String> {
+    let url_base = endpoint(&target.url)?;
+    let origin = url_base.origin().ascii_serialization();
+    if !agent_path_ok(&request.path)
+        || !matches!(request.method.as_str(), "GET" | "POST" | "DELETE")
+        || request
+            .body
+            .as_ref()
+            .is_some_and(|b| b.len() > AGENT_BODY_LIMIT)
+        || request.headers.keys().any(|name| !agent_headers_ok(name))
+    {
+        return Err("This agent request is not allowed".into());
+    }
+    let mut token = target.token.unwrap_or_default();
+    if token.is_empty() {
+        match agent_credential(&origin)?.get_password() {
+            Ok(value) => token = value,
+            Err(keyring::Error::NoEntry) => {}
+            Err(_) => return Err("Secure credential storage is locked or unavailable".into()),
+        }
+    }
+    let mut url = url_base;
+    url.set_path(&request.path);
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|_| "HTTP client failed")?;
+    let mut builder = client.request(
+        request
+            .method
+            .parse::<reqwest::Method>()
+            .map_err(|_| "Invalid method")?,
+        url,
+    );
+    for (name, value) in &request.headers {
+        builder = builder.header(name, value);
+    }
+    if !token.is_empty() {
+        builder = builder.bearer_auth(&token);
+    }
+    if let Some(body) = request.body {
+        builder = builder.body(body);
+    }
+    if !request.stream {
+        builder = builder.timeout(Duration::from_secs(300));
+    }
+    let id = request.request_id;
+    let (handle, registration) = futures_util::future::AbortHandle::new_pair();
+    state
+        .handles
+        .lock()
+        .map_err(|_| "Transport unavailable")?
+        .insert(id, handle);
+    let stream = request.stream;
+    let work = async move {
+        let mut response = builder.send().await.map_err(|e| {
+            if e.is_timeout() || e.is_connect() {
+                "Cannot reach the agent. Check the address, network, and VPN.".to_string()
+            } else {
+                "The agent request failed".to_string()
+            }
+        })?;
+        let status = response.status().as_u16();
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let mut pending: Vec<u8> = Vec::new();
+        let mut collected: Vec<u8> = Vec::new();
+        if stream {
+            let _ = events.send(AgentChunk::Head {
+                status,
+                content_type: content_type.clone(),
+            });
+        }
+        loop {
+            let next = tokio::time::timeout(Duration::from_secs(300), response.chunk())
+                .await
+                .map_err(|_| "The agent stopped responding".to_string())?
+                .map_err(|_| "The agent response was interrupted".to_string())?;
+            let Some(chunk) = next else { break };
+            // Error bodies are always buffered so the caller can show them.
+            if stream && (200..300).contains(&status) {
+                pending.extend_from_slice(&chunk);
+                let text = take_utf8(&mut pending);
+                if !text.is_empty() {
+                    events
+                        .send(AgentChunk::Data { text })
+                        .map_err(|_| "Stream closed".to_string())?;
+                }
+            } else {
+                if collected.len() + chunk.len() > AGENT_BODY_LIMIT {
+                    return Err("The agent response is too large".to_string());
+                }
+                collected.extend_from_slice(&chunk);
+            }
+        }
+        if stream && (200..300).contains(&status) {
+            let _ = events.send(AgentChunk::End);
+            return Ok(json!({"status": status, "contentType": content_type, "body": ""}));
+        }
+        Ok(json!({
+            "status": status,
+            "contentType": content_type,
+            "body": String::from_utf8_lossy(&collected),
+        }))
+    };
+    let outcome = futures_util::future::Abortable::new(work, registration).await;
+    if let Ok(mut handles) = state.handles.lock() {
+        handles.remove(&id);
+    }
+    let value: Value = match outcome {
+        Ok(result) => result?,
+        Err(_) => return Err("cancelled".into()),
+    };
+    if !target.remember || token.is_empty() {
+        return Ok(value);
+    }
+    // Save the credential only after the server answered without refusing it.
+    if value["status"]
+        .as_u64()
+        .is_some_and(|s| s != 401 && s != 403)
+    {
+        let _ = agent_credential(&origin).and_then(|entry| {
+            entry
+                .set_password(&token)
+                .map_err(|_| "Could not save credential".to_string())
+        });
+    }
+    Ok(value)
+}
+#[tauri::command]
+fn agent_cancel(request_id: u32, state: State<'_, AgentRequests>) {
+    if let Ok(mut handles) = state.handles.lock() {
+        if let Some(handle) = handles.remove(&request_id) {
+            handle.abort();
+        }
+    }
+}
+#[tauri::command]
+fn forget_agent_credential(url: String) -> Result<(), String> {
+    let origin = endpoint(&url)?.origin().ascii_serialization();
+    match agent_credential(&origin)?.delete_credential() {
+        Ok(_) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(_) => Err("Could not remove saved credential".into()),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let context = tauri::generate_context!();
@@ -766,9 +1003,13 @@ pub fn run() {
     };
     builder
         .manage(Transport::default())
+        .manage(AgentRequests::default())
         .invoke_handler(tauri::generate_handler![
             open_gateway,
             gateway_http,
+            agent_fetch,
+            agent_cancel,
+            forget_agent_credential,
             send_frame,
             close_socket,
             open_display,
@@ -785,6 +1026,42 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn agent_request_policy() {
+        for ok in [
+            "/v1/chat/completions",
+            "/.well-known/agent-card.json",
+            "/message:send",
+        ] {
+            assert!(agent_path_ok(ok), "{ok}");
+        }
+        for bad in [
+            "v1/x",
+            "//evil.example/x",
+            "/a/../b",
+            "/x?y=1",
+            "/x#f",
+            "/a\\b",
+            "/a\nb",
+        ] {
+            assert!(!agent_path_ok(bad), "{bad}");
+        }
+        assert!(agent_headers_ok("Content-Type") && agent_headers_ok("X-OpenClaw-Model"));
+        assert!(
+            !agent_headers_ok("authorization")
+                && !agent_headers_ok("cookie")
+                && !agent_headers_ok("host")
+        );
+    }
+    #[test]
+    fn utf8_chunks_wait_for_complete_characters() {
+        let bytes = "héllo".as_bytes();
+        let mut buffer = bytes[..2].to_vec(); // 'h' + first half of 'é'
+        assert_eq!(take_utf8(&mut buffer), "h");
+        buffer.extend_from_slice(&bytes[2..]);
+        assert_eq!(take_utf8(&mut buffer), "éllo");
+        assert!(buffer.is_empty());
+    }
     #[test]
     fn endpoint_policy() {
         for raw in [

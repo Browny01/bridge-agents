@@ -934,3 +934,68 @@ test('folders group bots, persist, collapse, and pinned bots stay centred', asyn
   await expect(page.getByRole('region', { name: 'Folder Work' })).toHaveCount(0);
   await expect(page.locator('.bot-row', { hasText: 'Inbox Manager' })).toBeAttached();
 });
+
+test('connections offer agent platforms with setup guidance', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(async () => {
+    const path = '/src/lib/store.ts';
+    const { useBridge } = await import(path);
+    useBridge.setState({ settings: true, settingsSection: 'connections' });
+  });
+  await expect(page.getByRole('button', { name: 'Add OpenClaw' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Add A2A agent' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Add Ollama' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /OpenCode \(coming soon\)/ })).toBeDisabled();
+  await page.getByRole('button', { name: 'Add OpenClaw' }).click();
+  await expect(page.getByText('chatCompletions.enabled')).toBeVisible();
+  await expect(page.getByLabel('Address')).toHaveValue('http://127.0.0.1:18789');
+  await expect(page.getByLabel('Gateway token or password')).toBeVisible();
+  await page.getByRole('button', { name: 'Add Ollama' }).click();
+  await expect(page.getByLabel('Address')).toHaveValue('http://127.0.0.1:11434');
+  await expect(page.getByLabel('Gateway token or password')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Add Hermes Agent' }).click();
+  await expect(page.getByLabel('Gateway origin')).toBeVisible();
+  await expect(page.getByLabel('Session token')).toBeVisible();
+});
+
+test('a team splits a goal across agents and combines the answer', async ({ page }, info) => {
+  await page.goto('/');
+  await bots(page);
+  await page.evaluate(async () => {
+    const path = '/src/lib/store.ts';
+    const { useBridge } = await import(path);
+    const provider = useBridge.getState().provider;
+    const listeners = new Set<(e: unknown) => void>();
+    let n = 0;
+    useBridge.setState({
+      provider: {
+        ...provider,
+        subscribe: (l: (e: unknown) => void) => (listeners.add(l), () => listeners.delete(l)),
+        create: async () => ({ id: `hub-${++n}`, messages: [], running: false, approvals: [] }),
+        cancel: async () => {},
+        submit: async (id: string, profile: string, text: string) => {
+          const reply = text.includes('Split the goal')
+            ? '```json\n{"steps":[{"id":"s1","agent":"Research","task":"Find two facts","dependsOn":[]}]}\n```'
+            : text.includes('Your teammates finished')
+              ? 'FINAL: the facts are A and B'
+              : `RESULT from ${profile}: A and B`;
+          setTimeout(() => {
+            for (const l of listeners)
+              l({ type: 'message.complete', sessionId: id, payload: { text: reply } });
+          }, 20);
+        },
+      },
+    });
+  });
+  if (info.project.name === 'mobile') await page.getByRole('button', { name: 'Show bots' }).click();
+  await page.getByRole('button', { name: 'Add bot or group' }).click();
+  await page.getByRole('menuitem', { name: 'Agent teams', exact: true }).click();
+  await page.getByRole('button', { name: 'Create a team' }).click();
+  await expect(page.getByRole('textbox', { name: 'Team name' })).toHaveValue('New team');
+  await page.getByRole('textbox', { name: 'Team goal' }).fill('Find two facts');
+  await page.getByRole('button', { name: 'Run team' }).click();
+  await expect(page.getByText('Final answer')).toBeVisible();
+  await expect(page.getByText('FINAL: the facts are A and B')).toBeVisible();
+  await expect(page.locator('.team-steps li').first()).toContainText('Research');
+  await expect(page.getByText('Finished')).toBeVisible();
+});

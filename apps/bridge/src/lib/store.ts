@@ -11,6 +11,9 @@ import type {
   ConnectionStatus,
 } from '@bridge/core';
 import { HermesProvider } from '@bridge/hermes';
+import { A2AProvider, OpenAIProvider, platformFor, type HubAgent } from '@bridge/agents';
+import { agentHttp } from './agent-http';
+import { deviceSessionStore, forgetDeviceSessions } from './session-store';
 import { NativeGateway, nativeAvailable } from './native';
 import { applyEvent, type Conversation } from './conversation';
 const workspaceKey = 'bridge.workspace.v1';
@@ -58,14 +61,17 @@ function loadConfigs(): ConnectionConfig[] {
               typeof c.id === 'string' &&
               typeof c.name === 'string' &&
               typeof c.url === 'string' &&
-              c.provider === 'hermes',
+              ['hermes', 'openai', 'a2a'].includes(c.provider),
           )
           .map((c) => ({
             id: c.id,
             name: c.name,
             url: c.url,
-            provider: 'hermes',
+            provider: c.provider,
             local: c.local === true,
+            ...(typeof c.platform === 'string' ? { platform: c.platform } : {}),
+            ...(typeof c.path === 'string' ? { path: c.path } : {}),
+            ...(typeof c.model === 'string' ? { model: c.model } : {}),
           }))
       : [];
   } catch {
@@ -139,7 +145,7 @@ function retryConnection(config: ConnectionConfig) {
   );
 }
 interface OpenConnection {
-  provider: HermesProvider;
+  provider: AgentProvider;
   gateway?: NativeGateway;
   stop?: () => void;
 }
@@ -157,6 +163,22 @@ function removeBackground(id: string) {
 }
 
 function makeConnection(config: ConnectionConfig, token: string, remember: boolean) {
+  if (config.provider === 'openai')
+    return {
+      provider: new OpenAIProvider(
+        agentHttp(config, token, remember),
+        { platform: config.platform, path: config.path, model: config.model },
+        deviceSessionStore(config.id),
+      ),
+    } as OpenConnection;
+  if (config.provider === 'a2a')
+    return {
+      provider: new A2AProvider(
+        agentHttp(config, token, remember),
+        { path: config.path },
+        deviceSessionStore(config.id),
+      ),
+    } as OpenConnection;
   const entry: OpenConnection = {
     provider: new HermesProvider(
       async () => (entry.gateway = await NativeGateway.open(config, token, remember)),
@@ -193,6 +215,43 @@ function park(id: string, entry: OpenConnection, profiles: AgentProfile[]) {
   useBridge.setState((state) => ({
     backgroundProfiles: { ...state.backgroundProfiles, [id]: profiles },
   }));
+}
+/** Every connected agent across all platforms, for multi-agent features. */
+export type ConnectedAgent = HubAgent & { appearance?: AgentProfile['appearance'] };
+export function connectedAgents(): ConnectedAgent[] {
+  const state = useBridge.getState();
+  const rows: { config?: ConnectionConfig; provider: AgentProvider; profiles: AgentProfile[] }[] =
+    [];
+  if (state.provider && state.status === 'connected')
+    rows.push({
+      config: state.connections.find((c) => c.id === state.connectionId),
+      provider: state.provider,
+      profiles: state.profiles,
+    });
+  for (const [id, entry] of background)
+    rows.push({
+      config: state.connections.find((c) => c.id === id),
+      provider: entry.provider,
+      profiles: state.backgroundProfiles[id] ?? [],
+    });
+  const names = new Map<string, number>();
+  for (const row of rows)
+    for (const p of row.profiles) names.set(p.name, (names.get(p.name) ?? 0) + 1);
+  return rows.flatMap((row) =>
+    row.profiles.map((p) => {
+      const platform = (row.config && platformFor(row.config)?.name) ?? 'Agent';
+      return {
+        key: `${row.config?.id ?? 'connection'}:${p.id}`,
+        label:
+          (names.get(p.name) ?? 0) > 1 ? `${p.name} (${row.config?.name ?? platform})` : p.name,
+        platform,
+        description: p.appearance?.description,
+        appearance: p.appearance,
+        provider: row.provider,
+        profile: p.id,
+      };
+    }),
+  );
 }
 export const useBridge = create<BridgeState>((set, get) => ({
   connections: loadConfigs(),
@@ -278,7 +337,9 @@ export const useBridge = create<BridgeState>((set, get) => ({
       parked &&
       !token &&
       savedConnection?.url === config.url &&
-      savedConnection.local === config.local
+      savedConnection.local === config.local &&
+      savedConnection.path === config.path &&
+      savedConnection.platform === config.platform
         ? parked
         : undefined;
     if (parked && !reused) parked.provider.disconnect();
@@ -286,7 +347,7 @@ export const useBridge = create<BridgeState>((set, get) => ({
       previous.connectionId &&
       previous.connectionId !== config.id &&
       previous.status === 'connected' &&
-      previous.provider instanceof HermesProvider
+      previous.provider
     ) {
       park(
         previous.connectionId,
@@ -406,7 +467,8 @@ export const useBridge = create<BridgeState>((set, get) => ({
       if (event.type === 'connection.closed') {
         set({
           status: 'error',
-          error: 'Connection lost. Reconnecting automatically… Your agents continue on Hermes.',
+          error:
+            'Connection lost. Reconnecting automatically… Your agents keep running on their host.',
         });
         retryConnection(config);
         return;
@@ -541,7 +603,10 @@ export const useBridge = create<BridgeState>((set, get) => ({
       config.local !== true &&
       !get().connections.some((c) => c.id !== id && c.url === config.url)
     ) {
-      await invoke('forget_credential', { url: config.url });
+      await invoke(config.provider === 'hermes' ? 'forget_credential' : 'forget_agent_credential', {
+        url: config.url,
+      });
+      if (config.provider !== 'hermes') await forgetDeviceSessions(config.id);
     }
     get().disconnect(id);
     setConnectionPaused(id, false);

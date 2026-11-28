@@ -1,10 +1,19 @@
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
+/** Wire contract a connection speaks. Platforms (OpenClaw, Ollama, ...) map onto one of these. */
+export type ProviderKind = 'hermes' | 'openai' | 'a2a';
 export interface ConnectionConfig {
   id: string;
   name: string;
-  provider: 'hermes';
+  provider: ProviderKind;
+  /** Origin only (scheme, host, port). */
   url: string;
   local?: boolean;
+  /** Platform preset id (for example `openclaw` or `ollama`) used for protocol quirks and hints. */
+  platform?: string;
+  /** Path prefix under the origin, such as `/v1` or `/agents/research`. */
+  path?: string;
+  /** Model used when the server cannot list models. */
+  model?: string;
 }
 export interface AgentCapabilities {
   chat: boolean;
@@ -42,6 +51,10 @@ export interface AgentAttachment {
   name: string;
   reference?: string;
   image?: { path: string; mime: string };
+  /** Inline content for protocols without a separate upload step. */
+  mime?: string;
+  dataUrl?: string;
+  text?: string;
 }
 export interface AgentTool {
   id: string;
