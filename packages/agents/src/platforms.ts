@@ -46,7 +46,7 @@ export const platforms: Platform[] = [
     setup: [
       'In your OpenClaw config set gateway.http.endpoints.chatCompletions.enabled to true.',
       'Use the shared secret from gateway.auth (token or password) as the key.',
-      'Each OpenClaw agent appears as its own bot.',
+      'Each OpenClaw agent appears as its own agent in Bridge.',
     ],
     docs: 'https://docs.openclaw.ai/gateway/openai-http-api',
   },
@@ -55,10 +55,10 @@ export const platforms: Platform[] = [
     name: 'Ollama',
     provider: 'openai',
     status: 'compatible',
-    tagline: 'Run open models locally and chat with each as a bot.',
+    tagline: 'Run open models locally and chat with each as an agent.',
     url: 'http://127.0.0.1:11434',
     auth: 'none',
-    setup: ['Start Ollama (ollama serve).', 'Every pulled model appears as a bot.'],
+    setup: ['Start Ollama (ollama serve).', 'Every pulled model appears as an agent.'],
     docs: 'https://docs.ollama.com/api/openai-compatibility',
   },
   {
@@ -81,7 +81,7 @@ export const platforms: Platform[] = [
     authLabel: 'API key',
     setup: [
       'Enter the server origin, and a path such as /v1 if it is mounted below the root.',
-      'Each model the server lists appears as a bot.',
+      'Each model the server lists appears as an agent.',
     ],
   },
   {
