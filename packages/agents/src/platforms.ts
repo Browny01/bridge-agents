@@ -25,6 +25,21 @@ export interface Platform {
 
 export const platforms: Platform[] = [
   {
+    id: 'bridge-native',
+    name: 'Bridge Native',
+    provider: 'native',
+    status: 'native',
+    tagline: 'Bridge’s own open-source runtime: local-first, low-token agents on your computer.',
+    url: 'http://127.0.0.1:9150',
+    auth: 'required',
+    authLabel: 'Pairing token',
+    setup: [
+      'Run bridge-native serve on the computer that should host your agents.',
+      'Run bridge-native token there and paste the token here.',
+      'For another computer, put it behind HTTPS (for example Tailscale Serve) and use that address.',
+    ],
+  },
+  {
     id: 'hermes',
     name: 'Hermes Agent',
     provider: 'hermes',

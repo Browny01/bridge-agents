@@ -10,6 +10,9 @@ export class NativeGateway implements WireSocket {
   get onmessage() {
     return this.handler;
   }
+  queued(text: string) {
+    this.queue.push(text);
+  }
   set onmessage(handler: ((text: string) => void) | null) {
     this.handler = handler;
     if (handler) {
@@ -109,4 +112,55 @@ export class NativeDisplay {
       this.id = 0;
     }
   }
+}
+
+/**
+ * Socket to a Bridge Native runtime. In the app, the Rust host connects and (for the local
+ * runtime) reads the pairing token itself. In a plain browser, the token travels in the URL.
+ */
+export async function openRuntimeSocket(
+  config: ConnectionConfig,
+  token: string,
+  remember: boolean,
+): Promise<WireSocket> {
+  if (nativeAvailable) {
+    const socket = new NativeGateway();
+    const events = new Channel<WireEvent>();
+    events.onmessage = (event) => {
+      if (event instanceof ArrayBuffer) return;
+      if (event.kind === 'text') {
+        if (socket.onmessage) socket.onmessage(event.data);
+        else socket.queued(event.data);
+      } else if (event.kind === 'closed') {
+        void socket.close();
+        socket.onclose?.();
+      }
+    };
+    socket.id = await invoke<number>('open_runtime', {
+      options: { url: config.url, local: !!config.local, token, remember },
+      events,
+    });
+    return socket;
+  }
+  if (!token) throw new Error('Paste the pairing token from `bridge-native token`.');
+  const url = new URL(config.url);
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  url.searchParams.set('token', token);
+  const ws = new WebSocket(url, ['bridge-native-v1']);
+  const socket: WireSocket = {
+    send: (text) => ws.send(text),
+    close: () => ws.close(),
+    onmessage: null,
+    onclose: null,
+  };
+  ws.onmessage = (event) => socket.onmessage?.(String(event.data));
+  ws.onclose = () => socket.onclose?.();
+  await new Promise<void>((resolve, reject) => {
+    ws.onopen = () => resolve();
+    ws.onerror = () =>
+      reject(
+        new Error('Cannot reach Bridge Native. Check that it is running and the token is right.'),
+      );
+  });
+  return socket;
 }

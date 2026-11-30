@@ -222,7 +222,22 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
             "seq": j.last_seq()?,
             "providers": engine.config.providers.iter().map(|p| json!({"id": p.id, "kind": format!("{:?}", p.kind).to_lowercase(), "models": p.models.iter().map(|m| &m.id).collect::<Vec<_>>()})).collect::<Vec<_>>(),
         }),
-        "agents.list" => json!(j.agents()?),
+        "agents.list" => {
+            let mut rows = Vec::new();
+            for a in j.agents()? {
+                let mut v = json!(a);
+                if let Some(s) = j.sessions(&a.id)?.into_iter().next() {
+                    v["sessionId"] = json!(s.id);
+                    v["lastActive"] = json!(s.updated / 1000);
+                    v["preview"] = json!(
+                        j.last_reply(&s.id)?
+                            .map(|t| t.chars().take(160).collect::<String>())
+                    );
+                }
+                rows.push(v);
+            }
+            json!(rows)
+        }
         "agents.create" | "agents.update" => {
             let existing = p["id"].as_str().and_then(|id| j.agent(id).ok());
             if method == "agents.update" && existing.is_none() {
@@ -263,6 +278,7 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
                     .map(String::from)
                     .or(existing.as_ref().map(|a| a.persona.clone()))
                     .unwrap_or_default(),
+                meta: merge_meta(existing.as_ref().map(|a| a.meta.clone()), &p["meta"]),
                 id,
                 name,
             };
@@ -301,6 +317,18 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
         }
         other => bail!("unknown method `{other}`"),
     })
+}
+
+fn merge_meta(old: Option<Value>, new: &Value) -> Value {
+    let mut out = old.filter(|v| v.is_object()).unwrap_or_else(|| json!({}));
+    if let Some(fields) = new.as_object() {
+        for (k, v) in fields {
+            if !v.is_null() {
+                out[k] = v.clone();
+            }
+        }
+    }
+    out
 }
 
 fn slug(name: &str, j: &crate::journal::Journal) -> String {

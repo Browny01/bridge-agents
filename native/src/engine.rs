@@ -70,8 +70,9 @@ impl Engine {
             persona: seed
                 .persona
                 .clone()
-                .or(existing.map(|a| a.persona))
+                .or(existing.as_ref().map(|a| a.persona.clone()))
                 .unwrap_or_default(),
+            meta: existing.map(|a| a.meta).unwrap_or_else(|| json!({})),
         })
     }
 

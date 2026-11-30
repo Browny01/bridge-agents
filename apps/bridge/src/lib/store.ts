@@ -11,10 +11,11 @@ import type {
   ConnectionStatus,
 } from '@bridge/core';
 import { HermesProvider } from '@bridge/hermes';
+import { BridgeNativeProvider } from '@bridge/native';
 import { A2AProvider, OpenAIProvider, platformFor, type HubAgent } from '@bridge/agents';
 import { agentHttp } from './agent-http';
 import { deviceSessionStore, forgetDeviceSessions } from './session-store';
-import { NativeGateway, nativeAvailable } from './native';
+import { NativeGateway, nativeAvailable, openRuntimeSocket } from './native';
 import { applyEvent, type Conversation } from './conversation';
 const workspaceKey = 'bridge.workspace.v1';
 function savedWorkspace(): {
@@ -61,7 +62,7 @@ function loadConfigs(): ConnectionConfig[] {
               typeof c.id === 'string' &&
               typeof c.name === 'string' &&
               typeof c.url === 'string' &&
-              ['hermes', 'openai', 'a2a'].includes(c.provider),
+              ['hermes', 'openai', 'a2a', 'native'].includes(c.provider),
           )
           .map((c) => ({
             id: c.id,
@@ -170,6 +171,10 @@ function makeConnection(config: ConnectionConfig, token: string, remember: boole
         { platform: config.platform, path: config.path, model: config.model },
         deviceSessionStore(config.id),
       ),
+    } as OpenConnection;
+  if (config.provider === 'native')
+    return {
+      provider: new BridgeNativeProvider(() => openRuntimeSocket(config, token, remember)),
     } as OpenConnection;
   if (config.provider === 'a2a')
     return {
@@ -611,10 +616,17 @@ export const useBridge = create<BridgeState>((set, get) => ({
       config.local !== true &&
       !get().connections.some((c) => c.id !== id && c.url === config.url)
     ) {
-      await invoke(config.provider === 'hermes' ? 'forget_credential' : 'forget_agent_credential', {
-        url: config.url,
-      });
-      if (config.provider !== 'hermes') await forgetDeviceSessions(config.id);
+      await invoke(
+        {
+          hermes: 'forget_credential',
+          native: 'forget_runtime_credential',
+          openai: 'forget_agent_credential',
+          a2a: 'forget_agent_credential',
+        }[config.provider],
+        { url: config.url },
+      );
+      if (config.provider === 'openai' || config.provider === 'a2a')
+        await forgetDeviceSessions(config.id);
     }
     get().disconnect(id);
     setConnectionPaused(id, false);

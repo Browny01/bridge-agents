@@ -29,6 +29,8 @@ pub struct Agent {
     pub model: String,
     pub workspace: String,
     pub persona: String,
+    /// Client-owned presentation data (colour, shape, description).
+    pub meta: Value,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -70,7 +72,8 @@ CREATE TABLE IF NOT EXISTS agents (
   name TEXT NOT NULL,
   model TEXT NOT NULL,
   workspace TEXT NOT NULL,
-  persona TEXT NOT NULL DEFAULT ''
+  persona TEXT NOT NULL DEFAULT '',
+  meta TEXT NOT NULL DEFAULT '{}'
 );
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
@@ -100,6 +103,11 @@ impl Journal {
         std::fs::create_dir_all(&blobs)?;
         let conn = Connection::open(home.join("runtime.db")).context("open runtime.db")?;
         conn.execute_batch(SCHEMA)?;
+        // Columns added after the first release of the schema.
+        let _ = conn.execute(
+            "ALTER TABLE agents ADD COLUMN meta TEXT NOT NULL DEFAULT '{}'",
+            [],
+        );
         let (tx, _) = broadcast::channel(4096);
         Ok(Journal {
             conn: Mutex::new(conn),
@@ -183,6 +191,22 @@ impl Journal {
         )
     }
 
+    /// Text of the newest assistant reply in a session, for previews.
+    pub fn last_reply(&self, session: &str) -> Result<Option<String>> {
+        let data: Option<String> = self
+            .db()
+            .query_row(
+                "SELECT data FROM events WHERE session = ?1 AND kind = 'assistant.message'
+                 AND json_extract(data, '$.text') != '' ORDER BY seq DESC LIMIT 1",
+                [session],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(data
+            .and_then(|d| serde_json::from_str::<Value>(&d).ok())
+            .and_then(|v| v["text"].as_str().map(String::from)))
+    }
+
     pub fn last_seq(&self) -> Result<i64> {
         Ok(self
             .db()
@@ -193,17 +217,18 @@ impl Journal {
 
     pub fn upsert_agent(&self, a: &Agent) -> Result<()> {
         self.db().execute(
-            "INSERT INTO agents (id, name, model, workspace, persona) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(id) DO UPDATE SET name = ?2, model = ?3, workspace = ?4, persona = ?5",
-            params![a.id, a.name, a.model, a.workspace, a.persona],
+            "INSERT INTO agents (id, name, model, workspace, persona, meta) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET name = ?2, model = ?3, workspace = ?4, persona = ?5, meta = ?6",
+            params![a.id, a.name, a.model, a.workspace, a.persona, a.meta.to_string()],
         )?;
         Ok(())
     }
 
     pub fn agents(&self) -> Result<Vec<Agent>> {
         let db = self.db();
-        let mut stmt =
-            db.prepare("SELECT id, name, model, workspace, persona FROM agents ORDER BY name")?;
+        let mut stmt = db.prepare(
+            "SELECT id, name, model, workspace, persona, meta FROM agents ORDER BY name",
+        )?;
         let rows = stmt.query_map([], |r| {
             Ok(Agent {
                 id: r.get(0)?,
@@ -211,6 +236,7 @@ impl Journal {
                 model: r.get(2)?,
                 workspace: r.get(3)?,
                 persona: r.get(4)?,
+                meta: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or(json!({})),
             })
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -365,5 +391,35 @@ impl Journal {
             .optional()?;
         Ok(v.and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or(json!(null)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agents_sessions_and_previews_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let j = Journal::open(dir.path()).unwrap();
+        j.upsert_agent(&Agent {
+            id: "a".into(),
+            name: "A".into(),
+            model: "p/m".into(),
+            workspace: "/tmp".into(),
+            persona: "".into(),
+            meta: json!({"color": "#fff"}),
+        })
+        .unwrap();
+        assert_eq!(j.agent("a").unwrap().meta["color"], "#fff");
+        let s = j.create_session("a").unwrap();
+        j.append(&s.id, "assistant.message", json!({"text": "first"}))
+            .unwrap();
+        j.append(&s.id, "assistant.message", json!({"text": "", "calls": []}))
+            .unwrap();
+        assert_eq!(j.last_reply(&s.id).unwrap().as_deref(), Some("first"));
+        assert_eq!(j.sessions("a").unwrap().len(), 1);
+        let h = j.put_blob(b"hello", "t").unwrap();
+        assert_eq!(j.get_blob(&format!("[{h}]")).unwrap(), b"hello");
     }
 }

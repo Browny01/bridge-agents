@@ -12,6 +12,7 @@
     "@bridge/agents": "*",
     "@bridge/core": "*",
     "@bridge/hermes": "*",
+    "@bridge/native": "*",
     "@bridge/ui": "*",
     "@novnc/novnc": "^1.6.0",
     "@radix-ui/react-dialog": "^1.1.15",

@@ -1,6 +1,6 @@
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
 /** Wire contract a connection speaks. Platforms (OpenClaw, Ollama, ...) map onto one of these. */
-export type ProviderKind = 'hermes' | 'openai' | 'a2a';
+export type ProviderKind = 'hermes' | 'openai' | 'a2a' | 'native';
 export interface ConnectionConfig {
   id: string;
   name: string;

@@ -26,6 +26,8 @@ struct Socket {
     origin: String,
     local: bool,
     http_token: Option<String>,
+    /// A Bridge Native runtime connection (its own RPC allowlist).
+    runtime: bool,
 }
 #[derive(Clone)]
 enum WireEvent {
@@ -292,23 +294,20 @@ fn local_ticket() -> Result<(Url, String), String> {
 
 async fn open(
     url: Url,
-    ticket: Option<String>,
+    offer: Option<(String, &'static str)>,
     display: bool,
     origin: String,
     events: Channel<WireEvent>,
     state: &Transport,
 ) -> Result<u32, String> {
-    let native = ticket.is_some();
     let mut request = url
         .as_str()
         .into_client_request()
         .map_err(|_| "Invalid WebSocket endpoint")?;
-    if let Some(ticket) = ticket {
+    if let Some((protocols, _)) = &offer {
         request.headers_mut().insert(
             "Sec-WebSocket-Protocol",
-            format!("hermes-gateway-v1, hermes-gateway-ticket.{ticket}")
-                .parse()
-                .map_err(|_| "Invalid bootstrap ticket")?,
+            protocols.parse().map_err(|_| "Invalid bootstrap ticket")?,
         );
     }
     let (ws, response) = tokio::time::timeout(Duration::from_secs(15), connect_async(request))
@@ -329,14 +328,14 @@ async fn open(
                 _ => "The server could not establish a Hermes WebSocket. Check the gateway address and WebSocket proxy support.",
             }
         })?;
-    if native
-        && response
+    if let Some((_, expected)) = offer {
+        let negotiated = response
             .headers()
             .get("Sec-WebSocket-Protocol")
-            .and_then(|v| v.to_str().ok())
-            != Some("hermes-gateway-v1")
-    {
-        return Err("Hermes did not negotiate the canonical gateway protocol".into());
+            .and_then(|v| v.to_str().ok());
+        if negotiated != Some(expected) {
+            return Err("The server did not negotiate the expected protocol".into());
+        }
     }
     let (mut sink, mut source) = ws.split();
     let (sender, mut receiver) = mpsc::channel::<Message>(64);
@@ -353,6 +352,7 @@ async fn open(
                 origin,
                 local: false,
                 http_token: None,
+                runtime: false,
             },
         );
     tauri::async_runtime::spawn(async move {
@@ -404,7 +404,15 @@ async fn open_gateway(
     if ticket.is_none() {
         url.query_pairs_mut().append_pair("token", &token);
     }
-    let id = open(url, ticket, false, origin.clone(), events, &state).await?;
+    let id = open(
+        url,
+        ticket.map(hermes_offer),
+        false,
+        origin.clone(),
+        events,
+        &state,
+    )
+    .await?;
     if let Some(socket) = state
         .sockets
         .lock()
@@ -435,6 +443,156 @@ async fn open_gateway(
     }
     Ok(id)
 }
+fn hermes_offer(ticket: String) -> (String, &'static str) {
+    (
+        format!("hermes-gateway-v1, hermes-gateway-ticket.{ticket}"),
+        "hermes-gateway-v1",
+    )
+}
+
+const RUNTIME_PROTOCOL: &str = "bridge-native-v1";
+
+fn runtime_home() -> std::path::PathBuf {
+    std::env::var_os("BRIDGE_NATIVE_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".bridge-native")))
+        .unwrap_or_default()
+}
+
+/// Finds the Bridge Native service on this computer: its loopback address and pairing token.
+fn local_runtime() -> Result<(Url, String), String> {
+    let home = runtime_home();
+    let token = std::fs::read_to_string(home.join("token"))
+        .map_err(|_| {
+            "Bridge Native is not set up on this computer. Start it with `bridge-native serve`."
+        })?
+        .trim()
+        .to_string();
+    let config = std::fs::read_to_string(home.join("runtime.toml")).unwrap_or_default();
+    let listen = config
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("listen")
+                .and_then(|rest| rest.trim_start().strip_prefix('='))
+                .map(|v| v.trim().trim_matches('"').to_string())
+        })
+        .unwrap_or_else(|| "127.0.0.1:9150".into());
+    let url = Url::parse(&format!("ws://{listen}/"))
+        .map_err(|_| "Invalid Bridge Native listen address")?;
+    if !matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")) {
+        return Err("Local Bridge Native must listen on a loopback address".into());
+    }
+    Ok((url, token))
+}
+
+fn runtime_credential(origin: &str) -> Result<keyring::Entry, String> {
+    secure_entry("org.orbit.agent.native", origin)
+}
+
+#[tauri::command]
+async fn open_runtime(
+    options: GatewayOptions,
+    events: Channel<WireEvent>,
+    state: State<'_, Transport>,
+) -> Result<u32, String> {
+    let (url, token, origin) = if options.local {
+        let (url, token) = tauri::async_runtime::spawn_blocking(local_runtime)
+            .await
+            .map_err(|_| "Local discovery failed")??;
+        let origin = url.origin().ascii_serialization();
+        (url, token, origin)
+    } else {
+        let mut url = endpoint(&options.url)?;
+        let origin = url.origin().ascii_serialization();
+        let mut token = options.token.clone().unwrap_or_default();
+        if token.is_empty() {
+            match runtime_credential(&origin)?.get_password() {
+                Ok(value) => token = value,
+                Err(keyring::Error::NoEntry) => {}
+                Err(_) => return Err("Secure credential storage is locked or unavailable".into()),
+            }
+        }
+        if token.is_empty() {
+            return Err("Enter the Bridge Native pairing token (run `bridge-native token`)".into());
+        }
+        url.set_scheme(if url.scheme() == "https" { "wss" } else { "ws" })
+            .map_err(|_| "Invalid scheme")?;
+        (url, token, origin)
+    };
+    if token.is_empty() || !token.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("The Bridge Native pairing token is malformed".into());
+    }
+    let offer = (
+        format!("{RUNTIME_PROTOCOL}, bridge-native.token.{token}"),
+        RUNTIME_PROTOCOL,
+    );
+    let id = open(url, Some(offer), false, origin.clone(), events, &state).await?;
+    if let Some(socket) = state
+        .sockets
+        .lock()
+        .map_err(|_| "Transport unavailable")?
+        .get_mut(&id)
+    {
+        socket.runtime = true;
+        socket.local = options.local;
+    }
+    if options.remember
+        && !options.local
+        && runtime_credential(&origin)
+            .and_then(|entry| {
+                entry
+                    .set_password(&token)
+                    .map_err(|_| "Could not save the pairing token".into())
+            })
+            .is_err()
+    {
+        let _ = close_socket(id, state).await;
+        return Err(
+            "Connected, but secure credential storage failed. Retry without Remember.".into(),
+        );
+    }
+    Ok(id)
+}
+
+#[tauri::command]
+fn forget_runtime_credential(url: String) -> Result<(), String> {
+    let origin = endpoint(&url)?.origin().ascii_serialization();
+    match runtime_credential(&origin)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(_) => Err("Could not remove the saved pairing token".into()),
+    }
+}
+
+fn permitted_runtime_frame(text: &str) -> bool {
+    if text.len() > 16 * 1024 * 1024 {
+        return false;
+    }
+    let Ok(frame) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    if frame["jsonrpc"] != "2.0" || frame["id"].is_null() {
+        return false;
+    }
+    matches!(
+        frame["method"].as_str(),
+        Some(
+            "runtime.describe"
+                | "agents.list"
+                | "agents.create"
+                | "agents.update"
+                | "sessions.list"
+                | "sessions.create"
+                | "sessions.get"
+                | "turn.submit"
+                | "turn.cancel"
+                | "events.subscribe"
+                | "usage.summary"
+                | "blobs.read"
+        )
+    )
+}
+
 fn permitted_frame(text: &str) -> bool {
     if text.len() > 16 * 1024 * 1024 {
         return false;
@@ -550,7 +708,7 @@ async fn gateway_http(
     let (origin, local, token) = {
         let sockets = state.sockets.lock().map_err(|_| "Transport unavailable")?;
         let s = sockets.get(&id).ok_or("Gateway unavailable")?;
-        if s.display {
+        if s.display || s.runtime {
             return Err("Not a gateway".into());
         }
         (s.origin.clone(), s.local, s.http_token.clone())
@@ -630,17 +788,22 @@ async fn gateway_http(
 }
 #[tauri::command]
 async fn send_frame(id: u32, text: String, state: State<'_, Transport>) -> Result<(), String> {
-    if !permitted_frame(&text) {
-        return Err("RPC method or frame is not allowed".into());
-    }
-    let sender = {
+    let (sender, runtime) = {
         let sockets = state.sockets.lock().map_err(|_| "Transport unavailable")?;
         let socket = sockets.get(&id).ok_or("Connection closed")?;
         if socket.display {
             return Err("Not a gateway connection".into());
         }
-        socket.sender.clone()
+        (socket.sender.clone(), socket.runtime)
     };
+    let allowed = if runtime {
+        permitted_runtime_frame(&text)
+    } else {
+        permitted_frame(&text)
+    };
+    if !allowed {
+        return Err("RPC method or frame is not allowed".into());
+    }
     sender
         .send(Message::Text(text.into()))
         .await
@@ -1006,6 +1169,8 @@ pub fn run() {
         .manage(AgentRequests::default())
         .invoke_handler(tauri::generate_handler![
             open_gateway,
+            open_runtime,
+            forget_runtime_credential,
             gateway_http,
             agent_fetch,
             agent_cancel,
@@ -1107,6 +1272,18 @@ mod tests {
         ));
     }
     #[test]
+    fn runtime_rpc_surface() {
+        assert!(permitted_runtime_frame(
+            r#"{"jsonrpc":"2.0","id":1,"method":"turn.submit","params":{}}"#
+        ));
+        assert!(!permitted_runtime_frame(
+            r#"{"jsonrpc":"2.0","id":1,"method":"prompt.submit","params":{}}"#
+        ));
+        assert!(!permitted_frame(
+            r#"{"jsonrpc":"2.0","id":1,"method":"turn.submit","params":{}}"#
+        ));
+    }
+    #[test]
     fn narrow_rpc_surface() {
         assert!(permitted_frame(
             r#"{"jsonrpc":"2.0","id":1,"method":"session.list","params":{}}"#
@@ -1172,9 +1349,16 @@ mod live_tests {
         url.set_path("/api/ws");
         let (events, mut rx) = channel();
         let state = Transport::default();
-        let id = open(url, Some(ticket), false, origin.clone(), events, &state)
-            .await
-            .unwrap();
+        let id = open(
+            url,
+            Some(hermes_offer(ticket)),
+            false,
+            origin.clone(),
+            events,
+            &state,
+        )
+        .await
+        .unwrap();
         let sender = state
             .sockets
             .lock()

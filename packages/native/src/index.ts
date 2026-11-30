@@ -1,0 +1,342 @@
+import {
+  noCapabilities,
+  type AgentAttachment,
+  type AgentComputer,
+  type AgentEvent,
+  type AgentMessage,
+  type AgentProfile,
+  type AgentProvider,
+  type AgentSession,
+  type BotCustomization,
+  type ModelCatalog,
+  type SessionSnapshot,
+  type SocketFactory,
+} from '@bridge/core';
+import { RpcClient } from '@bridge/hermes';
+
+/** One durable (seq > 0) or transient (seq 0) event from the Bridge Native journal. */
+export interface NativeEvent {
+  seq: number;
+  session: string;
+  kind: string;
+  data: Record<string, unknown>;
+  at: number;
+}
+interface NativeAgent {
+  id: string;
+  name: string;
+  model: string;
+  workspace: string;
+  persona: string;
+  meta?: Record<string, unknown>;
+  sessionId?: string;
+  preview?: string;
+  lastActive?: number;
+}
+interface NativeSession {
+  id: string;
+  title: string;
+  created: number;
+  updated: number;
+  running?: boolean;
+}
+interface NativeCall {
+  id: string;
+  name: string;
+  args: string;
+}
+
+const EPOCH = 'bridge-native';
+
+const noComputer: AgentComputer = {
+  status: async () => ({
+    supported: false,
+    installed: false,
+    running: false,
+    missing: [],
+    blocker: 'Bridge Native computer use arrives in a later update.',
+    lease: { holder: 'agent', epoch: 0 },
+    profile_key: '',
+  }),
+  start: () => Promise.reject(new Error('Computer use is not available yet.')),
+  observe: () => Promise.reject(new Error('Computer use is not available yet.')),
+  takeOver: () => Promise.reject(new Error('Computer use is not available yet.')),
+  handBack: () => Promise.reject(new Error('Computer use is not available yet.')),
+};
+
+function callCode(call: NativeCall): string {
+  try {
+    const parsed = JSON.parse(call.args) as { code?: unknown };
+    return typeof parsed.code === 'string' ? parsed.code : call.args;
+  } catch {
+    return call.args;
+  }
+}
+
+function toolDetail(code: string | undefined, output: unknown) {
+  return `${code ?? ''}\n\n${String(output ?? '')}`.trim();
+}
+
+/** Rebuilds a transcript from durable journal events. */
+export function snapshotFromEvents(
+  id: string,
+  events: NativeEvent[],
+  running: boolean,
+): SessionSnapshot {
+  const messages: AgentMessage[] = [];
+  const code = new Map<string, string>();
+  let lastSeq = 0;
+  for (const e of events) {
+    lastSeq = Math.max(lastSeq, e.seq);
+    if (e.kind === 'user.message') {
+      messages.push({ id: `u-${e.seq}`, role: 'user', content: String(e.data.text ?? '') });
+    } else if (e.kind === 'assistant.message') {
+      const text = String(e.data.text ?? '');
+      if (text) messages.push({ id: `a-${e.seq}`, role: 'assistant', content: text });
+      for (const call of (e.data.calls ?? []) as NativeCall[]) {
+        code.set(call.id, callCode(call));
+        messages.push({
+          id: `tool-${call.id}`,
+          role: 'tool',
+          content: '',
+          tool: { id: call.id, name: 'run', status: 'running', detail: code.get(call.id) ?? '' },
+        });
+      }
+    } else if (e.kind === 'cell.result') {
+      const callId = String(e.data.call ?? '');
+      const row = messages.find((m) => m.tool?.id === callId);
+      if (row?.tool) {
+        row.content = String(e.data.receipt ?? '');
+        row.tool = {
+          ...row.tool,
+          status: 'complete',
+          detail: toolDetail(code.get(callId), e.data.content),
+        };
+      }
+    }
+  }
+  return { id, messages, running, approvals: [], lastSeq, epoch: EPOCH };
+}
+
+function splitModel(ref: string) {
+  const i = ref.indexOf('/');
+  return i < 0
+    ? { provider: '', model: ref }
+    : { provider: ref.slice(0, i), model: ref.slice(i + 1) };
+}
+
+/** Bridge's client for its own runtime (`native/` in this repository). */
+export class BridgeNativeProvider implements AgentProvider {
+  readonly capabilities = { ...noCapabilities, chat: true, profiles: true };
+  readonly computer = noComputer;
+  private rpc = new RpcClient();
+  private listeners = new Set<(event: AgentEvent) => void>();
+  private lastSeq = 0;
+  private code = new Map<string, string>();
+  private finalText = new Map<string, string>();
+
+  constructor(private factory: SocketFactory) {
+    this.rpc.onEvent = (frame) => {
+      if (frame.method === 'event' && frame.params)
+        this.handle(frame.params as unknown as NativeEvent);
+    };
+    this.rpc.onDisconnect = () => this.emit({ type: 'connection.closed', payload: {} });
+  }
+
+  async connect() {
+    await this.rpc.connect(this.factory);
+    const described = await this.rpc.call<{ seq: number }>('runtime.describe');
+    // After a reconnect, replay everything durable that happened while away.
+    await this.rpc.call('events.subscribe', { fromSeq: this.lastSeq || described.seq });
+  }
+
+  disconnect() {
+    this.rpc.close();
+  }
+
+  subscribe(listener: (event: AgentEvent) => void) {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(event: AgentEvent) {
+    for (const listener of this.listeners) listener(event);
+  }
+
+  /** Maps journal events onto the event vocabulary Bridge's conversation reducer uses. */
+  handle(e: NativeEvent) {
+    if (e.seq) this.lastSeq = Math.max(this.lastSeq, e.seq);
+    const base = { sessionId: e.session, ...(e.seq ? { seq: e.seq, epoch: EPOCH } : {}) };
+    switch (e.kind) {
+      case 'turn.state':
+        if (e.data.state === 'thinking') this.emit({ type: 'message.start', ...base, payload: {} });
+        break;
+      case 'assistant.delta':
+        this.emit({ type: 'message.delta', ...base, payload: { text: e.data.text } });
+        break;
+      case 'assistant.message': {
+        const text = String(e.data.text ?? '');
+        const calls = (e.data.calls ?? []) as NativeCall[];
+        for (const call of calls) this.code.set(call.id, callCode(call));
+        if (calls.length) {
+          this.finalText.delete(e.session);
+          if (text) this.emit({ type: 'message.interim', ...base, payload: { text } });
+        } else {
+          this.finalText.set(e.session, text);
+        }
+        break;
+      }
+      case 'cell.start':
+        this.emit({
+          type: 'tool.start',
+          ...base,
+          payload: { tool_id: e.data.call, name: 'run', args_text: e.data.code },
+        });
+        break;
+      case 'cell.result': {
+        const id = String(e.data.call ?? '');
+        this.emit({
+          type: 'tool.complete',
+          ...base,
+          payload: {
+            tool_id: id,
+            summary: e.data.receipt,
+            result_text: toolDetail(this.code.get(id), e.data.content),
+          },
+        });
+        this.code.delete(id);
+        break;
+      }
+      case 'turn.done':
+        this.emit({
+          type: 'message.complete',
+          ...base,
+          payload: { text: this.finalText.get(e.session) ?? '' },
+        });
+        this.finalText.delete(e.session);
+        break;
+      case 'turn.cancelled':
+        this.emit({ type: 'message.complete', ...base, payload: { text: '' } });
+        break;
+      case 'turn.error':
+        this.emit({ type: 'error', ...base, payload: { message: e.data.message } });
+        break;
+      case 'user.message':
+        this.emit({ type: 'sessions.changed', ...base, payload: {} });
+        break;
+    }
+  }
+
+  async profiles(): Promise<AgentProfile[]> {
+    const agents = await this.rpc.call<NativeAgent[]>('agents.list');
+    return agents.map((a) => ({
+      id: a.id,
+      name: a.name,
+      model: a.model,
+      preview: a.preview,
+      lastActive: a.lastActive,
+      sessionId: a.sessionId,
+      appearance: (a.meta ?? {}) as Partial<BotCustomization>,
+    }));
+  }
+
+  async createProfile(name: string, options: Partial<BotCustomization> = {}) {
+    const model = options.model
+      ? options.provider
+        ? `${options.provider}/${options.model}`
+        : options.model
+      : undefined;
+    const agent = await this.rpc.call<NativeAgent>('agents.create', {
+      name,
+      persona: options.soul,
+      model,
+      meta: { color: options.color, shape: options.shape, description: options.description },
+    });
+    return { id: agent.id, warnings: [] };
+  }
+
+  async describeProfile(id: string): Promise<Partial<BotCustomization>> {
+    const agent = (await this.rpc.call<NativeAgent[]>('agents.list')).find((a) => a.id === id);
+    if (!agent) throw new Error('That agent no longer exists.');
+    const { provider, model } = splitModel(agent.model);
+    const meta = agent.meta ?? {};
+    return {
+      title: agent.name,
+      soul: agent.persona,
+      model,
+      provider,
+      description: typeof meta.description === 'string' ? meta.description : '',
+      color: typeof meta.color === 'string' ? meta.color : undefined,
+      shape: meta.shape as BotCustomization['shape'] | undefined,
+    };
+  }
+
+  async configureProfile(id: string, options: BotCustomization) {
+    await this.rpc.call('agents.update', {
+      id,
+      name: options.title || undefined,
+      persona: options.soul,
+      model: options.model
+        ? options.provider
+          ? `${options.provider}/${options.model}`
+          : options.model
+        : undefined,
+      meta: { color: options.color, shape: options.shape, description: options.description },
+    });
+  }
+
+  async models(): Promise<ModelCatalog> {
+    const d = await this.rpc.call<{ providers: { id: string; models: string[] }[] }>(
+      'runtime.describe',
+    );
+    return {
+      providers: d.providers.map((p) => ({
+        id: p.id,
+        name: p.id,
+        models: p.models,
+        connected: true,
+      })),
+    };
+  }
+
+  async sessions(profile: string): Promise<AgentSession[]> {
+    const rows = await this.rpc.call<NativeSession[]>('sessions.list', { agent: profile });
+    return rows.map((s) => ({
+      id: s.id,
+      title: s.title || 'New conversation',
+      startedAt: Math.floor(s.created / 1000),
+      running: s.running,
+    }));
+  }
+
+  async create(profile: string): Promise<SessionSnapshot> {
+    const s = await this.rpc.call<NativeSession>('sessions.create', { agent: profile });
+    return { id: s.id, messages: [], running: false, approvals: [], epoch: EPOCH };
+  }
+
+  async resume(id: string): Promise<SessionSnapshot> {
+    const r = await this.rpc.call<{ events: NativeEvent[]; running: boolean }>('sessions.get', {
+      id,
+    });
+    return snapshotFromEvents(id, r.events, r.running);
+  }
+
+  async submit(id: string, _profile: string, text: string, attachments?: AgentAttachment[]) {
+    if (attachments?.length) throw new Error('Attachments are not supported by Bridge Native yet.');
+    await this.rpc.call('turn.submit', { session: id, text });
+  }
+
+  async cancel(id: string) {
+    await this.rpc.call('turn.cancel', { session: id });
+  }
+
+  approve(): Promise<void> {
+    return Promise.reject(new Error('Approvals arrive with the Bridge Native permission update.'));
+  }
+
+  attach(): Promise<AgentAttachment> {
+    return Promise.reject(new Error('Attachments are not supported by Bridge Native yet.'));
+  }
+}

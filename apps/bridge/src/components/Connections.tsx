@@ -8,6 +8,7 @@ import {
   Network,
   Radio,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Waypoints,
   type LucideIcon,
@@ -19,6 +20,7 @@ import { useBridge } from '../lib/store';
 import { nativeAvailable } from '../lib/native';
 
 const icons: Record<string, LucideIcon> = {
+  'bridge-native': Sparkles,
   hermes: Bot,
   openclaw: Waypoints,
   ollama: Laptop,
@@ -85,6 +87,16 @@ export function Connections() {
       local: true,
     });
   }
+  async function localNative() {
+    setToken('');
+    await s.connect({
+      id: 'local-native',
+      name: 'Bridge Native',
+      provider: 'native',
+      url: 'http://127.0.0.1:9150',
+      local: true,
+    });
+  }
   const label = (c: ConnectionConfig) => platformFor(c)?.name ?? 'Agent';
   return (
     <>
@@ -112,6 +124,22 @@ export function Connections() {
         </span>
         <ChevronRight size={18} />
       </button>
+      {nativeAvailable && (
+        <button
+          className="connection-choice"
+          disabled={s.status === 'connecting'}
+          onClick={() => void localNative()}
+        >
+          <span className="connection-icon">
+            <Laptop size={22} />
+          </span>
+          <span>
+            <strong>Connect local Bridge Native</strong>
+            <small>Use the Bridge Native service on this computer</small>
+          </span>
+          <ChevronRight size={18} />
+        </button>
+      )}
       {s.connections.map((c) => {
         const live =
           (s.connectionId === c.id && s.status === 'connected') ||
@@ -122,7 +150,12 @@ export function Connections() {
             <span>
               <strong>{c.name}</strong>
               <small>
-                {label(c)} · {c.local ? 'Local gateway' : c.url + (c.path ?? '')}
+                {label(c)} ·{' '}
+                {c.local
+                  ? c.provider === 'native'
+                    ? 'This computer'
+                    : 'Local gateway'
+                  : c.url + (c.path ?? '')}
                 {s.backgroundProfiles[c.id] ? ' · Connected' : ''}
               </small>
             </span>
