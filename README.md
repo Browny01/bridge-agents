@@ -56,11 +56,9 @@ The live chat test may incur normal model usage and leaves its verification conv
 
 - [Architecture](docs/architecture.md): trust boundaries, state ownership, platform split.
 - [Desktop updates](docs/desktop-updates.md) explains first installs, signing, and publishing the update feed.
-- [Gateway connections](docs/gateway-connections.md): private HTTPS, account pairing design, and future backends.
-- [Hermes research](docs/research.md): inspected revisions, real protocol behavior, design references.
+- [Agent platforms](docs/platforms.md): supported platforms and how agents ask each other.
 - [Adapter guide](docs/adapters.md): adding another real provider.
-- [Roadmap](docs/roadmap.md): phase order and the acceptance gates before mobile.
-- [Implementation and test ledger](docs/status.md): exact limits and verification history.
+- [Bridge Native](docs/native/README.md): design and plan for Bridge's own agent runtime.
 - [Contributing](CONTRIBUTING.md), [security policy](SECURITY.md), [licensing](docs/licensing.md).
 
 Desktop shortcuts: `Ctrl/Cmd K` command palette, `Ctrl/Cmd N` new chat, `Ctrl/Cmd B` sidebar, `Ctrl/Cmd ,` settings, Enter to send, Shift Enter for a newline.
@@ -88,8 +86,6 @@ Plugins opens a searchable marketplace popup with featured and full MCP Registry
 Management pages cover skills/toolsets, MCP server add/test/enable/disable/remove (including optional bearer-token provisioning), built-in memory editing/provider selection, routine create/edit/pause/resume/trigger/cancel/delete/history, available account usage, recent diagnostics, and in-app activity. Hermes executes and owns this state. Unsupported methods and unavailable usage are surfaced; MCP OAuth sign-in and provider-specific external memory setup still use Hermes. System notifications are not implemented by the in-app alert toggle.
 
 Generated file references in assistant replies gain **View image/Get file** cards and downloads. Retrieval uses Hermes' authenticated filesystem API and permission checks; no host path is read directly by the frontend. Images load on request, and arbitrary external images remain blocked. Large files retain the backend's size limits.
-
-Personal iPhone testing without a paid developer membership is described in [iPhone development](docs/iphone-development.md).
 
 Hosted group chats are available from **Group chats** in the bot sidebar. Select two to six profiles advertised by Hermes; the server owns the group and continues its work after its window closes. Bot pins persist per device, and bot activity determines ordering beneath pinned entries.
 

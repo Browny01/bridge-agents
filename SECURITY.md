@@ -8,4 +8,4 @@ A Hermes computer's agent may share the same OS user as its desktop. A viewing/c
 
 For a vulnerability, use the repository's private GitHub vulnerability reporting when enabled. Until that channel exists, do not publish secrets or exploit details in public issues. Sanitized public reports should describe the affected Bridge/Hermes versions and boundary, with no credentials, screenshots of private work, or raw gateway transcripts.
 
-Release blockers include mobile credential storage/lifecycle, native-webview validation, reconnect reconciliation, attachment boundary testing, resource caps under hostile servers, clipboard/input lease recovery, supply-chain review, and signed distribution. See `docs/status.md`.
+Release blockers include mobile credential storage/lifecycle, native-webview validation, reconnect reconciliation, attachment boundary testing, resource caps under hostile servers, clipboard/input lease recovery, supply-chain review, and signed distribution.

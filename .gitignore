@@ -13,3 +13,8 @@ artifacts/
 .wrangler/
 
 apps/bridge/src-tauri/update.release.json
+
+# Local-only: internal notes and deployment config
+internal/
+scripts/accounts/cloudflare/wrangler.toml
+!.env.example

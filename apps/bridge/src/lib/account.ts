@@ -106,8 +106,10 @@ async function unseal(snapshot: string, cipher: CryptoKey): Promise<unknown> {
   return JSON.parse(new TextDecoder().decode(plain));
 }
 
-export const hostedAccountOrigin = 'https://accounts.example.com';
-const personalWeb = globalThis.location?.origin === 'https://bridge.example.com';
+// Deployment-specific origins come from the build environment (see apps/bridge/.env.example).
+export const hostedAccountOrigin: string = import.meta.env.VITE_BRIDGE_ACCOUNTS_ORIGIN ?? '';
+const webOrigin: string = import.meta.env.VITE_BRIDGE_WEB_ORIGIN ?? '';
+const personalWeb = !!webOrigin && globalThis.location?.origin === webOrigin;
 export const accountSupported = personalWeb || nativeAvailable;
 let webKey: string | undefined;
 function credential(origin: string, action: 'read' | 'write' | 'forget', value?: string) {

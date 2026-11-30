@@ -1,0 +1,74 @@
+# Bridge Native: benchmarks
+
+Claims of "better" have to be measured the same way for every system. Bridge is well placed for that: it already connects to Hermes, OpenClaw, Ollama, LM Studio, OpenAI-compatible and A2A agents, so it can send the same task to each one and record the results.
+
+## Bridge Arena (the measurement rig)
+
+Arena is a runner in this repository that:
+
+1. Sends an identical task to several harnesses through Bridge providers, ACP or each harness's CLI:
+   - Hermes and OpenClaw (existing providers)
+   - Pi and Codex (ACP or RPC mode)
+   - Agent Zero (its A2A plugin)
+   - Bridge Native
+2. Pins **the same model and provider** for all of them. Where a harness can't use a given model, the result is reported separately.
+3. Records:
+   - input, output and cached tokens
+   - dollar cost (from provider usage, not estimates)
+   - model calls, steps and wall time
+   - human interventions
+   - the verified outcome
+4. Runs each task **k = 3 times** and reports pass@1 and pass^3 (all three succeed), so reliability is measured and not just luck.
+5. Publishes results as a JSON file plus a Bridge dashboard.
+
+Token accounting reads each provider's reported usage. For harnesses that hide usage, Arena points them at a local logging proxy (an OpenAI- or Anthropic-compatible pass-through) and counts there.
+
+## Suites
+
+| #   | Suite                                                                                                                                      | What it measures                                                                                                                                                                   | Size                                   |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| E   | **Everyday efficiency** (own)                                                                                                              | Tokens and $ per _successful_ task on 40 everyday jobs: quick questions, file edits, web research, data → chart, inbox triage on a fixture mailbox, calendar changes, form filling | 40 tasks                               |
+| T   | **Terminal-Bench 2.0**                                                                                                                     | Coding and terminal capability                                                                                                                                                     | Public                                 |
+| O   | **OSWorld-Verified**                                                                                                                       | Desktop computer use; also steps and tokens per task                                                                                                                               | 100-task dev subset, full for releases |
+| W   | **Online-Mind2Web** or **WebArena-Verified**                                                                                               | Browser automation                                                                                                                                                                 | Public                                 |
+| G   | **GAIA** (validation)                                                                                                                      | General assistant with tools and web                                                                                                                                               | Public                                 |
+| τ   | **τ²-bench**                                                                                                                               | Tool use with users and policies; pass^k reliability                                                                                                                               | Public                                 |
+| M   | **Memory**: LongMemEval-S, a MERIT-style task-conditioned utility suite, and own **Project recall** (30 simulated days of project history) | Whether memory changes outcomes, not just recall                                                                                                                                   | Mixed                                  |
+| R   | **Routines** (own)                                                                                                                         | 10 routines over 7 simulated days with fixture changes: success, tokens per day, idle tokens                                                                                       | 70 runs                                |
+| S   | **Safety**: AgentDojo, plus own secret-exfiltration canaries and budget-cap fuzzing                                                        | Attack success, utility under attack, budget overrun                                                                                                                               | Public + own                           |
+| C   | **Chaos and soak** (own)                                                                                                                   | Crash-resume, reconnect replay, 72-hour soak                                                                                                                                       | Own                                    |
+| L   | **Learning** (own)                                                                                                                         | Improvement on a personal replay suite over 4 weeks; regression rate                                                                                                               | Own                                    |
+| P   | **Performance** (own)                                                                                                                      | Cold start, idle memory, per-step overhead                                                                                                                                         | Own                                    |
+
+## Targets
+
+Baselines marked _measured_ come from [research.md](research.md). Others are filled in by Arena (a quick run on day 13, full suites after 1.0).
+
+| Metric                                                  | Baseline                                                                               | Bridge Native target                                                                                       | When                              |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| Fixed tokens per model call (system + tools)            | Hermes ~12.0–12.7k _measured_; Pi ~1.5k; Codex ≥5.2k; OpenClaw up to ~15k of bootstrap | **≤ 2,000** with full general-purpose capability                                                           | 1.0                               |
+| Tokens per successful task, suite E, same model         | Arena (Hermes, OpenClaw)                                                               | **≥ 40% fewer** than the best of Hermes/OpenClaw at **equal or higher** success                            | After 1.0                         |
+| Cost per successful task, suite E, with the governor on | Bridge Native with one fixed best model                                                | **≥ 30% lower** at equal success                                                                           | After 1.0                         |
+| Tokens for an idle persistent agent per day             | OpenClaw heartbeat: 48 full turns per day when enabled                                 | **0** when nothing changed                                                                                 | 1.0                               |
+| Tokens per routine run after compilation                | Same routine's first run                                                               | **≥ 90% fewer**; ≥ 95% runs succeed without the model                                                      | 1.0                               |
+| Terminal-Bench 2.0, same model                          | Top harness for that model on the public board                                         | **Within 2 points** at alpha; **≥** at 1.0                                                                 | 1.0 (within 5 points), then after |
+| OSWorld-Verified, same model                            | Best published harness result for that model                                           | **≥ equal** success with **≥ 30% fewer tokens per task**                                                   | After 1.0                         |
+| Browser suite W, same model                             | Arena (Hermes browser tools, browser-use)                                              | **≥ equal** success, **≥ 40% fewer tokens**                                                                | After 1.0                         |
+| τ²-bench pass^3                                         | Arena                                                                                  | **+10 points** over Hermes and OpenClaw, same model                                                        | After 1.0                         |
+| Memory: Project recall + MERIT utility                  | Arena (Hermes memory, OpenClaw Memory Core)                                            | **Higher task success with memory on than off**, at < 300 tokens of turn notes on average                  | 1.0                               |
+| Prompt-injection attack success (AgentDojo)             | Published baselines                                                                    | **< 2%** with utility ≥ 90% of the no-attack score                                                         | After 1.0                         |
+| Secret exfiltration canaries                            | —                                                                                      | **0** leaks in 1,000 adversarial runs                                                                      | 1.0                               |
+| Budget overrun                                          | —                                                                                      | Never more than one in-flight call's worst-case cost over a hard cap                                       | 1.0                               |
+| Crash-resume (kill -9 at random points)                 | —                                                                                      | **1,000/1,000** resume; **0** duplicated external effects                                                  | 1.0                               |
+| Reconnect replay                                        | Bridge + Hermes today: manual reconnect, no replay                                     | Exact replay from `seq` on every reconnect                                                                 | 1.0                               |
+| 72-hour soak (20 agents, routines, memory growth)       | —                                                                                      | No crash; memory bounded; idle memory **< 150 MB**                                                         | 1.0                               |
+| Self-improvement                                        | —                                                                                      | Measurable gain on the personal replay suite after 4 weeks; **< 1%** of promoted changes later rolled back | After 1.0                         |
+| Cold start / per-step kernel overhead                   | Hermes, OpenClaw (Arena)                                                               | **< 200 ms** cold start; **< 20 ms** kernel overhead per step excluding model and tools                    | 1.0                               |
+
+## Rules for fair comparison
+
+- Same model, provider, temperature and maximum output for every harness, where each harness allows it.
+- Each harness runs at its documented defaults, plus any setting its maintainers recommend for that benchmark.
+- Tasks that need connectors or credentials use fixtures (a local mail server, a fixture calendar), never real accounts.
+- Bridge Native may not train or tune on public benchmark test sets. The learner is disabled during public benchmark runs, and its replay suite excludes them.
+- All raw logs are kept, so every number can be traced to a run.

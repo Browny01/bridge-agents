@@ -29,7 +29,7 @@ The Tauri host has a mobile entry point and shared responsive UI. iOS/Android na
 
 ## Tradeoffs and limits
 
-No generic privileged command router, local agent installer, credential sync, OS desktop streaming, extension loader, or speculative service infrastructure. This keeps the current integration reviewable. It is a working desktop foundation, not a production release. See [status.md](status.md) for the feature and verification ledger.
+No generic privileged command router, local agent installer, credential sync, OS desktop streaming, extension loader, or speculative service infrastructure. This keeps the current integration reviewable. It is a working desktop foundation, not a production release.
 
 ## Bridge rename and presentation
 

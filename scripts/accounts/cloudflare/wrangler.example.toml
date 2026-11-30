@@ -1,0 +1,26 @@
+name = "bridge-accounts-beta"
+main = "worker.mjs"
+compatibility_date = "2026-09-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+preview_urls = false
+
+[vars]
+BRIDGE_ACCOUNTS_MAX = "25"
+BRIDGE_WEB_ORIGIN = "https://bridge.example.com"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "bridge-accounts-beta"
+database_id = "<your-d1-database-id>"
+migrations_dir = "migrations"
+
+[[ratelimits]]
+name = "CREATE_LIMIT"
+namespace_id = "761102"
+simple = { limit = 30, period = 60 }
+
+[[ratelimits]]
+name = "SYNC_LIMIT"
+namespace_id = "761103"
+simple = { limit = 180, period = 60 }
