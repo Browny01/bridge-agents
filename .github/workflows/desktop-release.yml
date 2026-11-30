@@ -14,7 +14,7 @@ permissions:
 
 env:
   BRIDGE_RELEASE_VERSION: ${{ inputs.version }}
-  BRIDGE_UPDATE_URL: ${{ vars.BRIDGE_UPDATE_URL }}
+  BRIDGE_UPDATE_URL: ${{ secrets.BRIDGE_UPDATE_URL }}
 
 jobs:
   build:
