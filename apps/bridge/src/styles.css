@@ -2445,6 +2445,9 @@ select {
   flex: 1;
   min-width: 12rem;
 }
+.mcp-connected-row > div p {
+  overflow-wrap: anywhere;
+}
 
 /* Lucide dimensions follow the same root scale as text and controls. */
 svg.lucide[width='12'] {

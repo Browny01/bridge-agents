@@ -33,7 +33,7 @@ pub struct Support {
 }
 
 /// Environment variables passed through to commands; everything else is dropped.
-const KEEP_ENV: [&str; 14] = [
+pub const KEEP_ENV: [&str; 14] = [
     "PATH",
     "HOME",
     "USER",

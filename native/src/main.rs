@@ -18,6 +18,11 @@ USAGE:
                                                    Store a secret agents can use but never see
   bridge-native [--home DIR] secret list|rm NAME   List or remove stored secrets
   bridge-native [--home DIR] policy test           Check policy.toml and its examples
+  bridge-native [--home DIR] import hermes|openclaw [DIR]
+                                                   Bring in personas, memory, skills and MCP servers
+  bridge-native [--home DIR] skills list           Installed skills
+  bridge-native [--home DIR] mcp list|tools NAME|login NAME
+                                                   MCP servers: list, show tools, sign in (OAuth)
   bridge-native version";
 
 fn main() -> Result<()> {
@@ -74,6 +79,74 @@ async fn run(mut args: Vec<String>) -> Result<()> {
         }
         "chat" => chat(config, &args[1..]).await,
         "secret" => bridge_native::secrets::cli(&config.home, &args[1..]),
+        "import" => {
+            let engine = Engine::open(config)?;
+            let dir = args.get(2).map(PathBuf::from);
+            let report = match args.get(1).map(String::as_str) {
+                Some("hermes") => bridge_native::import::hermes(&engine, dir)?,
+                Some("openclaw") => bridge_native::import::openclaw(&engine, dir)?,
+                _ => bail!("usage: bridge-native import hermes|openclaw [DIR]"),
+            };
+            print!("{report}");
+            println!("Undo the memory and skills part from Bridge: Settings → Memory → History.");
+            Ok(())
+        }
+        "skills" => {
+            let engine = Engine::open(config)?;
+            for s in engine.skills.list() {
+                let d: String = s.description.chars().take(90).collect();
+                println!("{}{}\t{d}", s.name, if s.enabled { "" } else { " (off)" });
+            }
+            Ok(())
+        }
+        "mcp" => {
+            let home = config.home.clone();
+            let name = args.get(2).cloned().unwrap_or_default();
+            let cfg = bridge_native::mcp::load(&home)?;
+            match args.get(1).map(String::as_str) {
+                Some("list") => {
+                    for (n, s) in &cfg.servers {
+                        let auth = if s.auth.as_deref() == Some("oauth") {
+                            if bridge_native::mcp_auth::signed_in(&home, n) {
+                                " · signed in"
+                            } else {
+                                " · needs `mcp login`"
+                            }
+                        } else {
+                            ""
+                        };
+                        println!(
+                            "{n}\t{}{}{auth}",
+                            s.url.clone().or(s.command.clone()).unwrap_or_default(),
+                            if s.enabled { "" } else { " (off)" }
+                        );
+                    }
+                    Ok(())
+                }
+                Some("tools") => {
+                    let hub = bridge_native::mcp::Hub::default();
+                    let tools =
+                        tokio::task::spawn_blocking(move || hub.tools(&home, &name)).await??;
+                    for t in tools {
+                        println!("{} {}\n    {}", t.name, t.params, t.description);
+                    }
+                    Ok(())
+                }
+                Some("login") => {
+                    let s = cfg.servers.get(&name).cloned().ok_or_else(|| {
+                        anyhow::anyhow!("no MCP server named `{name}` in mcp.toml")
+                    })?;
+                    let url = s.url.clone().ok_or_else(|| {
+                        anyhow::anyhow!("`{name}` is a local server; it doesn't sign in")
+                    })?;
+                    tokio::task::spawn_blocking(move || {
+                        bridge_native::mcp_auth::login(&home, &name, &url, s.redirect_port)
+                    })
+                    .await?
+                }
+                _ => bail!("usage: bridge-native mcp list | tools NAME | login NAME"),
+            }
+        }
         "policy" => match args.get(1).map(String::as_str) {
             Some("test") => {
                 let p = bridge_native::policy::Policy::load(&config.home)?;

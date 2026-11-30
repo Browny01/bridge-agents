@@ -5,10 +5,12 @@ use crate::approvals::{Approvals, Wait};
 use crate::checkpoint::Checkpoints;
 use crate::gate::Gate;
 use crate::journal::Journal;
+use crate::mcp::Hub;
 use crate::memory::{Belief, Memory};
 use crate::policy::{Decision, Effect, Policy};
 use crate::sandbox;
 use crate::secrets::{self, Vault};
+use crate::skills::Skills;
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
@@ -34,6 +36,8 @@ pub struct Effects {
     pub cancel: watch::Receiver<bool>,
     pub paused: Arc<AtomicU64>,
     pub memory: Arc<Memory>,
+    pub skills: Arc<Skills>,
+    pub mcp: Arc<Hub>,
 }
 
 pub struct CellHost {
@@ -57,6 +61,9 @@ web.fetch(url) → {status, url, title, text}         web.request({url, method?,
 secret(name) → placeholder usable in web.request headers/body and sh env; the value is never visible
 memory.search(query) → {subject,text,shared}[]   memory.read(subject) → string|null   memory.forget(subject)
 memory.save(subject, text, {shared?}) (replaces that subject)   memory.profile() → user.md   memory.profile(text) (replaces it)
+skills.search(query) → {name,description}[]   skills.read(name) → {dir, instructions, files} (run its scripts from dir)
+mcp.tools(server) → {name,params,description}[]   then call one: use("github").create_issue({title: "x"}) or mcp.call(server, tool, args)
+py(code, {deps?}) installs deps with uv when given
 expand(handle, {from?, lines?}) → string            store(key, value) / load(key)  (kept for this conversation)
 help(name?) → string        print(...values)
 Writes are checkpointed (the user can undo them). POST/PUT/DELETE requests may wait for the user's approval or an undo window."#;
@@ -127,7 +134,10 @@ impl CellHost {
         let mut reason = String::new();
         let tainted = self.tainted.get();
         if tainted
-            && matches!(effect, Effect::Send | Effect::Secret | Effect::Memory)
+            && matches!(
+                effect,
+                Effect::Send | Effect::Secret | Effect::Memory | Effect::Tool
+            )
             && decision < Decision::Ask
         {
             decision = Decision::Ask;
@@ -307,6 +317,33 @@ impl CellHost {
         }
         self.taint(url.as_str());
         Ok(json!({ "status": status, "body": text }))
+    }
+
+    fn call_mcp(&self, server: &str, tool: &str, args: Value) -> Result<Value> {
+        let config = crate::mcp::load(&self.fx.home)?;
+        let sv = config
+            .servers
+            .get(server)
+            .ok_or_else(|| anyhow!("no MCP server named `{server}`"))?;
+        // Check the name first so a mistake costs no approval.
+        let tools = self.fx.mcp.tools(&self.fx.home, server)?;
+        if !tools.iter().any(|t| t.name == tool) {
+            let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+            bail!(
+                "`{tool}` isn't a tool on `{server}`. Its tools: {}",
+                names.join(", ")
+            );
+        }
+        self.authorize(
+            Effect::Tool,
+            &format!("{server}.{tool}"),
+            &format!("Use {tool} on {server}"),
+        )?;
+        let result = self.fx.mcp.call(&self.fx.home, server, tool, args);
+        if !sv.trusted {
+            self.taint(&format!("mcp {server}"));
+        }
+        result
     }
 
     fn scrub(&self, text: String) -> String {
@@ -556,9 +593,36 @@ impl CellHost {
                 if !sandbox::support().files {
                     self.gate.command(&code)?;
                 }
-                self.authorize(Effect::Exec, &format!("python3 -c {code}"), "Run Python")?;
+                let deps: Vec<String> = opt(1, "deps")
+                    .and_then(|v| v.as_array().cloned())
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|d| d.as_str().map(String::from))
+                    .collect();
+                if deps.iter().any(|d| d.starts_with('-') || d.contains(char::is_whitespace)) {
+                    bail!("py deps are package names such as \"pandas\" or \"requests>=2\"");
+                }
+                let target = if deps.is_empty() {
+                    format!("python3 -c {code}")
+                } else {
+                    format!("python (with {}) -c {code}", deps.join(", "))
+                };
+                self.authorize(Effect::Exec, &target, "Run Python")?;
                 self.checkpoint();
-                let c = self.sandboxed("python3", &["-c", &code], &[])?;
+                let c = if deps.is_empty() || which("uv").is_none() {
+                    if !deps.is_empty() {
+                        bail!("installing Python packages needs uv (https://docs.astral.sh/uv/); without deps, py() uses python3");
+                    }
+                    self.sandboxed("python3", &["-c", &code], &[])?
+                } else {
+                    let mut args: Vec<&str> = vec!["run", "--no-project", "--quiet"];
+                    for d in &deps {
+                        args.push("--with");
+                        args.push(d);
+                    }
+                    args.extend(["python", "-c", &code]);
+                    self.sandboxed("uv", &args, &[])?
+                };
                 run_process(c, &self.gate.workspace, 300)
             }
             "web.fetch" => {
@@ -715,9 +779,54 @@ impl CellHost {
                     .collect::<Vec<_>>()
                     .join("\n"),
             })),
-            other => bail!("unknown function `{other}`; call help() for the list"),
+            "skills.search" => {
+                let hits = self.fx.skills.search(&s(0)?, 8)?;
+                Ok(json!(hits.iter().map(|k| json!({"name": k.name, "description": k.description})).collect::<Vec<_>>()))
+            }
+            "skills.list" => Ok(json!(
+                self.fx
+                    .skills
+                    .list()
+                    .iter()
+                    .filter(|k| k.enabled)
+                    .map(|k| json!({"name": k.name, "description": k.description.chars().take(120).collect::<String>()}))
+                    .collect::<Vec<_>>()
+            )),
+            "skills.read" => {
+                let (skill, body, files) = self.fx.skills.read(&s(0)?)?;
+                Ok(json!({"name": skill.name, "dir": skill.dir, "instructions": body, "files": files}))
+            }
+            "mcp.servers" => {
+                let config = crate::mcp::load(&self.fx.home)?;
+                Ok(json!(config.servers.iter().map(|(name, sv)| json!({
+                    "name": name,
+                    "enabled": sv.enabled,
+                    "kind": if sv.command.is_some() { "local" } else { "remote" },
+                })).collect::<Vec<_>>()))
+            }
+            "mcp.tools" => Ok(json!(self.fx.mcp.tools(&self.fx.home, &s(0)?)?)),
+            "mcp.call" => self.call_mcp(&s(0)?, &s(1)?, a.get(2).cloned().unwrap_or(Value::Null)),
+            other => {
+                // use("server").tool_name(args): a call on an MCP server.
+                let Some((server, tool)) = other.split_once('.') else {
+                    bail!("unknown function `{other}`; call help() for the list");
+                };
+                if !crate::mcp::load(&self.fx.home)?.servers.contains_key(server) {
+                    bail!("unknown function `{other}`; call help() for the list");
+                }
+                self.call_mcp(server, tool, a.first().cloned().unwrap_or(Value::Null))
+            }
         }
     }
+}
+
+/// Finds a program on PATH.
+fn which(program: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|d| d.join(program))
+            .find(|p| p.is_file())
+    })
 }
 
 fn rel(root: &Path, p: &Path) -> String {

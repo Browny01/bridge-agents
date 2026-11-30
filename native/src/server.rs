@@ -412,6 +412,135 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
         }
         "memory.show" => json!({ "diff": engine.memory.show(str_param(p, "commit")?)? }),
         "memory.revert" => json!({ "files": engine.revert_memory(str_param(p, "commit")?)? }),
+        "skills.list" => json!(engine.skills.list()),
+        "skills.configure" => {
+            let disabled: Vec<String> = p["disabled"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            engine.skills.set_disabled(&disabled)?;
+            engine.memory.commit("Turn skills on or off (Bridge)")?;
+            json!({ "ok": true })
+        }
+        "mcp.list" => {
+            let home = &engine.config.home;
+            let cfg = crate::mcp::load(home)?;
+            json!(cfg.servers.iter().map(|(name, s)| json!({
+                "name": name,
+                "url": s.url,
+                "command": s.command,
+                "enabled": s.enabled,
+                "trusted": s.trusted,
+                "auth": s.auth,
+                "signedIn": s.auth.as_deref() != Some("oauth") || crate::mcp_auth::signed_in(home, name),
+            })).collect::<Vec<_>>())
+        }
+        "mcp.configure" => {
+            let home = engine.config.home.clone();
+            let name = str_param(p, "name").unwrap_or("").to_string();
+            let mut cfg = crate::mcp::load(&home)?;
+            let action = str_param(p, "action")?;
+            let result = match action {
+                "add" => {
+                    if !crate::mcp::valid_name(&name) {
+                        bail!("server names use letters, digits, - and _");
+                    }
+                    if cfg.servers.contains_key(&name) {
+                        bail!("an MCP server named `{name}` already exists");
+                    }
+                    let c = &p["config"];
+                    let mut server = crate::mcp::Server {
+                        command: c["command"].as_str().map(String::from),
+                        args: c["args"]
+                            .as_array()
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|v| v.as_str().map(String::from))
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                        env: c["env"]
+                            .as_object()
+                            .map(|m| {
+                                m.iter()
+                                    .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                        url: c["url"].as_str().map(String::from),
+                        enabled: true,
+                        ..Default::default()
+                    };
+                    if server.command.is_none() && server.url.is_none() {
+                        bail!("give a URL or a command");
+                    }
+                    if let Some(t) = p["bearer_token"].as_str().filter(|t| !t.is_empty()) {
+                        server
+                            .headers
+                            .insert("Authorization".into(), format!("Bearer {t}"));
+                    }
+                    cfg.servers.insert(name.clone(), server);
+                    json!({ "ok": true })
+                }
+                "remove" => {
+                    cfg.servers.remove(&name);
+                    json!({ "ok": true })
+                }
+                "enabled" => {
+                    let on: Vec<String> = p["names"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|v| v.as_str().map(String::from))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    for (n, s) in cfg.servers.iter_mut() {
+                        s.enabled = on.contains(n);
+                    }
+                    json!({ "ok": true })
+                }
+                "credential" => {
+                    let value = str_param(p, "value")?.to_string();
+                    let s = cfg
+                        .servers
+                        .get_mut(&name)
+                        .ok_or_else(|| anyhow!("no MCP server named `{name}`"))?;
+                    match p["env_var"].as_str().filter(|v| !v.is_empty()) {
+                        Some(var) => {
+                            s.env.insert(var.to_string(), value);
+                        }
+                        None if s.url.is_some() => {
+                            s.headers
+                                .insert("Authorization".into(), format!("Bearer {value}"));
+                        }
+                        None => bail!(
+                            "local servers take credentials as an environment variable; name one"
+                        ),
+                    }
+                    json!({ "ok": true })
+                }
+                "test" => {
+                    let hub = engine.mcp.clone();
+                    let n = name.clone();
+                    let tools = tokio::task::spawn_blocking(move || hub.test(&home, &n)).await??;
+                    return Ok(json!({ "ok": true, "tools": tools }));
+                }
+                other => bail!("unknown MCP action `{other}`"),
+            };
+            crate::mcp::save(&engine.config.home, &cfg)?;
+            engine.mcp.reset(&name);
+            if action == "enabled" {
+                for n in cfg.servers.keys() {
+                    engine.mcp.reset(n);
+                }
+            }
+            result
+        }
         "blobs.read" => {
             let bytes = j.get_blob(str_param(p, "handle")?)?;
             json!({ "text": String::from_utf8_lossy(&bytes) })

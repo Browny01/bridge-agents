@@ -73,7 +73,7 @@ const STOP: &[&str] = &[
 ];
 
 /// An FTS5 query matching any meaningful word of free text.
-fn fts_query(text: &str) -> Option<String> {
+pub fn fts_query(text: &str) -> Option<String> {
     let mut words: Vec<String> = text
         .split(|c: char| !c.is_alphanumeric())
         .map(str::to_lowercase)
@@ -193,7 +193,7 @@ impl Memory {
     }
 
     /// Commits everything that changed. Returns false when nothing did.
-    fn commit(&self, message: &str) -> Result<bool> {
+    pub fn commit(&self, message: &str) -> Result<bool> {
         let _g = self.git_lock.lock().unwrap();
         self.git(&["add", "-A"])?;
         if self.git(&["status", "--porcelain"])?.trim().is_empty() {
@@ -211,7 +211,7 @@ impl Memory {
         }
     }
 
-    fn reindex(&self) -> Result<()> {
+    pub fn reindex(&self) -> Result<()> {
         let db = self.index.lock().unwrap();
         db.execute("DELETE FROM beliefs", [])?;
         let mut dirs = vec![("shared".to_string(), self.root.join("shared"))];
@@ -292,6 +292,31 @@ impl Memory {
         std::fs::write(dir.join(format!("{name}.md")), render(b))?;
         self.commit(&format!("Remember \"{}\" ({why})", b.subject))?;
         self.reindex()
+    }
+
+    /// Writes a belief without committing (for imports, which commit once at the end).
+    /// Returns false when that subject already exists.
+    pub fn stage(&self, b: &Belief) -> Result<bool> {
+        let name = slug(&b.subject);
+        if name.is_empty() || b.text.trim().is_empty() {
+            return Ok(false);
+        }
+        let dir = self.scope_dir(&b.scope);
+        let path = dir.join(format!("{name}.md"));
+        if path.exists() {
+            return Ok(false);
+        }
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(path, render(b))?;
+        Ok(true)
+    }
+
+    /// Writes user.md or a persona without committing.
+    pub fn stage_file(&self, rel: &str, text: &str) -> Result<()> {
+        let path = self.root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(path, format!("{}\n", text.trim()))?;
+        Ok(())
     }
 
     pub fn read(&self, scope: &str, subject: &str) -> Option<Belief> {

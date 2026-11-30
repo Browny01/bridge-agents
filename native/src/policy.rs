@@ -27,6 +27,8 @@ pub enum Effect {
     Secret,
     /// Saving to long-term memory (beliefs, user.md).
     Memory,
+    /// Calling a tool on an MCP server (target `server.tool`).
+    Tool,
 }
 
 impl Effect {
@@ -39,6 +41,7 @@ impl Effect {
             Effect::Send => "send",
             Effect::Secret => "secret",
             Effect::Memory => "memory",
+            Effect::Tool => "tool",
         }
     }
 }
@@ -90,6 +93,8 @@ pub struct Defaults {
     pub secret: Decision,
     #[serde(default = "allow")]
     pub memory: Decision,
+    #[serde(default = "allow")]
+    pub tool: Decision,
     /// How long a staged send waits before it leaves.
     #[serde(default = "undo_seconds")]
     pub undo_seconds: u64,
@@ -141,11 +146,13 @@ pub const TEMPLATE: &str = r#"# Bridge Native permissions. Edits apply immediate
 #
 # Effects: read (local files), write (workspace files, undoable), exec (shell and Python in
 # the OS sandbox), fetch (network reads), send (anything that leaves your computer), secret
-# (using a stored secret), memory (saving to long-term memory).
+# (using a stored secret), memory (saving to long-term memory), tool (MCP tool calls, target
+# "server.tool").
 # Decisions: allow, undo (sends wait out an undo window first), ask (wait for you), deny.
 #
-# Whatever the policy says, once a conversation has read web content, sends, secret use and
-# memory writes need your approval and shell commands run without network access.
+# Whatever the policy says, once a conversation has read web content, sends, secret use,
+# memory writes and MCP tool calls need your approval, and shell commands run without network
+# access. Approve with "Allow for this conversation" to stop repeat questions.
 
 [defaults]
 read = "allow"
@@ -155,6 +162,7 @@ fetch = "allow"
 send = "undo"
 secret = "allow"
 memory = "allow"
+tool = "allow"
 undo_seconds = 60
 approval_minutes = 30
 
@@ -288,6 +296,7 @@ impl Policy {
             Effect::Send => d.send,
             Effect::Secret => d.secret,
             Effect::Memory => d.memory,
+            Effect::Tool => d.tool,
         }
     }
 }

@@ -12,8 +12,10 @@ use crate::context::{self, FoldPrices};
 use crate::gate::Gate;
 use crate::host::{CellHost, Effects, PRINT_LIMIT};
 use crate::journal::{Agent, Event, Journal};
+use crate::mcp::Hub;
 use crate::memory::Memory;
 use crate::model::{self, Request, ToolCall};
+use crate::skills::Skills;
 use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -29,6 +31,8 @@ pub struct Engine {
     pub config: Config,
     pub approvals: Arc<Approvals>,
     pub memory: Arc<Memory>,
+    pub skills: Arc<Skills>,
+    pub mcp: Arc<Hub>,
     running: Mutex<HashMap<String, watch::Sender<bool>>>,
 }
 
@@ -50,8 +54,11 @@ impl Engine {
     pub fn open(config: Config) -> Result<Arc<Engine>> {
         let journal = Arc::new(Journal::open(&config.home)?);
         let memory = Arc::new(Memory::open(&config.home)?);
+        let skills = Arc::new(Skills::open(memory.root())?);
         let engine = Arc::new(Engine {
             memory,
+            skills,
+            mcp: Arc::new(Hub::default()),
             journal,
             config,
             approvals: Arc::new(Approvals::default()),
@@ -138,19 +145,46 @@ impl Engine {
                 .filter(|b| !seen.contains(&format!("{}/{}", b.scope, b.subject)))
                 .take(3)
                 .collect();
-            let notes = if hits.is_empty() {
-                String::new()
-            } else {
-                crate::memory::notes(&hits)
-            };
+            let skills: Vec<_> = self
+                .skills
+                .search(&text, 4)?
+                .into_iter()
+                .filter(|k| !seen.contains(&format!("skill/{}", k.name)))
+                .take(2)
+                .collect();
+            let mut notes = Vec::new();
+            if !hits.is_empty() {
+                notes.push(crate::memory::notes(&hits));
+            }
+            if !skills.is_empty() {
+                notes.push(crate::skills::notes(&skills));
+            }
+            let subjects: Vec<String> = hits
+                .iter()
+                .map(|b| format!("{}/{}", b.scope, b.subject))
+                .chain(skills.iter().map(|k| format!("skill/{}", k.name)))
+                .collect();
             self.journal.append(
                 session,
                 "memory.recalled",
-                json!({ "for": e.seq, "notes": notes, "subjects": hits.iter().map(|b| format!("{}/{}", b.scope, b.subject)).collect::<Vec<_>>() }),
+                json!({ "for": e.seq, "notes": notes.join("\n\n"), "subjects": subjects }),
             )?;
             added = true;
         }
         Ok(added)
+    }
+
+    /// Enabled MCP servers, named in the stable prompt prefix (their tools load on demand).
+    pub fn mcp_servers(&self) -> Vec<String> {
+        crate::mcp::load(&self.config.home)
+            .map(|c| {
+                c.servers
+                    .into_iter()
+                    .filter(|(_, s)| s.enabled)
+                    .map(|(n, _)| n)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Changes a persona (with history) and keeps the agent row in step.
@@ -270,7 +304,7 @@ impl Engine {
         let cap = self.config.limits.working_set_tokens as u64;
         let mut fold_seq = s.fold_seq;
         let tools = [context::run_tool()];
-        let system = context::system(&agent, &self.memory.profile());
+        let system = context::system(&agent, &self.memory.profile(), &self.mcp_servers());
         // One cache key per agent: sessions of the same agent share the stable prefix.
         let cache_key = format!("bridge-native-{}", agent.id);
         let model_id = agent
@@ -429,6 +463,8 @@ impl Engine {
             cancel: cancel.clone(),
             paused: paused.clone(),
             memory: self.memory.clone(),
+            skills: self.skills.clone(),
+            mcp: self.mcp.clone(),
         };
         let joined = tokio::task::spawn_blocking(move || {
             let host = Rc::new(CellHost::new(journal, sid, gate, fx, tainted));
@@ -628,7 +664,7 @@ impl Engine {
         let agent = self.agent(&s.agent)?;
         if let Ok((provider, model_cfg)) = self.config.resolve(&agent.model) {
             let events = self.journal.session_events(session)?;
-            let prompt = context::system(&agent, &self.memory.profile())
+            let prompt = context::system(&agent, &self.memory.profile(), &self.mcp_servers())
                 .iter()
                 .map(|t| context::tokens(t))
                 .sum::<u64>()

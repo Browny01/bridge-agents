@@ -597,6 +597,10 @@ fn permitted_runtime_frame(text: &str) -> bool {
                 | "memory.history"
                 | "memory.show"
                 | "memory.revert"
+                | "skills.list"
+                | "skills.configure"
+                | "mcp.list"
+                | "mcp.configure"
         )
     )
 }

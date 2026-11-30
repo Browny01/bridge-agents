@@ -70,6 +70,62 @@ Memory is a git repository at `~/.bridge-native/memory/`, so every change has hi
 
 Cells use `memory.profile()`, `memory.save(subject, text, {shared})`, `memory.search(query)`, `memory.read(subject)` and `memory.forget(subject)`.
 
+## Skills and MCP
+
+**Skills.** Skills use the common `SKILL.md` format (front matter plus instructions, with optional `scripts/`, `references/` and `templates/`). They live in `~/.bridge-native/memory/skills/`, so every change has history.
+
+- The prompt never lists all of them. Before each model call, the runtime suggests up to two skills that match the message, by name, description and tags.
+- The agent reads one with `skills.read(name)`, which returns the instructions, the folder and its files, and runs its scripts from that folder.
+- Skills for another operating system, and skills you turn off in Bridge (Settings → Skills & tools), are never suggested.
+
+**MCP servers.** These are configured in `~/.bridge-native/mcp.toml`, which is owner-only and unreadable from cells. Edits apply on next use.
+
+```toml
+[servers.files]                      # a local (stdio) server
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-filesystem", "/home/me/notes"]
+trusted = true                       # its results don't count as untrusted content
+
+[servers.vercel]                     # a remote (Streamable HTTP) server
+url = "https://mcp.vercel.com"
+auth = "oauth"                       # then: bridge-native mcp login vercel
+```
+
+- The prompt names each enabled server in one line. Tool definitions stay out of the prompt until a cell asks for them.
+- A cell lists a server's tools with `mcp.tools(server)`, as compact signatures such as `{query: string, limit?: number}`.
+- A cell calls a tool with `use(server).tool_name({...})` or `mcp.call(server, tool, args)`.
+- Connections start on first use and stay open.
+- HTTP servers can use a bearer token (`headers`) or OAuth. `bridge-native mcp login NAME` opens a browser sign-in on this computer, and tokens refresh on their own.
+- Tool calls are the `tool` effect class (`server.tool` targets in `policy.toml`).
+- Results from servers that aren't `trusted` count as untrusted content, so later sends and tool calls in that conversation need your approval.
+- Bridge's Settings → MCP servers screen adds, removes, turns on or off, re-keys and tests servers.
+
+**Python packages.** `py(code, {deps: ["pandas"]})` runs inside the sandbox with those packages installed by [uv](https://docs.astral.sh/uv/).
+
+## Importing Hermes and OpenClaw
+
+```sh
+bridge-native import hermes      # ~/.hermes (or $HERMES_HOME, or a folder you name)
+bridge-native import openclaw    # ~/.openclaw
+```
+
+| From Hermes                    | Becomes                                         |
+| ------------------------------ | ----------------------------------------------- |
+| `SOUL.md`                      | the default agent's persona, if it has none yet |
+| `profiles/<name>/`             | one agent each, with its persona and memory     |
+| `memories/USER.md`             | lines in `user.md`, then saved facts            |
+| `memories/MEMORY.md`           | one saved fact per entry                        |
+| `skills/**/SKILL.md`           | skills                                          |
+| `mcp_servers` in `config.yaml` | `mcp.toml` (local servers marked trusted)       |
+
+OpenClaw maps the same way:
+
+- its agents' workspaces (`IDENTITY.md`, `SOUL.md`, `USER.md`, `MEMORY.md`, daily notes)
+- its skills and plugin skills
+- `mcp.servers` from `openclaw.json`
+
+Nothing existing is overwritten, and running an import again adds nothing new. Memory and skills land in one commit, so an import can be undone from Settings → Memory → History. Hermes and OpenClaw files are only read. Scheduled jobs come with routines.
+
 ## Layout
 
 | Module       | Job                                                                         |
@@ -87,6 +143,10 @@ Cells use `memory.profile()`, `memory.save(subject, text, {shared})`, `memory.se
 | `checkpoint` | Shadow-git workspace checkpoints and restore                                |
 | `secrets`    | Secret vault, placeholders, substitution and scrubbing                      |
 | `memory`     | Memory repository, beliefs, FTS5 recall and history                         |
+| `skills`     | `SKILL.md` skills: index, suggestions, reading                              |
+| `mcp`        | MCP client (stdio and Streamable HTTP) and the connection hub               |
+| `mcp_auth`   | OAuth for HTTP MCP servers (discovery, registration, PKCE, refresh)         |
+| `import`     | Import from Hermes and OpenClaw                                             |
 | `server`     | Bridge Native Protocol: JSON-RPC over WebSocket with replay                 |
 
 ## Test

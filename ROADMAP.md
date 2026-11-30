@@ -6,7 +6,7 @@ This is where Bridge Native, Bridge's own agent runtime, stands today: what work
 
 **Legend:** ✅ works now, tested · 🚧 being built now · ⬜ not started
 
-Last updated 2026-11-30, after day 5 of 14.
+Last updated 2026-11-30, after day 6 of 14.
 
 ## Works now
 
@@ -50,6 +50,16 @@ Last updated 2026-11-30, after day 5 of 14.
   - `user.md` holds lasting preferences shared by every agent, such as "use metric units". Tell an agent once and every later conversation follows it.
   - Saved facts are recalled automatically when a message is about them: up to three short notes, with no extra model call, and never repeated within a conversation.
   - Each fact records where it came from. Saving a subject again replaces it, and the old version stays in git.
+- ✅ **Skills** in the common `SKILL.md` format.
+  - The runtime suggests the one or two that fit a message, so the prompt never lists them all.
+  - The agent reads a skill when it needs it, and runs its scripts in the sandbox.
+- ✅ **MCP servers**, local (stdio) or remote (HTTP, with a token or OAuth via `bridge-native mcp login NAME`).
+  - Only server names are in the prompt; tool definitions load when a cell asks for them.
+  - Results from untrusted servers count as untrusted content, the same as web pages.
+- ✅ **Python packages on demand:** `py(code, {deps: ["pandas"]})` installs them with uv, inside the sandbox.
+- ✅ **Import from Hermes and OpenClaw:** `bridge-native import hermes` or `bridge-native import openclaw`.
+  - Brings in personas (each profile becomes an agent), memory, skills and MCP servers.
+  - Nothing is overwritten, and the memory and skills part can be undone.
 - ✅ **Secrets the agent can use but never see.** `bridge-native secret set github --host api.github.com` stores a value; cells use `secret("github")` and only ever see a placeholder.
 
 ### In Bridge
@@ -62,6 +72,7 @@ Last updated 2026-11-30, after day 5 of 14.
 - ✅ **Approval cards:** allow once, allow for this conversation, always allow (saved as a rule), or deny.
 - ✅ **Send cards** with a countdown, **Send now** and **Undo**.
 - ✅ **Undo file changes** under every step that changed files.
+- ✅ **Skills & tools and MCP servers screens** (Settings) work with Bridge Native: turn skills on or off; add, remove, turn on or off, re-key and test MCP servers.
 - ✅ **Memory screen** (Settings → Memory):
   - edit "About you" and the agent's persona
   - add, edit and forget saved memories
@@ -72,16 +83,15 @@ Last updated 2026-11-30, after day 5 of 14.
 
 | #   | Feature                                                                                                                                                                                                                                       | Plan day |
 | --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| 1   | 🚧 **Skills and MCP:**<br>• skills in the common `SKILL.md` format<br>• MCP servers as on-demand namespaces<br>• Python via `uv`<br>• import of Hermes and OpenClaw memory, skills and personas                                               | 6        |
-| 2   | ⬜ **Schedules and watchers:**<br>• cron, file, webhook, email, web-page and condition watchers that use no tokens while idle<br>• routines<br>• replay of recorded steps<br>• background approvals<br>• cron import from Hermes and OpenClaw | 7        |
-| 3   | ⬜ **Browser use:** a managed Chromium per agent, driven by accessibility snapshots and diffs; sign-in handed to you                                                                                                                          | 8        |
-| 4   | ⬜ **Desktop use:**<br>• a Linux virtual desktop you can watch and take over from your phone (Take Over / Hand Back)<br>• macOS screenshots and input                                                                                         | 9        |
-| 5   | ⬜ **Adaptive models:** cheap model first, escalation on failure, a reasoning-effort dial                                                                                                                                                     | 10       |
-| 6   | ⬜ **Multi-agent:** `agent.spawn`, `agent.all`, `agent.ask` across every Bridge platform, sharing one budget; an A2A server                                                                                                                   | 10       |
-| 7   | ⬜ **Generative UI:** `ui.show` with metrics, tables, charts, forms and diagrams, rendered in Bridge and bound to data handles                                                                                                                | 11       |
-| 8   | ⬜ **Learner:** a nightly pass that tidies memory and proposes new skills as commits you approve or revert                                                                                                                                    | 12       |
-| 9   | ⬜ **Arena:** 20 everyday tasks against Hermes and OpenClaw with the same model, results published in [benchmarks.md](docs/native/benchmarks.md)                                                                                              | 13       |
-| 10  | ⬜ **1.0 release:**<br>• crash and reconnect hardening<br>• a security review of the permission gate<br>• Linux and macOS binaries<br>• a Bridge release with the Native platform                                                             | 14       |
+| 1   | 🚧 **Schedules and watchers:**<br>• cron, file, webhook, email, web-page and condition watchers that use no tokens while idle<br>• routines<br>• replay of recorded steps<br>• background approvals<br>• cron import from Hermes and OpenClaw | 7        |
+| 2   | ⬜ **Browser use:** a managed Chromium per agent, driven by accessibility snapshots and diffs; sign-in handed to you                                                                                                                          | 8        |
+| 3   | ⬜ **Desktop use:**<br>• a Linux virtual desktop you can watch and take over from your phone (Take Over / Hand Back)<br>• macOS screenshots and input                                                                                         | 9        |
+| 4   | ⬜ **Adaptive models:** cheap model first, escalation on failure, a reasoning-effort dial                                                                                                                                                     | 10       |
+| 5   | ⬜ **Multi-agent:** `agent.spawn`, `agent.all`, `agent.ask` across every Bridge platform, sharing one budget; an A2A server                                                                                                                   | 10       |
+| 6   | ⬜ **Generative UI:** `ui.show` with metrics, tables, charts, forms and diagrams, rendered in Bridge and bound to data handles                                                                                                                | 11       |
+| 7   | ⬜ **Learner:** a nightly pass that tidies memory and proposes new skills as commits you approve or revert                                                                                                                                    | 12       |
+| 8   | ⬜ **Arena:** 20 everyday tasks against Hermes and OpenClaw with the same model, results published in [benchmarks.md](docs/native/benchmarks.md)                                                                                              | 13       |
+| 9   | ⬜ **1.0 release:**<br>• crash and reconnect hardening<br>• a security review of the permission gate<br>• Linux and macOS binaries<br>• a Bridge release with the Native platform                                                             | 14       |
 
 ## After 1.0
 

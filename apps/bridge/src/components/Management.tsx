@@ -95,9 +95,7 @@ export function Management({
       const r = await provider.management.write(action, profile, params);
       if (r.error || r.success === false || r.ok === false)
         throw Error(String(r.error ?? 'The operation was refused'));
-      setNotice(
-        action === 'mcp.test' ? `${rows(r.tools).length} tools available.` : 'Saved on Hermes.',
-      );
+      setNotice(action === 'mcp.test' ? `${rows(r.tools).length} tools available.` : 'Saved.');
       await load();
       return true;
     } catch (e) {

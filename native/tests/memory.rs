@@ -85,7 +85,7 @@ impl Rig {
 
     fn system_tokens(&self) -> u64 {
         let agent = self.engine.agent("a").unwrap();
-        context::system(&agent, &self.engine.memory.profile())
+        context::system(&agent, &self.engine.memory.profile(), &[])
             .iter()
             .map(|t| context::tokens(t))
             .sum()
@@ -121,7 +121,7 @@ async fn monday_preference_applies_on_tuesday() {
     )
     .await;
     let agent = r.engine.agent("a").unwrap();
-    let prefix = context::system(&agent, &r.engine.memory.profile()).join("");
+    let prefix = context::system(&agent, &r.engine.memory.profile(), &[]).join("");
     assert!(prefix.contains("Use metric units"));
     let growth = r.system_tokens() - base;
     assert!(
@@ -212,4 +212,30 @@ async fn persona_edits_have_history_and_revert() {
         "You are helpful."
     );
     assert!(Path::new(r.engine.memory.root()).join(".git").exists());
+}
+
+#[test]
+fn fixed_overhead_stays_small() {
+    let agent = bridge_native::journal::Agent {
+        id: "a".into(),
+        name: "A".into(),
+        model: "m/m".into(),
+        workspace: "/w".into(),
+        persona: String::new(),
+        meta: json!({}),
+    };
+    let servers: Vec<String> = (0..9).map(|i| format!("server-{i}")).collect();
+    let prefix: u64 = context::system(&agent, "", &servers)
+        .iter()
+        .map(|t| context::tokens(t))
+        .sum();
+    let tool = context::tokens(&serde_json::to_string(&context::run_tool().schema).unwrap()) + 30;
+    eprintln!(
+        "fixed overhead: {prefix} prefix + {tool} tool = {}",
+        prefix + tool
+    );
+    assert!(
+        prefix + tool <= 2_000,
+        "runtime overhead stays within the plan's 2,000 tokens"
+    );
 }

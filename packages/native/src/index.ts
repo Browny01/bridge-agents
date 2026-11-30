@@ -163,6 +163,7 @@ export class BridgeNativeProvider implements AgentProvider {
     profiles: true,
     approvals: true,
     memory: true,
+    mcp: true,
   };
 
   /** Memory today; skills, MCP and routines arrive in later Bridge Native releases. */
@@ -177,9 +178,46 @@ export class BridgeNativeProvider implements AgentProvider {
         return { changes: await this.rpc.call<unknown[]>('memory.history', params) };
       if (section === 'memory.show')
         return this.rpc.call<Record<string, unknown>>('memory.show', params);
+      if (section === 'capabilities') {
+        const skills =
+          await this.rpc.call<{ name: string; description: string; enabled: boolean }[]>(
+            'skills.list',
+          );
+        return {
+          skills: skills.map((k) => ({
+            name: k.name,
+            description: k.description,
+            enabled: k.enabled,
+          })),
+          toolsets: [],
+        };
+      }
+      if (section === 'mcp') return { servers: await this.rpc.call<unknown[]>('mcp.list') };
       throw new Error('Bridge Native manages this from runtime files for now (see ROADMAP.md).');
     },
     write: async (action, profile, params) => {
+      if (action === 'capabilities.save') {
+        if (Array.isArray(params.disabled_skills))
+          await this.rpc.call('skills.configure', { disabled: params.disabled_skills });
+        if (Array.isArray(params.enabled_mcp_servers))
+          await this.rpc.call('mcp.configure', {
+            action: 'enabled',
+            names: params.enabled_mcp_servers,
+          });
+        return { ok: true };
+      }
+      const mcp: Record<string, string> = {
+        'mcp.add': 'add',
+        'mcp.remove': 'remove',
+        'mcp.test': 'test',
+        'mcp.credential': 'credential',
+      };
+      if (mcp[action])
+        return this.rpc.call<Record<string, unknown>>(
+          'mcp.configure',
+          { ...params, action: mcp[action] },
+          120_000,
+        );
       const methods: Record<string, string> = {
         'memory.write': 'memory.write',
         'memory.forget': 'memory.forget',
