@@ -24,6 +24,8 @@ pub enum ProviderKind {
     /// OpenAI Chat Completions and compatible servers (OpenRouter, Ollama, LM Studio, llama.cpp, vLLM).
     Openai,
     Anthropic,
+    /// OpenAI Responses API (api.openai.com, or the ChatGPT subscription with `auth = "chatgpt"`).
+    Responses,
     /// Scripted responses from a JSON file, for tests and demos.
     Mock,
 }
@@ -37,6 +39,12 @@ pub struct ProviderConfig {
     /// Name of the environment variable holding the API key. The key itself never lives in config.
     #[serde(default)]
     pub api_key_env: Option<String>,
+    /// `chatgpt` signs in with a ChatGPT subscription instead of an API key.
+    #[serde(default)]
+    pub auth: Option<String>,
+    /// Default reasoning effort for this provider's models (`low`, `medium`, `high`).
+    #[serde(default)]
+    pub effort: Option<String>,
     #[serde(default)]
     pub models: Vec<ModelConfig>,
 }
@@ -121,6 +129,20 @@ id = "openrouter"
 kind = "openai"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
+
+# Your ChatGPT subscription (run `bridge-native login chatgpt` once):
+# [[providers]]
+# id = "chatgpt"
+# kind = "responses"
+# auth = "chatgpt"
+# effort = "medium"
+
+# Gemini through its OpenAI-compatible endpoint:
+# [[providers]]
+# id = "gemini"
+# kind = "openai"
+# base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+# api_key_env = "GEMINI_API_KEY"
 
 # [[providers]]
 # id = "anthropic"

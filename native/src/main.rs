@@ -10,6 +10,7 @@ USAGE:
   bridge-native [--home DIR] chat [--agent ID] [--new] MESSAGE
                                                    Send a message and stream the reply in this terminal
   bridge-native [--home DIR] token                 Print the pairing token for Bridge
+  bridge-native [--home DIR] login chatgpt         Sign in with your ChatGPT subscription (device code)
   bridge-native [--home DIR] usage                 Show total tokens and cost
   bridge-native version";
 
@@ -49,6 +50,10 @@ async fn main() -> Result<()> {
             Ok(())
         }
         "chat" => chat(config, &args[1..]).await,
+        "login" => match args.get(1).map(String::as_str) {
+            Some("chatgpt") => bridge_native::auth::login_chatgpt(&config.home).await,
+            _ => bail!("usage: bridge-native login chatgpt"),
+        },
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             Ok(())

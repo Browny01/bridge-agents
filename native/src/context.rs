@@ -119,9 +119,15 @@ pub fn messages(events: &[Event], fold_seq: i64) -> Vec<Msg> {
                 let calls: Vec<ToolCall> =
                     serde_json::from_value(e.data["calls"].clone()).unwrap_or_default();
                 pending = calls.iter().map(|c| c.id.clone()).collect();
+                let replay = if e.seq > fold_seq {
+                    e.data["replay"].as_array().cloned().unwrap_or_default()
+                } else {
+                    vec![] // folded steps drop their encrypted reasoning too
+                };
                 out.push(Msg::Assistant {
                     text: e.data["text"].as_str().unwrap_or("").to_string(),
                     calls,
+                    replay,
                 });
             }
             "cell.result" => {
@@ -142,6 +148,7 @@ pub fn messages(events: &[Event], fold_seq: i64) -> Vec<Msg> {
                 out.push(Msg::Assistant {
                     text: "Understood.".into(),
                     calls: vec![],
+                    replay: vec![],
                 });
             }
             _ => {}
@@ -212,7 +219,7 @@ pub fn episode_tokens(messages: &[Msg]) -> u64 {
         .iter()
         .map(|m| match m {
             Msg::User(t) => tokens(t),
-            Msg::Assistant { text, calls } => {
+            Msg::Assistant { text, calls, .. } => {
                 tokens(text) + calls.iter().map(|c| tokens(&c.args)).sum::<u64>()
             }
             Msg::Tool { content, .. } => tokens(content),

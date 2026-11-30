@@ -78,6 +78,7 @@ name = "bridge-native"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "dirs",
  "futures-util",
  "hex",

@@ -1,7 +1,8 @@
 //! Model adapters. One streaming call in, one finished `Response` out.
 //!
 //! Supported wire formats: OpenAI Chat Completions (OpenAI, OpenRouter, Ollama, LM Studio,
-//! llama.cpp, vLLM and other compatible servers), Anthropic Messages, and a scripted mock.
+//! llama.cpp, vLLM and other compatible servers), OpenAI Responses (including ChatGPT
+//! subscription sign-in), Anthropic Messages, and a scripted mock.
 
 use crate::config::{ProviderConfig, ProviderKind};
 use anyhow::{Context, Result, bail};
@@ -21,8 +22,16 @@ pub struct ToolCall {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Msg {
     User(String),
-    Assistant { text: String, calls: Vec<ToolCall> },
-    Tool { id: String, content: String },
+    Assistant {
+        text: String,
+        calls: Vec<ToolCall>,
+        /// Provider items replayed verbatim on later calls (encrypted reasoning).
+        replay: Vec<Value>,
+    },
+    Tool {
+        id: String,
+        content: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -54,6 +63,12 @@ pub struct Request<'a> {
     pub tools: &'a [ToolDef],
     pub model: &'a str,
     pub max_tokens: u32,
+    /// Runtime home, for provider sign-in state.
+    pub home: &'a std::path::Path,
+    /// Stable key that lets providers route repeat prefixes to the same cache.
+    pub cache_key: &'a str,
+    /// Reasoning effort for models that support it (`low`, `medium`, `high`).
+    pub effort: Option<&'a str>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -62,6 +77,7 @@ pub struct Response {
     pub calls: Vec<ToolCall>,
     pub usage: Usage,
     pub stop: String,
+    pub replay: Vec<Value>,
 }
 
 pub async fn complete(
@@ -72,6 +88,7 @@ pub async fn complete(
     match provider.kind {
         ProviderKind::Openai => openai(provider, req, on_text).await,
         ProviderKind::Anthropic => anthropic(provider, req, on_text).await,
+        ProviderKind::Responses => responses(provider, req, on_text).await,
         ProviderKind::Mock => mock(provider, req, on_text),
     }
 }
@@ -138,7 +155,7 @@ fn openai_messages(req: &Request) -> Vec<Value> {
     for m in req.messages {
         out.push(match m {
             Msg::User(t) => json!({"role": "user", "content": t}),
-            Msg::Assistant { text, calls } => {
+            Msg::Assistant { text, calls, .. } => {
                 let mut v = json!({"role": "assistant", "content": if text.is_empty() { Value::Null } else { json!(text) }});
                 if !calls.is_empty() {
                     v["tool_calls"] = calls
@@ -256,6 +273,161 @@ async fn openai(
     Ok(out)
 }
 
+// ---------------- OpenAI Responses ----------------
+
+const CHATGPT_BASE: &str = "https://chatgpt.com/backend-api/codex";
+
+fn responses_input(req: &Request) -> Vec<Value> {
+    let mut out = Vec::new();
+    for m in req.messages {
+        match m {
+            Msg::User(t) => out.push(json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": t}]})),
+            Msg::Assistant { text, calls, replay } => {
+                out.extend(replay.iter().cloned());
+                if !text.is_empty() {
+                    out.push(json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]}));
+                }
+                for c in calls {
+                    out.push(json!({"type": "function_call", "call_id": c.id, "name": c.name, "arguments": c.args}));
+                }
+            }
+            Msg::Tool { id, content } => out.push(json!({"type": "function_call_output", "call_id": id, "output": content})),
+        }
+    }
+    out
+}
+
+async fn responses(
+    provider: &ProviderConfig,
+    req: Request<'_>,
+    on_text: &mut (dyn FnMut(&str) + Send),
+) -> Result<Response> {
+    let chatgpt = provider.auth.as_deref() == Some("chatgpt");
+    let base = provider.base_url.clone().unwrap_or_else(|| {
+        if chatgpt {
+            CHATGPT_BASE.into()
+        } else {
+            "https://api.openai.com/v1".into()
+        }
+    });
+    let mut body = json!({
+        "model": req.model,
+        "instructions": req.system.join("\n\n"),
+        "input": responses_input(&req),
+        "tool_choice": "auto",
+        "parallel_tool_calls": true,
+        "stream": true,
+        "store": false,
+        "include": ["reasoning.encrypted_content"],
+        "prompt_cache_key": req.cache_key,
+    });
+    if let Some(effort) = req.effort {
+        body["reasoning"] = json!({"effort": effort, "summary": "auto"});
+    }
+    if !chatgpt {
+        body["max_output_tokens"] = json!(req.max_tokens);
+    }
+    if !req.tools.is_empty() {
+        body["tools"] = req
+            .tools
+            .iter()
+            .map(|t| json!({"type": "function", "name": t.name, "description": t.description, "parameters": t.schema, "strict": false}))
+            .collect();
+    }
+    let mut builder = client()
+        .post(format!("{}/responses", base.trim_end_matches('/')))
+        .json(&body);
+    if chatgpt {
+        let cred = crate::auth::chatgpt(req.home).await?;
+        builder = builder
+            .bearer_auth(cred.access_token)
+            .header("originator", "bridge-native")
+            .header(
+                "User-Agent",
+                concat!("BridgeNative/", env!("CARGO_PKG_VERSION")),
+            )
+            .header("session_id", req.cache_key);
+        if let Some(account) = cred.account_id {
+            builder = builder.header("ChatGPT-Account-ID", account);
+        }
+    } else if let Some(key) = api_key(provider)? {
+        builder = builder.bearer_auth(key);
+    }
+    let resp = send(builder).await?;
+    let mut stream = resp.bytes_stream();
+    let mut sse = Sse { buf: Vec::new() };
+    let mut out = Response::default();
+    while let Some(chunk) = stream.next().await {
+        for data in sse.push(&chunk.context("model stream interrupted")?) {
+            let Ok(v) = serde_json::from_str::<Value>(&data) else {
+                continue;
+            };
+            match v["type"].as_str().unwrap_or("") {
+                "response.output_text.delta" => {
+                    let t = v["delta"].as_str().unwrap_or("");
+                    out.text.push_str(t);
+                    on_text(t);
+                }
+                "response.output_item.done" => {
+                    let item = &v["item"];
+                    match item["type"].as_str().unwrap_or("") {
+                        "function_call" => out.calls.push(ToolCall {
+                            id: item["call_id"].as_str().unwrap_or_default().into(),
+                            name: item["name"].as_str().unwrap_or_default().into(),
+                            args: item["arguments"].as_str().unwrap_or("{}").into(),
+                        }),
+                        "reasoning"
+                            if item.get("encrypted_content").is_some_and(|e| e.is_string()) =>
+                        {
+                            let mut kept = item.clone();
+                            if let Some(o) = kept.as_object_mut() {
+                                o.remove("id"); // ids are not valid across requests when store=false
+                            }
+                            out.replay.push(kept);
+                        }
+                        _ => {}
+                    }
+                }
+                "response.completed" | "response.incomplete" => {
+                    let u = &v["response"]["usage"];
+                    let cached = u["input_tokens_details"]["cached_tokens"]
+                        .as_u64()
+                        .unwrap_or(0);
+                    out.usage = Usage {
+                        input: u["input_tokens"]
+                            .as_u64()
+                            .unwrap_or(0)
+                            .saturating_sub(cached),
+                        output: u["output_tokens"].as_u64().unwrap_or(0),
+                        cache_read: cached,
+                        cache_write: 0,
+                    };
+                    out.stop = v["response"]["status"]
+                        .as_str()
+                        .unwrap_or("completed")
+                        .into();
+                }
+                "response.failed" | "error" => {
+                    let err = if v["response"]["error"].is_object() {
+                        &v["response"]["error"]
+                    } else {
+                        &v["error"]
+                    };
+                    bail!(
+                        "model error: {}",
+                        err["message"]
+                            .as_str()
+                            .map(String::from)
+                            .unwrap_or_else(|| err.to_string())
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(out)
+}
+
 // ---------------- Anthropic Messages ----------------
 
 fn anthropic_messages(req: &Request) -> Vec<Value> {
@@ -272,7 +444,7 @@ fn anthropic_messages(req: &Request) -> Vec<Value> {
     for m in req.messages {
         match m {
             Msg::User(t) => push("user", json!({"type": "text", "text": t})),
-            Msg::Assistant { text, calls } => {
+            Msg::Assistant { text, calls, .. } => {
                 if !text.is_empty() {
                     push("assistant", json!({"type": "text", "text": text}));
                 }
@@ -495,6 +667,7 @@ mod tests {
                         args: "{}".into(),
                     },
                 ],
+                replay: vec![],
             },
             Msg::Tool {
                 id: "a".into(),
@@ -511,10 +684,59 @@ mod tests {
             tools: &[],
             model: "m",
             max_tokens: 1,
+            home: std::path::Path::new("/tmp"),
+            cache_key: "k",
+            effort: None,
         };
         let out = anthropic_messages(&req);
         assert_eq!(out.len(), 3);
         assert_eq!(out[2]["content"].as_array().unwrap().len(), 2);
         assert!(out[2]["content"][1]["cache_control"].is_object());
+    }
+
+    #[test]
+    fn responses_input_replays_reasoning_and_pairs_calls() {
+        let msgs = vec![
+            Msg::User("hi".into()),
+            Msg::Assistant {
+                text: "Checking.".into(),
+                calls: vec![ToolCall {
+                    id: "c1".into(),
+                    name: "run".into(),
+                    args: "{\"code\":\"1\"}".into(),
+                }],
+                replay: vec![
+                    json!({"type": "reasoning", "encrypted_content": "xyz", "summary": []}),
+                ],
+            },
+            Msg::Tool {
+                id: "c1".into(),
+                content: "1".into(),
+            },
+        ];
+        let req = Request {
+            system: &["sys".into()],
+            messages: &msgs,
+            tools: &[],
+            model: "m",
+            max_tokens: 1,
+            home: std::path::Path::new("/tmp"),
+            cache_key: "k",
+            effort: None,
+        };
+        let items = responses_input(&req);
+        let kinds: Vec<&str> = items.iter().map(|i| i["type"].as_str().unwrap()).collect();
+        assert_eq!(
+            kinds,
+            [
+                "message",
+                "reasoning",
+                "message",
+                "function_call",
+                "function_call_output"
+            ]
+        );
+        assert_eq!(items[3]["call_id"], "c1");
+        assert_eq!(items[4]["output"], "1");
     }
 }

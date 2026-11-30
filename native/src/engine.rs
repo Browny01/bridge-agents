@@ -170,6 +170,8 @@ impl Engine {
         let mut fold_seq = s.fold_seq;
         let tools = [context::run_tool()];
         let system = context::system(&agent);
+        // One cache key per agent: sessions of the same agent share the stable prefix.
+        let cache_key = format!("bridge-native-{}", agent.id);
         let model_id = agent
             .model
             .split_once('/')
@@ -202,6 +204,9 @@ impl Engine {
                 tools: &tools,
                 model: &model_id,
                 max_tokens: model_cfg.max_output,
+                home: &self.config.home,
+                cache_key: &cache_key,
+                effort: provider.effort.as_deref(),
             };
             let resp = tokio::select! {
                 r = model::complete(&provider, req, &mut on_text) => r?,
@@ -211,7 +216,7 @@ impl Engine {
             let reply = self.journal.append(
                 session,
                 "assistant.message",
-                json!({ "text": resp.text, "calls": resp.calls, "usage": resp.usage, "cost": cost, "model": agent.model, "stop": resp.stop }),
+                json!({ "text": resp.text, "calls": resp.calls, "replay": resp.replay, "usage": resp.usage, "cost": cost, "model": agent.model, "stop": resp.stop }),
             )?;
             if resp.calls.is_empty() {
                 let steered = self

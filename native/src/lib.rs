@@ -1,5 +1,6 @@
 //! Bridge Native: a local-first agent runtime. See docs/native/architecture.md.
 
+pub mod auth;
 pub mod cells;
 pub mod config;
 pub mod context;
