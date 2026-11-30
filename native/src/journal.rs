@@ -1,0 +1,369 @@
+//! The journal: an append-only event log in SQLite plus a content-addressed blob store.
+//!
+//! Every durable step is written here before any client sees it ("commit before show").
+//! Clients replay from a sequence number after reconnecting. Streaming text is broadcast
+//! as ephemeral events (seq 0) and is not stored; the finished message is.
+
+use anyhow::{Context, Result};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use tokio::sync::broadcast;
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Event {
+    pub seq: i64,
+    pub session: String,
+    pub kind: String,
+    pub data: Value,
+    pub at: i64,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Agent {
+    pub id: String,
+    pub name: String,
+    pub model: String,
+    pub workspace: String,
+    pub persona: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Session {
+    pub id: String,
+    pub agent: String,
+    pub title: String,
+    pub created: i64,
+    pub updated: i64,
+    pub fold_seq: i64,
+}
+
+pub struct Journal {
+    conn: Mutex<Connection>,
+    blobs: PathBuf,
+    tx: broadcast::Sender<Event>,
+}
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+const SCHEMA: &str = r#"
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+CREATE TABLE IF NOT EXISTS events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  session TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  data TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS events_session ON events(session, seq);
+CREATE TABLE IF NOT EXISTS agents (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  model TEXT NOT NULL,
+  workspace TEXT NOT NULL,
+  persona TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,
+  agent TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL,
+  fold_seq INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS blobs (
+  handle TEXT PRIMARY KEY,
+  hash TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  kind TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS kv (
+  session TEXT NOT NULL,
+  key TEXT NOT NULL,
+  value TEXT NOT NULL,
+  PRIMARY KEY (session, key)
+);
+"#;
+
+impl Journal {
+    pub fn open(home: &Path) -> Result<Journal> {
+        let blobs = home.join("blobs");
+        std::fs::create_dir_all(&blobs)?;
+        let conn = Connection::open(home.join("runtime.db")).context("open runtime.db")?;
+        conn.execute_batch(SCHEMA)?;
+        let (tx, _) = broadcast::channel(4096);
+        Ok(Journal {
+            conn: Mutex::new(conn),
+            blobs,
+            tx,
+        })
+    }
+
+    fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Writes a durable event, then broadcasts it.
+    pub fn append(&self, session: &str, kind: &str, data: Value) -> Result<Event> {
+        let at = now();
+        let seq = {
+            let db = self.db();
+            db.execute(
+                "INSERT INTO events (session, kind, data, at) VALUES (?1, ?2, ?3, ?4)",
+                params![session, kind, data.to_string(), at],
+            )?;
+            db.execute(
+                "UPDATE sessions SET updated = ?2 WHERE id = ?1",
+                params![session, at],
+            )?;
+            db.last_insert_rowid()
+        };
+        let event = Event {
+            seq,
+            session: session.into(),
+            kind: kind.into(),
+            data,
+            at,
+        };
+        let _ = self.tx.send(event.clone());
+        Ok(event)
+    }
+
+    /// Broadcasts a transient event (streaming text, state changes). Not stored; seq is 0.
+    pub fn ephemeral(&self, session: &str, kind: &str, data: Value) {
+        let _ = self.tx.send(Event {
+            seq: 0,
+            session: session.into(),
+            kind: kind.into(),
+            data,
+            at: now(),
+        });
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.tx.subscribe()
+    }
+
+    fn rows(&self, sql: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Event>> {
+        let db = self.db();
+        let mut stmt = db.prepare(sql)?;
+        let rows = stmt.query_map(args, |r| {
+            let data: String = r.get(3)?;
+            Ok(Event {
+                seq: r.get(0)?,
+                session: r.get(1)?,
+                kind: r.get(2)?,
+                data: serde_json::from_str(&data).unwrap_or(Value::Null),
+                at: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn since(&self, seq: i64, limit: i64) -> Result<Vec<Event>> {
+        self.rows(
+            "SELECT seq, session, kind, data, at FROM events WHERE seq > ?1 ORDER BY seq LIMIT ?2",
+            &[&seq, &limit],
+        )
+    }
+
+    pub fn session_events(&self, session: &str) -> Result<Vec<Event>> {
+        self.rows(
+            "SELECT seq, session, kind, data, at FROM events WHERE session = ?1 ORDER BY seq",
+            &[&session],
+        )
+    }
+
+    pub fn last_seq(&self) -> Result<i64> {
+        Ok(self
+            .db()
+            .query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0))?)
+    }
+
+    // ---- agents ----
+
+    pub fn upsert_agent(&self, a: &Agent) -> Result<()> {
+        self.db().execute(
+            "INSERT INTO agents (id, name, model, workspace, persona) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET name = ?2, model = ?3, workspace = ?4, persona = ?5",
+            params![a.id, a.name, a.model, a.workspace, a.persona],
+        )?;
+        Ok(())
+    }
+
+    pub fn agents(&self) -> Result<Vec<Agent>> {
+        let db = self.db();
+        let mut stmt =
+            db.prepare("SELECT id, name, model, workspace, persona FROM agents ORDER BY name")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Agent {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                model: r.get(2)?,
+                workspace: r.get(3)?,
+                persona: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn agent(&self, id: &str) -> Result<Agent> {
+        self.agents()?
+            .into_iter()
+            .find(|a| a.id == id)
+            .with_context(|| format!("no agent `{id}`"))
+    }
+
+    // ---- sessions ----
+
+    pub fn create_session(&self, agent: &str) -> Result<Session> {
+        self.agent(agent)?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let at = now();
+        self.db().execute(
+            "INSERT INTO sessions (id, agent, title, created, updated) VALUES (?1, ?2, '', ?3, ?3)",
+            params![id, agent, at],
+        )?;
+        Ok(Session {
+            id,
+            agent: agent.into(),
+            title: String::new(),
+            created: at,
+            updated: at,
+            fold_seq: 0,
+        })
+    }
+
+    fn session_rows(&self, sql: &str, arg: &str) -> Result<Vec<Session>> {
+        let db = self.db();
+        let mut stmt = db.prepare(sql)?;
+        let rows = stmt.query_map([arg], |r| {
+            Ok(Session {
+                id: r.get(0)?,
+                agent: r.get(1)?,
+                title: r.get(2)?,
+                created: r.get(3)?,
+                updated: r.get(4)?,
+                fold_seq: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn sessions(&self, agent: &str) -> Result<Vec<Session>> {
+        self.session_rows(
+            "SELECT id, agent, title, created, updated, fold_seq FROM sessions WHERE agent = ?1 ORDER BY updated DESC",
+            agent,
+        )
+    }
+
+    pub fn all_sessions(&self) -> Result<Vec<Session>> {
+        self.session_rows(
+            "SELECT id, agent, title, created, updated, fold_seq FROM sessions WHERE ?1 = ?1 ORDER BY updated DESC",
+            "",
+        )
+    }
+
+    pub fn session(&self, id: &str) -> Result<Session> {
+        self.session_rows(
+            "SELECT id, agent, title, created, updated, fold_seq FROM sessions WHERE id = ?1",
+            id,
+        )?
+        .pop()
+        .with_context(|| format!("no session `{id}`"))
+    }
+
+    pub fn set_title(&self, id: &str, title: &str) -> Result<()> {
+        self.db().execute(
+            "UPDATE sessions SET title = ?2 WHERE id = ?1 AND title = ''",
+            params![id, title],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_fold(&self, id: &str, seq: i64) -> Result<()> {
+        self.db().execute(
+            "UPDATE sessions SET fold_seq = ?2 WHERE id = ?1",
+            params![id, seq],
+        )?;
+        Ok(())
+    }
+
+    // ---- blobs and handles ----
+
+    /// Stores bytes by content hash and returns a short handle such as `h:3f2a91c0`.
+    pub fn put_blob(&self, bytes: &[u8], kind: &str) -> Result<String> {
+        let hash = hex::encode(Sha256::digest(bytes));
+        let path = self.blobs.join(&hash[..2]).join(&hash);
+        if !path.exists() {
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            std::fs::write(&path, bytes)?;
+        }
+        let db = self.db();
+        for len in [8usize, 12, 16, 64] {
+            let handle = format!("h:{}", &hash[..len]);
+            let existing: Option<String> = db
+                .query_row("SELECT hash FROM blobs WHERE handle = ?1", [&handle], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            match existing {
+                Some(h) if h == hash => return Ok(handle),
+                Some(_) => continue,
+                None => {
+                    db.execute(
+                        "INSERT INTO blobs (handle, hash, size, kind) VALUES (?1, ?2, ?3, ?4)",
+                        params![handle, hash, bytes.len() as i64, kind],
+                    )?;
+                    return Ok(handle);
+                }
+            }
+        }
+        anyhow::bail!("handle collision")
+    }
+
+    pub fn get_blob(&self, handle: &str) -> Result<Vec<u8>> {
+        let handle = handle.trim().trim_start_matches('[').trim_end_matches(']');
+        let hash: String = self
+            .db()
+            .query_row("SELECT hash FROM blobs WHERE handle = ?1", [handle], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .with_context(|| format!("unknown handle {handle}"))?;
+        Ok(std::fs::read(self.blobs.join(&hash[..2]).join(&hash))?)
+    }
+
+    // ---- per-session key/value store for cells ----
+
+    pub fn kv_set(&self, session: &str, key: &str, value: &Value) -> Result<()> {
+        self.db().execute(
+            "INSERT INTO kv (session, key, value) VALUES (?1, ?2, ?3)
+             ON CONFLICT(session, key) DO UPDATE SET value = ?3",
+            params![session, key, value.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn kv_get(&self, session: &str, key: &str) -> Result<Value> {
+        let v: Option<String> = self
+            .db()
+            .query_row(
+                "SELECT value FROM kv WHERE session = ?1 AND key = ?2",
+                [session, key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(v.and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or(json!(null)))
+    }
+}

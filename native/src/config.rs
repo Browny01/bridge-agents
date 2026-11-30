@@ -1,0 +1,224 @@
+//! Runtime configuration: `<home>/runtime.toml`, with defaults that work out of the box.
+
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct Config {
+    #[serde(default = "default_listen")]
+    pub listen: String,
+    #[serde(default)]
+    pub providers: Vec<ProviderConfig>,
+    #[serde(default)]
+    pub agents: Vec<AgentSeed>,
+    #[serde(default)]
+    pub limits: Limits,
+    #[serde(skip)]
+    pub home: PathBuf,
+}
+
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum ProviderKind {
+    /// OpenAI Chat Completions and compatible servers (OpenRouter, Ollama, LM Studio, llama.cpp, vLLM).
+    Openai,
+    Anthropic,
+    /// Scripted responses from a JSON file, for tests and demos.
+    Mock,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct ProviderConfig {
+    pub id: String,
+    pub kind: ProviderKind,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    /// Name of the environment variable holding the API key. The key itself never lives in config.
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+    #[serde(default)]
+    pub models: Vec<ModelConfig>,
+}
+
+/// Prices are US dollars per million tokens.
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct ModelConfig {
+    pub id: String,
+    #[serde(default)]
+    pub input: f64,
+    #[serde(default)]
+    pub output: f64,
+    #[serde(default)]
+    pub cache_read: Option<f64>,
+    #[serde(default)]
+    pub cache_write: Option<f64>,
+    #[serde(default = "default_context")]
+    pub context: u32,
+    #[serde(default = "default_max_output")]
+    pub max_output: u32,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct AgentSeed {
+    pub id: String,
+    pub name: String,
+    /// `provider/model`, for example `openrouter/anthropic/claude-sonnet-4.5`.
+    pub model: String,
+    #[serde(default)]
+    pub workspace: Option<PathBuf>,
+    #[serde(default)]
+    pub persona: Option<String>,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct Limits {
+    #[serde(default = "default_steps")]
+    pub max_steps_per_turn: u32,
+    #[serde(default = "default_cell_seconds")]
+    pub cell_timeout_seconds: u64,
+    /// Upper bound on the prompt's working set, in tokens, whatever the model's window.
+    #[serde(default = "default_working_set")]
+    pub working_set_tokens: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            max_steps_per_turn: default_steps(),
+            cell_timeout_seconds: default_cell_seconds(),
+            working_set_tokens: default_working_set(),
+        }
+    }
+}
+
+fn default_listen() -> String {
+    "127.0.0.1:9150".into()
+}
+fn default_context() -> u32 {
+    128_000
+}
+fn default_max_output() -> u32 {
+    8_192
+}
+fn default_steps() -> u32 {
+    40
+}
+fn default_cell_seconds() -> u64 {
+    120
+}
+fn default_working_set() -> u32 {
+    48_000
+}
+
+pub const TEMPLATE: &str = r#"# Bridge Native runtime configuration.
+# API keys are read from the environment variable named in api_key_env; never put keys here.
+
+listen = "127.0.0.1:9150"
+
+[[providers]]
+id = "openrouter"
+kind = "openai"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+
+# [[providers]]
+# id = "anthropic"
+# kind = "anthropic"
+# api_key_env = "ANTHROPIC_API_KEY"
+# [[providers.models]]
+# id = "claude-sonnet-4-5"
+# input = 3.0
+# output = 15.0
+# cache_read = 0.3
+# cache_write = 3.75
+
+# [[providers]]
+# id = "ollama"
+# kind = "openai"
+# base_url = "http://127.0.0.1:11434/v1"
+
+[[agents]]
+id = "default"
+name = "Assistant"
+model = "openrouter/openrouter/auto"
+"#;
+
+impl Config {
+    pub fn home_dir(explicit: Option<&Path>) -> PathBuf {
+        if let Some(p) = explicit {
+            return p.to_path_buf();
+        }
+        if let Ok(p) = std::env::var("BRIDGE_NATIVE_HOME") {
+            return PathBuf::from(p);
+        }
+        dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".bridge-native")
+    }
+
+    /// Loads `<home>/runtime.toml`, writing the commented template on first run.
+    pub fn load(home: &Path) -> Result<Config> {
+        std::fs::create_dir_all(home).with_context(|| format!("create {}", home.display()))?;
+        let path = home.join("runtime.toml");
+        if !path.exists() {
+            std::fs::write(&path, TEMPLATE)?;
+        }
+        let text = std::fs::read_to_string(&path)?;
+        let mut config: Config =
+            toml::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+        config.home = home.to_path_buf();
+        Ok(config)
+    }
+
+    /// Splits `provider/model` and returns the provider plus model settings (defaults when unlisted).
+    pub fn resolve(&self, model_ref: &str) -> Result<(ProviderConfig, ModelConfig)> {
+        let Some((provider_id, model_id)) = model_ref.split_once('/') else {
+            bail!("model `{model_ref}` must be written as provider/model");
+        };
+        let provider = self
+            .providers
+            .iter()
+            .find(|p| p.id == provider_id)
+            .with_context(|| format!("no provider `{provider_id}` in runtime.toml"))?
+            .clone();
+        let model = provider
+            .models
+            .iter()
+            .find(|m| m.id == model_id)
+            .cloned()
+            .unwrap_or(ModelConfig {
+                id: model_id.to_string(),
+                context: default_context(),
+                max_output: default_max_output(),
+                ..Default::default()
+            });
+        Ok((provider, model))
+    }
+}
+
+impl ModelConfig {
+    /// Dollar cost of one call.
+    pub fn cost(&self, usage: &crate::model::Usage) -> f64 {
+        let read = self.cache_read.unwrap_or(self.input * 0.1);
+        let write = self.cache_write.unwrap_or(self.input);
+        (usage.input as f64 * self.input
+            + usage.output as f64 * self.output
+            + usage.cache_read as f64 * read
+            + usage.cache_write as f64 * write)
+            / 1_000_000.0
+    }
+
+    /// Cache read and write prices relative to normal input, used by context folding.
+    pub fn cache_ratios(&self, kind: &ProviderKind) -> (f64, f64) {
+        if self.input > 0.0 {
+            let r = self.cache_read.unwrap_or(self.input * 0.1) / self.input;
+            let w = self.cache_write.unwrap_or(self.input) / self.input;
+            return (r, w);
+        }
+        match kind {
+            ProviderKind::Anthropic => (0.1, 1.25),
+            _ => (0.1, 1.0),
+        }
+    }
+}

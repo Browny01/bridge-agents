@@ -43,3 +43,17 @@ jobs:
       - run: cargo fmt --manifest-path apps/bridge/src-tauri/Cargo.toml --check
       - run: cargo test --locked --manifest-path apps/bridge/src-tauri/Cargo.toml --lib
       - run: cargo clippy --locked --manifest-path apps/bridge/src-tauri/Cargo.toml --all-targets -- -D warnings
+  runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --manifest-path native/Cargo.toml --check
+      - run: cargo clippy --locked --manifest-path native/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path native/Cargo.toml

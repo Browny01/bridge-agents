@@ -1,0 +1,328 @@
+//! Bridge Native Protocol: JSON-RPC 2.0 over WebSocket.
+//!
+//! Authentication: the client offers subprotocols `bridge-native-v1` and
+//! `bridge-native.token.<token>` (or `?token=` in the URL, for browsers that cannot set
+//! subprotocols). The token lives in `<home>/token`, readable only by the user.
+//! Events are pushed as `{"method":"event","params":Event}`; durable events carry `seq`
+//! so a reconnecting client resumes exactly where it stopped.
+
+use crate::engine::Engine;
+use crate::journal::Agent;
+use anyhow::{Context, Result, anyhow, bail};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::Arc;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{broadcast, mpsc};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::http::StatusCode;
+
+pub const PROTOCOL: &str = "bridge-native-v1";
+
+pub fn load_or_create_token(home: &Path) -> Result<String> {
+    let path = home.join("token");
+    if let Ok(t) = std::fs::read_to_string(&path)
+        && t.trim().len() >= 32
+    {
+        return Ok(t.trim().to_string());
+    }
+    let token = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    std::fs::write(&path, &token)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(token)
+}
+
+pub async fn serve(engine: Arc<Engine>) -> Result<()> {
+    let token = load_or_create_token(&engine.config.home)?;
+    let listener = TcpListener::bind(&engine.config.listen)
+        .await
+        .with_context(|| format!("listen on {}", engine.config.listen))?;
+    eprintln!("bridge-native listening on ws://{}", engine.config.listen);
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let (engine, token) = (engine.clone(), token.clone());
+        tokio::spawn(async move {
+            if let Err(e) = connection(engine, stream, token).await {
+                eprintln!("connection closed: {e:#}");
+            }
+        });
+    }
+}
+
+fn authorized(req: &Request, token: &str) -> (bool, bool) {
+    let offered: Vec<String> = req
+        .headers()
+        .get_all("sec-websocket-protocol")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(',').map(|p| p.trim().to_string()))
+        .collect();
+    let by_protocol = offered
+        .iter()
+        .any(|p| p == &format!("bridge-native.token.{token}"));
+    let by_query = req
+        .uri()
+        .query()
+        .map(|q| q.split('&').any(|kv| kv == format!("token={token}")))
+        .unwrap_or(false);
+    (
+        by_protocol || by_query,
+        offered.iter().any(|p| p == PROTOCOL),
+    )
+}
+
+#[allow(clippy::result_large_err)]
+async fn connection(engine: Arc<Engine>, stream: TcpStream, token: String) -> Result<()> {
+    let ws = tokio_tungstenite::accept_hdr_async(stream, |req: &Request, mut resp: Response| {
+        let (ok, wants_protocol) = authorized(req, &token);
+        if !ok {
+            let mut err = ErrorResponse::new(Some("missing or wrong token".into()));
+            *err.status_mut() = StatusCode::UNAUTHORIZED;
+            return Err(err);
+        }
+        if wants_protocol {
+            resp.headers_mut()
+                .insert("sec-websocket-protocol", PROTOCOL.parse().unwrap());
+        }
+        Ok(resp)
+    })
+    .await?;
+    let (mut sink, mut source) = ws.split();
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+    let writer = tokio::spawn(async move {
+        while let Some(text) = out_rx.recv().await {
+            if sink.send(Message::text(text)).await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut subscriptions: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+    while let Some(msg) = source.next().await {
+        let msg = msg?;
+        let text = match msg {
+            Message::Text(t) => t.to_string(),
+            Message::Close(_) => break,
+            _ => continue,
+        };
+        let req: Value = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = out_tx.send(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": e.to_string()}}).to_string());
+                continue;
+            }
+        };
+        let id = req.get("id").cloned().unwrap_or(Value::Null);
+        let method = req["method"].as_str().unwrap_or("").to_string();
+        let params = req.get("params").cloned().unwrap_or(json!({}));
+        let reply = if method == "events.subscribe" {
+            subscribe(&engine, &params, out_tx.clone()).map(|(handle, seq)| {
+                subscriptions.push(handle);
+                json!({ "seq": seq })
+            })
+        } else {
+            handle(&engine, &method, &params).await
+        };
+        let body = match reply {
+            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+            Err(e) => {
+                json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": format!("{e:#}")}})
+            }
+        };
+        if id.is_null() {
+            continue; // notification
+        }
+        let _ = out_tx.send(body.to_string());
+    }
+    for s in subscriptions {
+        s.abort();
+    }
+    writer.abort();
+    Ok(())
+}
+
+fn subscribe(
+    engine: &Arc<Engine>,
+    params: &Value,
+    out: mpsc::UnboundedSender<String>,
+) -> Result<(tokio::task::JoinHandle<()>, i64)> {
+    let mut rx = engine.journal.subscribe();
+    let journal = engine.journal.clone();
+    let latest = journal.last_seq()?;
+    let from = params["fromSeq"].as_i64().unwrap_or(latest);
+    let filter = params["session"].as_str().map(String::from);
+    let backlog = journal.since(from, 100_000)?;
+    let notify = move |e: &crate::journal::Event| -> bool {
+        if filter.as_deref().is_some_and(|s| s != e.session) {
+            return true;
+        }
+        out.send(json!({"jsonrpc": "2.0", "method": "event", "params": e}).to_string())
+            .is_ok()
+    };
+    let handle = tokio::spawn(async move {
+        let mut last = from;
+        for e in &backlog {
+            last = e.seq;
+            if !notify(e) {
+                return;
+            }
+        }
+        loop {
+            match rx.recv().await {
+                Ok(e) => {
+                    if e.seq != 0 {
+                        if e.seq <= last {
+                            continue;
+                        }
+                        last = e.seq;
+                    }
+                    if !notify(&e) {
+                        return;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    // Too slow for the live feed: catch up from the journal instead.
+                    for e in journal.since(last, 100_000).unwrap_or_default() {
+                        last = e.seq;
+                        if !notify(&e) {
+                            return;
+                        }
+                    }
+                }
+                Err(broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    });
+    Ok((handle, from))
+}
+
+fn str_param<'a>(p: &'a Value, key: &str) -> Result<&'a str> {
+    p[key]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("missing parameter `{key}`"))
+}
+
+async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> {
+    let j = &engine.journal;
+    Ok(match method {
+        "runtime.describe" => json!({
+            "name": "Bridge Native",
+            "version": env!("CARGO_PKG_VERSION"),
+            "protocol": PROTOCOL,
+            "seq": j.last_seq()?,
+            "providers": engine.config.providers.iter().map(|p| json!({"id": p.id, "kind": format!("{:?}", p.kind).to_lowercase(), "models": p.models.iter().map(|m| &m.id).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+        }),
+        "agents.list" => json!(j.agents()?),
+        "agents.create" | "agents.update" => {
+            let existing = p["id"].as_str().and_then(|id| j.agent(id).ok());
+            if method == "agents.update" && existing.is_none() {
+                bail!("no agent `{}`", p["id"]);
+            }
+            let name = p["name"]
+                .as_str()
+                .map(String::from)
+                .or(existing.as_ref().map(|a| a.name.clone()))
+                .ok_or_else(|| anyhow!("missing parameter `name`"))?;
+            let id = existing
+                .as_ref()
+                .map(|a| a.id.clone())
+                .unwrap_or_else(|| slug(&name, j));
+            let fallback_model = engine
+                .config
+                .agents
+                .first()
+                .map(|a| a.model.clone())
+                .unwrap_or_default();
+            let agent = Agent {
+                model: p["model"]
+                    .as_str()
+                    .map(String::from)
+                    .or(existing.as_ref().map(|a| a.model.clone()))
+                    .unwrap_or(fallback_model),
+                workspace: p["workspace"]
+                    .as_str()
+                    .map(String::from)
+                    .or(existing.as_ref().map(|a| a.workspace.clone()))
+                    .unwrap_or_else(|| {
+                        crate::engine::default_workspace(&id)
+                            .to_string_lossy()
+                            .to_string()
+                    }),
+                persona: p["persona"]
+                    .as_str()
+                    .map(String::from)
+                    .or(existing.as_ref().map(|a| a.persona.clone()))
+                    .unwrap_or_default(),
+                id,
+                name,
+            };
+            engine.config.resolve(&agent.model)?;
+            j.upsert_agent(&agent)?;
+            json!(agent)
+        }
+        "sessions.list" => {
+            let sessions = j.sessions(str_param(p, "agent")?)?;
+            json!(
+                sessions
+                    .into_iter()
+                    .map(|s| {
+                        let running = engine.is_running(&s.id);
+                        let mut v = json!(s);
+                        v["running"] = json!(running);
+                        v
+                    })
+                    .collect::<Vec<_>>()
+            )
+        }
+        "sessions.create" => json!(j.create_session(str_param(p, "agent")?)?),
+        "sessions.get" => {
+            let id = str_param(p, "id")?;
+            json!({ "session": j.session(id)?, "events": j.session_events(id)?, "running": engine.is_running(id) })
+        }
+        "turn.submit" => {
+            engine.submit(str_param(p, "session")?, str_param(p, "text")?)?;
+            json!({ "ok": true })
+        }
+        "turn.cancel" => json!({ "cancelled": engine.cancel(str_param(p, "session")?) }),
+        "usage.summary" => engine.usage(p["session"].as_str())?,
+        "blobs.read" => {
+            let bytes = j.get_blob(str_param(p, "handle")?)?;
+            json!({ "text": String::from_utf8_lossy(&bytes) })
+        }
+        other => bail!("unknown method `{other}`"),
+    })
+}
+
+fn slug(name: &str, j: &crate::journal::Journal) -> String {
+    let base: String = name
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let base = if base.is_empty() {
+        "agent".to_string()
+    } else {
+        base
+    };
+    let mut id = base.clone();
+    let mut n = 2;
+    while j.agent(&id).is_ok() {
+        id = format!("{base}-{n}");
+        n += 1;
+    }
+    id
+}

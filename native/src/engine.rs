@@ -1,0 +1,399 @@
+//! The turn engine: a resumable state machine over the journal.
+//!
+//! Each step rebuilds the prompt from durable events, calls the model, records the answer,
+//! runs any cells, and records their results. A message that arrives mid-turn is a steer:
+//! it is journaled and simply appears in the next step's context.
+
+use crate::cells;
+use crate::config::{AgentSeed, Config};
+use crate::context::{self, FoldPrices};
+use crate::gate::Gate;
+use crate::host::{CellHost, PRINT_LIMIT};
+use crate::journal::{Agent, Journal};
+use crate::model::{self, Request, ToolCall};
+use anyhow::{Context, Result, anyhow};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::watch;
+
+pub struct Engine {
+    pub journal: Arc<Journal>,
+    pub config: Config,
+    running: Mutex<HashMap<String, watch::Sender<bool>>>,
+}
+
+enum Outcome {
+    Done,
+    Cancelled,
+}
+
+const TURN_END: [&str; 3] = ["turn.done", "turn.error", "turn.cancelled"];
+
+pub fn default_workspace(agent_id: &str) -> PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("BridgeNative")
+        .join(agent_id)
+}
+
+impl Engine {
+    pub fn open(config: Config) -> Result<Arc<Engine>> {
+        let journal = Arc::new(Journal::open(&config.home)?);
+        let engine = Arc::new(Engine {
+            journal,
+            config,
+            running: Mutex::new(HashMap::new()),
+        });
+        for seed in engine.config.agents.clone() {
+            engine.seed_agent(&seed)?;
+        }
+        Ok(engine)
+    }
+
+    fn seed_agent(&self, seed: &AgentSeed) -> Result<()> {
+        let existing = self.journal.agent(&seed.id).ok();
+        let workspace = seed
+            .workspace
+            .clone()
+            .map(|p| p.to_string_lossy().to_string())
+            .or(existing.as_ref().map(|a| a.workspace.clone()))
+            .unwrap_or_else(|| default_workspace(&seed.id).to_string_lossy().to_string());
+        self.journal.upsert_agent(&Agent {
+            id: seed.id.clone(),
+            name: seed.name.clone(),
+            model: seed.model.clone(),
+            workspace,
+            persona: seed
+                .persona
+                .clone()
+                .or(existing.map(|a| a.persona))
+                .unwrap_or_default(),
+        })
+    }
+
+    pub fn is_running(&self, session: &str) -> bool {
+        self.running.lock().unwrap().contains_key(session)
+    }
+
+    /// Records the user's message and starts a turn, or steers the turn already running.
+    pub fn submit(self: &Arc<Self>, session: &str, text: &str) -> Result<()> {
+        let s = self.journal.session(session)?;
+        self.journal
+            .append(session, "user.message", json!({ "text": text }))?;
+        if s.title.is_empty() {
+            let title: String = text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(60)
+                .collect();
+            self.journal.set_title(session, &title)?;
+        }
+        self.start(session);
+        Ok(())
+    }
+
+    pub fn cancel(&self, session: &str) -> bool {
+        match self.running.lock().unwrap().get(session) {
+            Some(tx) => {
+                let _ = tx.send(true);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn start(self: &Arc<Self>, session: &str) {
+        let rx = {
+            let mut running = self.running.lock().unwrap();
+            if running.contains_key(session) {
+                return; // the running turn picks the new message up as a steer
+            }
+            let (tx, rx) = watch::channel(false);
+            running.insert(session.to_string(), tx);
+            rx
+        };
+        let engine = self.clone();
+        let session = session.to_string();
+        tokio::spawn(async move {
+            let outcome = engine.turn(&session, rx).await;
+            let (kind, data) = match outcome {
+                Ok(Outcome::Done) => ("turn.done", json!({})),
+                Ok(Outcome::Cancelled) => ("turn.cancelled", json!({})),
+                Err(e) => ("turn.error", json!({ "message": format!("{e:#}") })),
+            };
+            let _ = engine.journal.append(&session, kind, data);
+            engine.running.lock().unwrap().remove(&session);
+            // A message that raced with the end of the turn starts a new one.
+            if let Ok(events) = engine.journal.session_events(&session) {
+                let last_end = events
+                    .iter()
+                    .rev()
+                    .find(|e| TURN_END.contains(&e.kind.as_str()))
+                    .map(|e| e.seq)
+                    .unwrap_or(0);
+                let last_reply = events
+                    .iter()
+                    .rev()
+                    .find(|e| e.kind == "assistant.message")
+                    .map(|e| e.seq)
+                    .unwrap_or(0);
+                if kind == "turn.done"
+                    && events
+                        .iter()
+                        .any(|e| e.kind == "user.message" && e.seq > last_reply && e.seq < last_end)
+                {
+                    engine.start(&session);
+                }
+            }
+        });
+    }
+
+    async fn turn(
+        self: &Arc<Self>,
+        session: &str,
+        mut cancel: watch::Receiver<bool>,
+    ) -> Result<Outcome> {
+        let s = self.journal.session(session)?;
+        let agent = self.journal.agent(&s.agent)?;
+        let (provider, model_cfg) = self.config.resolve(&agent.model)?;
+        std::fs::create_dir_all(&agent.workspace)
+            .with_context(|| format!("create workspace {}", agent.workspace))?;
+        let (r, w) = model_cfg.cache_ratios(&provider.kind);
+        let cap = self.config.limits.working_set_tokens as u64;
+        let mut fold_seq = s.fold_seq;
+        let tools = [context::run_tool()];
+        let system = context::system(&agent);
+        let model_id = agent
+            .model
+            .split_once('/')
+            .map(|x| x.1)
+            .unwrap_or(&agent.model)
+            .to_string();
+
+        for step in 0..self.config.limits.max_steps_per_turn {
+            if *cancel.borrow() {
+                return Ok(Outcome::Cancelled);
+            }
+            let events = self.journal.session_events(session)?;
+            if let Some(seq) = context::plan_fold(&events, fold_seq, &FoldPrices { r, w }, cap) {
+                fold_seq = seq;
+                self.journal.set_fold(session, seq)?;
+            }
+            let messages = context::messages(&events, fold_seq);
+            self.journal.ephemeral(
+                session,
+                "turn.state",
+                json!({ "state": "thinking", "step": step }),
+            );
+            let journal = self.journal.clone();
+            let sid = session.to_string();
+            let mut on_text =
+                move |t: &str| journal.ephemeral(&sid, "assistant.delta", json!({ "text": t }));
+            let req = Request {
+                system: &system,
+                messages: &messages,
+                tools: &tools,
+                model: &model_id,
+                max_tokens: model_cfg.max_output,
+            };
+            let resp = tokio::select! {
+                r = model::complete(&provider, req, &mut on_text) => r?,
+                _ = cancel.changed() => return Ok(Outcome::Cancelled),
+            };
+            let cost = model_cfg.cost(&resp.usage);
+            let reply = self.journal.append(
+                session,
+                "assistant.message",
+                json!({ "text": resp.text, "calls": resp.calls, "usage": resp.usage, "cost": cost, "model": agent.model, "stop": resp.stop }),
+            )?;
+            if resp.calls.is_empty() {
+                let steered = self
+                    .journal
+                    .session_events(session)?
+                    .iter()
+                    .any(|e| e.kind == "user.message" && e.seq > reply.seq);
+                if steered {
+                    continue;
+                }
+                return Ok(Outcome::Done);
+            }
+            for call in &resp.calls {
+                let data = if *cancel.borrow() {
+                    json!({ "call": call.id, "ok": false, "content": "(cancelled before it ran)", "receipt": "run → cancelled" })
+                } else {
+                    self.run_call(session, &agent, call).await
+                };
+                self.journal.append(session, "cell.result", data)?;
+            }
+        }
+        Err(anyhow!(
+            "stopped after {} steps without finishing; send a message to continue",
+            self.config.limits.max_steps_per_turn
+        ))
+    }
+
+    async fn run_call(&self, session: &str, agent: &Agent, call: &ToolCall) -> Value {
+        let code = serde_json::from_str::<Value>(&call.args)
+            .ok()
+            .and_then(|v| v["code"].as_str().map(String::from));
+        let Some(code) = code.filter(|_| call.name == "run") else {
+            let msg = format!(
+                "unknown tool `{}` or missing `code`; use run({{code}})",
+                call.name
+            );
+            return json!({ "call": call.id, "ok": false, "content": msg, "receipt": format!("run → error: {msg}") });
+        };
+        self.journal.ephemeral(
+            session,
+            "cell.start",
+            json!({ "call": call.id, "code": code }),
+        );
+        let journal = self.journal.clone();
+        let sid = session.to_string();
+        let gate = {
+            let mut g = Gate::new(PathBuf::from(&agent.workspace), &self.config.home);
+            if let Some(home) = dirs::home_dir() {
+                g.read_roots.push(home);
+            }
+            g
+        };
+        let timeout = Duration::from_secs(self.config.limits.cell_timeout_seconds);
+        let joined = tokio::task::spawn_blocking(move || {
+            let host = Rc::new(CellHost::new(journal, sid, gate));
+            let h = host.clone();
+            let f: cells::Host = Rc::new(move |n: &str, a: &str| h.call(n, a));
+            let result = cells::run(&code, f, timeout);
+            let printed = host.printed.borrow().clone();
+            (result, printed)
+        })
+        .await;
+        let (result, printed) = match joined {
+            Ok(x) => x,
+            Err(e) => {
+                return json!({ "call": call.id, "ok": false, "content": format!("cell crashed: {e}"), "receipt": "run → crashed" });
+            }
+        };
+        let mut body = printed;
+        if let Some(v) = &result.value {
+            if !body.is_empty() {
+                body.push('\n');
+            }
+            body.push_str(&format!("[returned] {v}"));
+        }
+        if let Some(e) = &result.error {
+            if !body.is_empty() {
+                body.push('\n');
+            }
+            body.push_str(&format!("[error] {e}"));
+        }
+        if body.is_empty() {
+            body = "(no output; use print() or return)".into();
+        }
+        self.package(call, body, result.error.is_none(), result.ms)
+    }
+
+    /// Stores the full output as a blob and builds what the model sees plus its receipt.
+    fn package(&self, call: &ToolCall, body: String, ok: bool, ms: u128) -> Value {
+        let handle = self
+            .journal
+            .put_blob(body.as_bytes(), "cell-output")
+            .unwrap_or_default();
+        let lines = body.lines().count();
+        let content = if body.len() > PRINT_LIMIT {
+            let head: String = body.chars().take(4_000).collect();
+            let tail: String = {
+                let chars: Vec<char> = body.chars().collect();
+                chars[chars.len().saturating_sub(1_500)..].iter().collect()
+            };
+            format!(
+                "{head}\n… [output is {lines} lines; the middle is omitted, read it with expand(\"{handle}\", {{from, lines}})] …\n{tail}"
+            )
+        } else {
+            body.clone()
+        };
+        let first: String = body
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("")
+            .chars()
+            .take(120)
+            .collect();
+        let more = if lines > 1 {
+            format!(" (+{} lines)", lines - 1)
+        } else {
+            String::new()
+        };
+        let receipt = format!(
+            "run → {}{first}{more} [{handle}]",
+            if ok { "" } else { "error: " }
+        );
+        json!({ "call": call.id, "ok": ok, "ms": ms as u64, "content": content, "receipt": receipt, "handle": handle })
+    }
+
+    /// After a crash or restart, finishes or continues every turn that was cut off.
+    /// Cells that were running are never re-run: their effects may already have happened.
+    pub fn resume_interrupted(self: &Arc<Self>) -> Result<usize> {
+        let mut resumed = 0;
+        for s in self.journal.all_sessions()? {
+            let events = self.journal.session_events(&s.id)?;
+            let Some(last) = events.iter().rev().find(|e| e.kind != "context.fold") else {
+                continue;
+            };
+            if TURN_END.contains(&last.kind.as_str()) {
+                continue;
+            }
+            if last.kind == "assistant.message" {
+                let calls: Vec<ToolCall> =
+                    serde_json::from_value(last.data["calls"].clone()).unwrap_or_default();
+                if calls.is_empty() {
+                    self.journal.append(&s.id, "turn.done", json!({}))?;
+                    continue;
+                }
+            }
+            // Close any call that has no result yet.
+            let answered: Vec<String> = events
+                .iter()
+                .filter(|e| e.kind == "cell.result")
+                .filter_map(|e| e.data["call"].as_str().map(String::from))
+                .collect();
+            for e in events.iter().filter(|e| e.kind == "assistant.message") {
+                let calls: Vec<ToolCall> =
+                    serde_json::from_value(e.data["calls"].clone()).unwrap_or_default();
+                for c in calls.iter().filter(|c| !answered.contains(&c.id)) {
+                    let msg = "(interrupted by a restart before this finished; its effects may be partial, so check before retrying)";
+                    self.journal.append(&s.id, "cell.result", json!({ "call": c.id, "ok": false, "content": msg, "receipt": "run → interrupted by restart" }))?;
+                }
+            }
+            self.start(&s.id);
+            resumed += 1;
+        }
+        Ok(resumed)
+    }
+
+    pub fn usage(&self, session: Option<&str>) -> Result<Value> {
+        let events = match session {
+            Some(s) => self.journal.session_events(s)?,
+            None => self.journal.since(0, i64::MAX)?,
+        };
+        let (mut cost, mut input, mut output, mut cached, mut calls) =
+            (0.0, 0u64, 0u64, 0u64, 0u64);
+        for e in events.iter().filter(|e| e.kind == "assistant.message") {
+            calls += 1;
+            cost += e.data["cost"].as_f64().unwrap_or(0.0);
+            input += e.data["usage"]["input"].as_u64().unwrap_or(0)
+                + e.data["usage"]["cache_write"].as_u64().unwrap_or(0);
+            cached += e.data["usage"]["cache_read"].as_u64().unwrap_or(0);
+            output += e.data["usage"]["output"].as_u64().unwrap_or(0);
+        }
+        Ok(
+            json!({ "calls": calls, "cost": cost, "input": input, "cached": cached, "output": output }),
+        )
+    }
+}

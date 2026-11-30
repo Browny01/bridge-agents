@@ -6,6 +6,12 @@ The rule that makes 14 days possible: **each feature ships its simplest correct 
 
 The code lives in this repository under `native/`, as a single Rust crate (`bridge-native`) with modules matching the architecture. It is split into crates only when a module needs reuse elsewhere.
 
+## Progress
+
+| Day | Status            | Evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| --- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Done (2026-11-30) | `native/`: journal, OpenAI-compatible + Anthropic + mock adapters, turn engine with steering and cancel, QuickJS cells (`fs`, `sh`, `py`, `web`, `expand`, `store`), gate v1, context compiler with receipts and cost-based folding, WebSocket server with token auth and replay, CLI. 16 tests pass, including `kill -9` mid-cell resume with no re-run. Live run on a free OpenRouter model: **~735 fixed tokens per call** (Hermes measures ~12,000), a two-file task done in 2 calls |
+
 ## Definition of "replaces my other runtimes"
 
 1.0 ships when all of these work from Bridge Desktop and Bridge Mobile against a Bridge Native service running in the background on your computer:
