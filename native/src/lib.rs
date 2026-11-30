@@ -10,3 +10,4 @@ pub mod host;
 pub mod journal;
 pub mod model;
 pub mod server;
+pub mod service;

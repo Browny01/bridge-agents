@@ -182,6 +182,12 @@ impl Config {
     /// Loads `<home>/runtime.toml`, writing the commented template on first run.
     pub fn load(home: &Path) -> Result<Config> {
         std::fs::create_dir_all(home).with_context(|| format!("create {}", home.display()))?;
+        #[cfg(unix)]
+        {
+            // Conversations, memory and tokens live here: owner only.
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700))?;
+        }
         let path = home.join("runtime.toml");
         if !path.exists() {
             std::fs::write(&path, TEMPLATE)?;

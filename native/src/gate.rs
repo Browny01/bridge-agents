@@ -49,6 +49,7 @@ fn default_protected(home: &Path, runtime_home: &Path) -> Vec<PathBuf> {
         "runtime.toml",
         "blobs",
         "secrets",
+        "env",
     ] {
         let path = runtime_home.join(p);
         v.push(path.canonicalize().unwrap_or(path));
@@ -211,6 +212,7 @@ mod tests {
                 .is_err()
         );
         assert!(g.command("cat ~/.ssh/id_ed25519").is_err());
+        assert!(g.read_path(&dir.path().join("runtime/env").to_string_lossy()).is_err());
         assert!(g.command("ls -la").is_ok());
         assert!(g.url("file:///etc/passwd").is_err());
         assert!(g.url("https://user:pw@example.com").is_err());

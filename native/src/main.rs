@@ -10,6 +10,8 @@ USAGE:
   bridge-native [--home DIR] chat [--agent ID] [--new] MESSAGE
                                                    Send a message and stream the reply in this terminal
   bridge-native [--home DIR] token                 Print the pairing token for Bridge
+  bridge-native [--home DIR] service install      Run in the background at login (systemd / launchd)
+  bridge-native service uninstall                  Stop and remove the background service
   bridge-native [--home DIR] login chatgpt         Sign in with your ChatGPT subscription (device code)
   bridge-native [--home DIR] usage                 Show total tokens and cost
   bridge-native version";
@@ -31,6 +33,7 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     let config = Config::load(&Config::home_dir(home.as_deref()))?;
+    bridge_native::service::load_env(&config.home)?;
     match cmd.as_str() {
         "serve" => {
             let engine = Engine::open(config)?;
@@ -50,6 +53,11 @@ async fn main() -> Result<()> {
             Ok(())
         }
         "chat" => chat(config, &args[1..]).await,
+        "service" => match args.get(1).map(String::as_str) {
+            Some("install") => bridge_native::service::install(&config.home),
+            Some("uninstall") => bridge_native::service::uninstall(),
+            _ => bail!("usage: bridge-native service install|uninstall"),
+        },
         "login" => match args.get(1).map(String::as_str) {
             Some("chatgpt") => bridge_native::auth::login_chatgpt(&config.home).await,
             _ => bail!("usage: bridge-native login chatgpt"),
