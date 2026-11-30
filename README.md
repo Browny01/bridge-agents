@@ -58,7 +58,7 @@ The live chat test may incur normal model usage and leaves its verification conv
 - [Desktop updates](docs/desktop-updates.md) explains first installs, signing, and publishing the update feed.
 - [Agent platforms](docs/platforms.md): supported platforms and how agents ask each other.
 - [Adapter guide](docs/adapters.md): adding another real provider.
-- [Bridge Native](docs/native/README.md): design and plan for Bridge's own agent runtime.
+- [Bridge Native](docs/native/README.md): design and plan for Bridge's own agent runtime. [ROADMAP.md](ROADMAP.md) lists what works today and what comes next.
 - [Contributing](CONTRIBUTING.md), [security policy](SECURITY.md), [licensing](docs/licensing.md).
 
 Desktop shortcuts: `Ctrl/Cmd K` command palette, `Ctrl/Cmd N` new chat, `Ctrl/Cmd B` sidebar, `Ctrl/Cmd ,` settings, Enter to send, Shift Enter for a newline.

@@ -7,10 +7,12 @@ import {
   type AgentProfile,
   type AgentProvider,
   type AgentSession,
+  type Approval,
   type BotCustomization,
   type ModelCatalog,
   type SessionSnapshot,
   type SocketFactory,
+  type UsageSummary,
 } from '@bridge/core';
 import { RpcClient } from '@bridge/hermes';
 
@@ -77,6 +79,20 @@ function toolDetail(code: string | undefined, output: unknown) {
   return `${code ?? ''}\n\n${String(output ?? '')}`.trim();
 }
 
+function approvalFrom(sessionId: string, d: Record<string, unknown>): Approval {
+  return {
+    id: String(d.id),
+    sessionId,
+    description: String(d.title ?? 'Permission requested'),
+    command: typeof d.target === 'string' ? d.target : undefined,
+    choices: Array.isArray(d.choices) ? (d.choices as string[]) : ['deny'],
+    kind: d.kind === 'send' ? 'send' : 'approval',
+    ...(typeof d.reason === 'string' && d.reason ? { reason: d.reason } : {}),
+    ...(typeof d.preview === 'string' && d.preview ? { preview: d.preview } : {}),
+    ...(typeof d.expires === 'number' ? { expiresAt: d.expires } : {}),
+  };
+}
+
 /** Rebuilds a transcript from durable journal events. */
 export function snapshotFromEvents(
   id: string,
@@ -85,6 +101,7 @@ export function snapshotFromEvents(
 ): SessionSnapshot {
   const messages: AgentMessage[] = [];
   const code = new Map<string, string>();
+  const pending = new Map<string, Approval>();
   let lastSeq = 0;
   for (const e of events) {
     lastSeq = Math.max(lastSeq, e.seq);
@@ -111,11 +128,23 @@ export function snapshotFromEvents(
           ...row.tool,
           status: 'complete',
           detail: toolDetail(code.get(callId), e.data.content),
+          ...(e.data.checkpoint ? { undoFiles: Number(e.data.changedCount ?? 0) } : {}),
         };
       }
+    } else if (e.kind === 'approval.request') {
+      pending.set(String(e.data.id), approvalFrom(id, e.data));
+    } else if (e.kind === 'approval.settled') {
+      pending.delete(String(e.data.id));
     }
   }
-  return { id, messages, running, approvals: [], lastSeq, epoch: EPOCH };
+  return {
+    id,
+    messages,
+    running,
+    approvals: running ? [...pending.values()] : [],
+    lastSeq,
+    epoch: EPOCH,
+  };
 }
 
 function splitModel(ref: string) {
@@ -127,7 +156,7 @@ function splitModel(ref: string) {
 
 /** Bridge's client for its own runtime (`native/` in this repository). */
 export class BridgeNativeProvider implements AgentProvider {
-  readonly capabilities = { ...noCapabilities, chat: true, profiles: true };
+  readonly capabilities = { ...noCapabilities, chat: true, profiles: true, approvals: true };
   readonly computer = noComputer;
   private rpc = new RpcClient();
   private listeners = new Set<(event: AgentEvent) => void>();
@@ -204,6 +233,7 @@ export class BridgeNativeProvider implements AgentProvider {
             tool_id: id,
             summary: e.data.receipt,
             result_text: toolDetail(this.code.get(id), e.data.content),
+            ...(e.data.checkpoint ? { undo_files: Number(e.data.changedCount ?? 0) } : {}),
           },
         });
         this.code.delete(id);
@@ -222,6 +252,27 @@ export class BridgeNativeProvider implements AgentProvider {
         break;
       case 'turn.error':
         this.emit({ type: 'error', ...base, payload: { message: e.data.message } });
+        break;
+      case 'approval.request': {
+        const a = approvalFrom(e.session, e.data);
+        this.emit({
+          type: 'approval.request',
+          ...base,
+          payload: {
+            prompt_id: a.id,
+            description: a.description,
+            command: a.command,
+            choices: a.choices,
+            kind: a.kind,
+            reason: a.reason,
+            preview: a.preview,
+            expires: a.expiresAt,
+          },
+        });
+        break;
+      }
+      case 'approval.settled':
+        this.emit({ type: 'approval.settled', ...base, payload: { prompt_id: e.data.id } });
         break;
       case 'user.message':
         this.emit({ type: 'sessions.changed', ...base, payload: {} });
@@ -332,8 +383,16 @@ export class BridgeNativeProvider implements AgentProvider {
     await this.rpc.call('turn.cancel', { session: id });
   }
 
-  approve(): Promise<void> {
-    return Promise.reject(new Error('Approvals arrive with the Bridge Native permission update.'));
+  async approve(approval: Approval, _profile: string, choice: string) {
+    await this.rpc.call('approval.answer', { id: approval.id, choice });
+  }
+
+  usage(sessionId?: string): Promise<UsageSummary> {
+    return this.rpc.call<UsageSummary>('usage.summary', sessionId ? { session: sessionId } : {});
+  }
+
+  async undoStep(sessionId: string, toolId: string) {
+    await this.rpc.call('checkpoints.restore', { session: sessionId, call: toolId });
   }
 
   attach(): Promise<AgentAttachment> {

@@ -3215,3 +3215,34 @@ svg.lucide[width='64'] {
   display: flex;
   justify-content: flex-end;
 }
+.approval > div:last-child {
+  flex-wrap: wrap;
+  margin-top: 0.85714rem;
+}
+.approval .approval-reason {
+  color: var(--text);
+}
+.approval-send {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.budget-chip {
+  margin: 0 0 0.42857rem;
+  font-size: 0.71429rem;
+  color: var(--faint);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.budget-chip.near-cap {
+  color: var(--error);
+}
+.tool-undo {
+  display: flex;
+  align-items: center;
+  gap: 0.57143rem;
+  flex-wrap: wrap;
+  margin-top: 0.57143rem;
+}
+.tool-undo span {
+  color: var(--error);
+  font-size: 0.78571rem;
+}

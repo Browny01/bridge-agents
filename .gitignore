@@ -18,3 +18,4 @@ apps/bridge/src-tauri/update.release.json
 internal/
 scripts/accounts/cloudflare/wrangler.toml
 !.env.example
+*.tsbuildinfo

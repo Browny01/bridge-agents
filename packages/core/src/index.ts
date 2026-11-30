@@ -61,6 +61,8 @@ export interface AgentTool {
   name: string;
   status: 'running' | 'complete';
   detail: string;
+  /** Number of files this step changed, when the runtime can undo them. */
+  undoFiles?: number;
 }
 export interface AgentMessage {
   id: string;
@@ -84,6 +86,23 @@ export interface Approval {
   choices: string[];
   generation?: number;
   rpc?: boolean;
+  /** `send`: a staged send that leaves when `expiresAt` passes unless undone. */
+  kind?: 'approval' | 'send';
+  /** Why the runtime is asking (for example, untrusted web content in the conversation). */
+  reason?: string;
+  /** What is about to be sent, for staged sends. */
+  preview?: string;
+  /** Epoch milliseconds when the request resolves on its own. */
+  expiresAt?: number;
+}
+/** Spend and a forecast, for runtimes that account for cost. */
+export interface UsageSummary {
+  today: { cost: number; tokens: number };
+  conversation?: { cost: number; tokens: number; calls: number };
+  /** Estimated cost of the next model call in this conversation. */
+  next?: { cost: number; tokens: number; priced: boolean };
+  dailyCap?: number | null;
+  turnCap?: number | null;
 }
 export interface AgentEvent {
   type: string;
@@ -200,6 +219,10 @@ export interface AgentProvider {
     profile: string,
   ): Promise<void>;
   approve(approval: Approval, profile: string, choice: string): Promise<void>;
+  /** Spend today and in a conversation, with a forecast of the next step. */
+  usage?(sessionId?: string): Promise<UsageSummary>;
+  /** Puts files back the way they were before a tool step ran. */
+  undoStep?(sessionId: string, toolId: string): Promise<void>;
   attach(id: string, profile: string, file: File): Promise<AgentAttachment>;
   subscribe(listener: (event: AgentEvent) => void): () => void;
 }

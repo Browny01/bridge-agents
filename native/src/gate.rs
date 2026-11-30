@@ -36,6 +36,10 @@ fn default_protected(home: &Path, runtime_home: &Path) -> Vec<PathBuf> {
         ".hermes/auth.json",
         ".codex/auth.json",
         ".claude/.credentials.json",
+        ".npmrc",
+        ".pypirc",
+        ".cargo/credentials",
+        ".cargo/credentials.toml",
     ]
     .iter()
     .map(|p| home.join(p))
@@ -50,6 +54,9 @@ fn default_protected(home: &Path, runtime_home: &Path) -> Vec<PathBuf> {
         "blobs",
         "secrets",
         "env",
+        "policy.toml",
+        "snapshots",
+        "service.log",
     ] {
         let path = runtime_home.join(p);
         v.push(path.canonicalize().unwrap_or(path));
@@ -173,7 +180,7 @@ impl Gate {
         Ok(url)
     }
 
-    /// Shell commands. Until OS sandboxing lands, refuse commands that read protected stores.
+    /// Shell commands where no OS sandbox is available: refuse ones that name protected stores.
     pub fn command(&self, cmd: &str) -> Result<()> {
         let home = dirs::home_dir().unwrap_or_default();
         for blocked in &self.protected {

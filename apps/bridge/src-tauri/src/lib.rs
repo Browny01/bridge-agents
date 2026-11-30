@@ -589,6 +589,8 @@ fn permitted_runtime_frame(text: &str) -> bool {
                 | "events.subscribe"
                 | "usage.summary"
                 | "blobs.read"
+                | "approval.answer"
+                | "checkpoints.restore"
         )
     )
 }

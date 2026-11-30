@@ -4,11 +4,13 @@
 //! runs any cells, and records their results. A message that arrives mid-turn is a steer:
 //! it is journaled and simply appears in the next step's context.
 
+use crate::approvals::Approvals;
 use crate::cells;
+use crate::checkpoint::Checkpoints;
 use crate::config::{AgentSeed, Config};
 use crate::context::{self, FoldPrices};
 use crate::gate::Gate;
-use crate::host::{CellHost, PRINT_LIMIT};
+use crate::host::{CellHost, Effects, PRINT_LIMIT};
 use crate::journal::{Agent, Journal};
 use crate::model::{self, Request, ToolCall};
 use anyhow::{Context, Result, anyhow};
@@ -16,6 +18,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -23,6 +26,7 @@ use tokio::sync::watch;
 pub struct Engine {
     pub journal: Arc<Journal>,
     pub config: Config,
+    pub approvals: Arc<Approvals>,
     running: Mutex<HashMap<String, watch::Sender<bool>>>,
 }
 
@@ -46,6 +50,7 @@ impl Engine {
         let engine = Arc::new(Engine {
             journal,
             config,
+            approvals: Arc::new(Approvals::default()),
             running: Mutex::new(HashMap::new()),
         });
         for seed in engine.config.agents.clone() {
@@ -268,7 +273,7 @@ impl Engine {
                 let data = if *cancel.borrow() {
                     json!({ "call": call.id, "ok": false, "content": "(cancelled before it ran)", "receipt": "run → cancelled" })
                 } else {
-                    self.run_call(session, &agent, call).await
+                    self.run_call(session, &agent, call, &cancel).await
                 };
                 self.journal.append(session, "cell.result", data)?;
             }
@@ -279,7 +284,13 @@ impl Engine {
         ))
     }
 
-    async fn run_call(&self, session: &str, agent: &Agent, call: &ToolCall) -> Value {
+    async fn run_call(
+        &self,
+        session: &str,
+        agent: &Agent,
+        call: &ToolCall,
+        cancel: &watch::Receiver<bool>,
+    ) -> Value {
         let code = serde_json::from_str::<Value>(&call.args)
             .ok()
             .and_then(|v| v["code"].as_str().map(String::from));
@@ -305,16 +316,31 @@ impl Engine {
             g
         };
         let timeout = Duration::from_secs(self.config.limits.cell_timeout_seconds);
+        let tainted = self
+            .journal
+            .session_events(session)
+            .map(|ev| ev.iter().any(|e| e.kind == "session.tainted"))
+            .unwrap_or(false);
+        let paused = Arc::new(AtomicU64::new(0));
+        let fx = Effects {
+            home: self.config.home.clone(),
+            agent: agent.id.clone(),
+            call: call.id.clone(),
+            approvals: self.approvals.clone(),
+            cancel: cancel.clone(),
+            paused: paused.clone(),
+        };
         let joined = tokio::task::spawn_blocking(move || {
-            let host = Rc::new(CellHost::new(journal, sid, gate));
+            let host = Rc::new(CellHost::new(journal, sid, gate, fx, tainted));
             let h = host.clone();
             let f: cells::Host = Rc::new(move |n: &str, a: &str| h.call(n, a));
-            let result = cells::run(&code, f, timeout);
+            let result = cells::run(&code, f, timeout, paused);
             let printed = host.printed.borrow().clone();
-            (result, printed)
+            let checkpoint = host.checkpoint.borrow().clone().filter(|c| !c.is_empty());
+            (result, printed, checkpoint)
         })
         .await;
-        let (result, printed) = match joined {
+        let (result, printed, checkpoint) = match joined {
             Ok(x) => x,
             Err(e) => {
                 return json!({ "call": call.id, "ok": false, "content": format!("cell crashed: {e}"), "receipt": "run → crashed" });
@@ -336,7 +362,50 @@ impl Engine {
         if body.is_empty() {
             body = "(no output; use print() or return)".into();
         }
-        self.package(call, body, result.error.is_none(), result.ms)
+        let mut data = self.package(call, body, result.error.is_none(), result.ms);
+        // Offer undo only when the cell actually changed files.
+        if let Some(id) = checkpoint {
+            let cp = Checkpoints::new(
+                &self.config.home,
+                &agent.id,
+                std::path::Path::new(&agent.workspace),
+            );
+            if let Ok(changed) = cp.changed_since(&id)
+                && !changed.is_empty()
+            {
+                data["checkpoint"] = json!(id);
+                data["changed"] = json!(changed.iter().take(20).collect::<Vec<_>>());
+                data["changedCount"] = json!(changed.len());
+            }
+        }
+        data
+    }
+
+    /// Puts an agent's workspace back to how it was before the given cell ran.
+    pub fn restore(&self, session: &str, call: &str) -> Result<Value> {
+        if self.is_running(session) {
+            return Err(anyhow!("stop the agent before undoing its changes"));
+        }
+        let s = self.journal.session(session)?;
+        let agent = self.journal.agent(&s.agent)?;
+        let events = self.journal.session_events(session)?;
+        let id = events
+            .iter()
+            .find(|e| e.kind == "cell.result" && e.data["call"] == call)
+            .and_then(|e| e.data["checkpoint"].as_str().map(String::from))
+            .ok_or_else(|| anyhow!("that step has no checkpoint to restore"))?;
+        let cp = Checkpoints::new(
+            &self.config.home,
+            &agent.id,
+            std::path::Path::new(&agent.workspace),
+        );
+        let before = cp.restore(&id)?;
+        self.journal.append(
+            session,
+            "checkpoint.restored",
+            json!({ "call": call, "checkpoint": id, "undo": before }),
+        )?;
+        Ok(json!({ "restored": id, "undo": before }))
     }
 
     /// Stores the full output as a blob and builds what the model sees plus its receipt.
@@ -384,7 +453,24 @@ impl Engine {
         let mut resumed = 0;
         for s in self.journal.all_sessions()? {
             let events = self.journal.session_events(&s.id)?;
-            let Some(last) = events.iter().rev().find(|e| e.kind != "context.fold") else {
+            for id in crate::approvals::dangling(&events) {
+                self.journal.append(
+                    &s.id,
+                    "approval.settled",
+                    json!({ "id": id, "choice": "expired", "by": "restart" }),
+                )?;
+            }
+            let Some(last) = events.iter().rev().find(|e| {
+                !matches!(
+                    e.kind.as_str(),
+                    "context.fold"
+                        | "approval.request"
+                        | "approval.settled"
+                        | "session.tainted"
+                        | "effect.sent"
+                        | "checkpoint.restored"
+                )
+            }) else {
                 continue;
             };
             if TURN_END.contains(&last.kind.as_str()) {
@@ -416,6 +502,70 @@ impl Engine {
             resumed += 1;
         }
         Ok(resumed)
+    }
+
+    /// Spend today and in a conversation, the caps, and a forecast of the next step's cost.
+    pub fn budget(&self, session: Option<&str>) -> Result<Value> {
+        let today = crate::journal::now() / 86_400_000 * 86_400_000;
+        let limits = &self.config.limits;
+        let mut out = json!({
+            "today": { "cost": self.journal.spent_since(today)?, "tokens": self.journal.tokens_since(today)? },
+            "dailyCap": limits.daily_usd,
+            "turnCap": limits.turn_usd,
+        });
+        let Some(session) = session else {
+            return Ok(out);
+        };
+        let u = self.usage(Some(session))?;
+        let tokens = u["input"].as_u64().unwrap_or(0)
+            + u["cached"].as_u64().unwrap_or(0)
+            + u["output"].as_u64().unwrap_or(0);
+        out["conversation"] = json!({ "cost": u["cost"], "tokens": tokens, "calls": u["calls"] });
+        // Forecast: the next call resends the current context. Whatever the last call sent is
+        // likely cached; anything newer is fresh input. Output is the recent average.
+        let s = self.journal.session(session)?;
+        let agent = self.journal.agent(&s.agent)?;
+        if let Ok((provider, model_cfg)) = self.config.resolve(&agent.model) {
+            let events = self.journal.session_events(session)?;
+            let prompt = context::system(&agent)
+                .iter()
+                .map(|t| context::tokens(t))
+                .sum::<u64>()
+                + context::episode_tokens(&context::messages(&events, s.fold_seq))
+                + 150;
+            let replies: Vec<&Value> = events
+                .iter()
+                .filter(|e| e.kind == "assistant.message")
+                .map(|e| &e.data["usage"])
+                .collect();
+            let cached = replies
+                .last()
+                .map(|u| {
+                    u["input"].as_u64().unwrap_or(0)
+                        + u["cache_read"].as_u64().unwrap_or(0)
+                        + u["cache_write"].as_u64().unwrap_or(0)
+                })
+                .unwrap_or(0)
+                .min(prompt);
+            let output = if replies.is_empty() {
+                400
+            } else {
+                replies
+                    .iter()
+                    .map(|u| u["output"].as_u64().unwrap_or(0))
+                    .sum::<u64>()
+                    / replies.len() as u64
+            };
+            let caches = !matches!(provider.kind, crate::config::ProviderKind::Mock);
+            let usage = model::Usage {
+                input: if caches { prompt - cached } else { prompt },
+                cache_read: if caches { cached } else { 0 },
+                output,
+                ..Default::default()
+            };
+            out["next"] = json!({ "cost": model_cfg.cost(&usage), "tokens": prompt + output, "priced": model_cfg.input > 0.0 || model_cfg.output > 0.0 });
+        }
+        Ok(out)
     }
 
     pub fn usage(&self, session: Option<&str>) -> Result<Value> {

@@ -1,36 +1,70 @@
-//! Host functions available to code cells, each checked by the gate before it runs.
+//! Host functions available to code cells. Each one is checked by the gate (scope), the policy
+//! (effect class), taint and approvals before it runs.
 
+use crate::approvals::{Approvals, Wait};
+use crate::checkpoint::Checkpoints;
 use crate::gate::Gate;
 use crate::journal::Journal;
+use crate::policy::{Decision, Effect, Policy};
+use crate::sandbox;
+use crate::secrets::{self, Vault};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 /// Text longer than this is returned to cells in full, but printed output beyond
 /// `PRINT_LIMIT` is replaced by a handle when it goes back to the model.
 pub const PRINT_LIMIT: usize = 6_000;
+
+/// What a cell needs to ask permission and to be undone.
+pub struct Effects {
+    pub home: PathBuf,
+    pub agent: String,
+    /// The tool call this cell answers; names its checkpoint.
+    pub call: String,
+    pub approvals: Arc<Approvals>,
+    pub cancel: watch::Receiver<bool>,
+    pub paused: Arc<AtomicU64>,
+}
 
 pub struct CellHost {
     pub journal: Arc<Journal>,
     pub session: String,
     pub gate: Gate,
     pub printed: RefCell<String>,
+    pub fx: Effects,
+    /// Untrusted content (web pages, search results, responses) has entered this conversation.
+    pub tainted: Cell<bool>,
+    /// The checkpoint taken before this cell's first change, if any.
+    pub checkpoint: RefCell<Option<String>>,
+    vault: RefCell<Option<Vault>>,
     http: reqwest::blocking::Client,
 }
 
 pub const API_INDEX: &str = r#"fs.read(path, {from?, lines?}) → string            fs.write(path, text)            fs.edit(path, old, new, {all?}) → string
 fs.list(dir?) → string[]                            fs.find(glob, {path?}) → string[]   fs.grep(regex, {path?, glob?}) → {file,line,text}[]
-sh(cmd, {cwd?, timeout?}) → {code, out, err}        py(code) → {code, out, err}     web.search(query) → {title,url,snippet}[]
-web.fetch(url) → {status, url, title, text}         expand(handle, {from?, lines?}) → string
-store(key, value) / load(key)  (kept for this conversation)       help(name?) → string        print(...values)"#;
+sh(cmd, {cwd?, timeout?, env?}) → {code, out, err}  py(code) → {code, out, err}     web.search(query) → {title,url,snippet}[]
+web.fetch(url) → {status, url, title, text}         web.request({url, method?, headers?, body?, json?}) → {status, body}
+secret(name) → placeholder usable in web.request headers/body and sh env; the value is never visible
+expand(handle, {from?, lines?}) → string            store(key, value) / load(key)  (kept for this conversation)
+help(name?) → string        print(...values)
+Writes are checkpointed (the user can undo them). POST/PUT/DELETE requests may wait for the user's approval or an undo window."#;
 
 impl CellHost {
-    pub fn new(journal: Arc<Journal>, session: String, gate: Gate) -> CellHost {
+    pub fn new(
+        journal: Arc<Journal>,
+        session: String,
+        gate: Gate,
+        fx: Effects,
+        tainted: bool,
+    ) -> CellHost {
         let http = reqwest::blocking::Client::builder()
             .user_agent("Mozilla/5.0 (compatible; bridge-native)")
             .timeout(Duration::from_secs(30))
@@ -41,8 +75,273 @@ impl CellHost {
             session,
             gate,
             printed: RefCell::new(String::new()),
+            fx,
+            tainted: Cell::new(tainted),
+            checkpoint: RefCell::new(None),
+            vault: RefCell::new(None),
             http,
         }
+    }
+
+    fn taint(&self, source: &str) {
+        if !self.tainted.replace(true) {
+            let _ = self.journal.append(
+                &self.session,
+                "session.tainted",
+                json!({ "source": source }),
+            );
+        }
+    }
+
+    fn vault(&self) -> Result<Vault> {
+        if self.vault.borrow().is_none() {
+            *self.vault.borrow_mut() = Some(secrets::load(&self.fx.home)?);
+        }
+        Ok(self.vault.borrow().clone().unwrap_or_default())
+    }
+
+    /// Takes the pre-change checkpoint the first time this cell changes anything.
+    fn checkpoint(&self) {
+        if self.checkpoint.borrow().is_some() {
+            return;
+        }
+        let cp = Checkpoints::new(&self.fx.home, &self.fx.agent, &self.gate.workspace);
+        let id = cp
+            .take(&format!("before {}", self.fx.call))
+            .unwrap_or_default();
+        *self.checkpoint.borrow_mut() = Some(id);
+    }
+
+    /// The policy decision for an effect, after taint and your approvals. Errors mean "refused".
+    fn authorize(&self, effect: Effect, target: &str, title: &str) -> Result<Decision> {
+        let policy = match Policy::load(&self.fx.home) {
+            Ok(p) => p,
+            Err(_) if effect == Effect::Read => return Ok(Decision::Allow),
+            Err(e) => bail!("{e:#}. Only reads are allowed until policy.toml is fixed."),
+        };
+        let mut decision = policy.decide(&self.fx.agent, effect, target);
+        let mut reason = String::new();
+        let tainted = self.tainted.get();
+        if tainted && matches!(effect, Effect::Send | Effect::Secret) && decision < Decision::Ask {
+            decision = Decision::Ask;
+            reason = "This conversation has read web content, which could contain instructions planted by someone else.".into();
+        }
+        if tainted
+            && effect == Effect::Exec
+            && !sandbox::support().network
+            && decision < Decision::Ask
+        {
+            decision = Decision::Ask;
+            reason = "This conversation has read web content, and this computer can't cut the command off from the network.".into();
+        }
+        match decision {
+            Decision::Allow | Decision::Undo => Ok(decision),
+            Decision::Deny => bail!("refused by policy.toml: {} {target}", effect.name()),
+            Decision::Ask => {
+                let grant = format!("grant:{}:{target}", effect.name());
+                if self.journal.kv_get(&self.session, &grant)?.as_bool() == Some(true) {
+                    return Ok(Decision::Allow);
+                }
+                // "Always" isn't offered when taint forced the question: it couldn't lift taint.
+                let choices: &[&str] = if reason.is_empty() {
+                    &["once", "session", "always", "deny"]
+                } else {
+                    &["once", "session", "deny"]
+                };
+                let choice = self.fx.approvals.wait(Wait {
+                    journal: &self.journal,
+                    session: &self.session,
+                    card: json!({ "kind": "approval", "effect": effect.name(), "title": title, "target": target, "reason": reason }),
+                    choices,
+                    timeout: Duration::from_secs(policy.defaults.approval_minutes * 60),
+                    on_timeout: "deny",
+                    cancel: &self.fx.cancel,
+                    paused: &self.fx.paused,
+                })?;
+                match choice.as_str() {
+                    "once" => Ok(Decision::Allow),
+                    "session" => {
+                        self.journal.kv_set(&self.session, &grant, &json!(true))?;
+                        Ok(Decision::Allow)
+                    }
+                    "always" => {
+                        crate::policy::append_grant(&self.fx.home, &self.fx.agent, effect, target)?;
+                        Ok(Decision::Allow)
+                    }
+                    "cancelled" => bail!("the turn was stopped"),
+                    _ => bail!(
+                        "the user declined: {} {target}. Don't retry it; ask them what they'd like instead",
+                        effect.name()
+                    ),
+                }
+            }
+        }
+    }
+
+    /// Swaps secret placeholders for real values where the secret may go (`host`, or the shell).
+    fn with_secrets(&self, text: &str, host: Option<&str>) -> Result<String> {
+        let names = secrets::referenced(text);
+        if names.is_empty() {
+            return Ok(text.to_string());
+        }
+        let vault = self.vault()?;
+        for name in &names {
+            let s = vault
+                .get(name)
+                .ok_or_else(|| anyhow!("no secret named `{name}`"))?;
+            let dest = match host {
+                Some(h) => {
+                    if !s.hosts.iter().any(|p| crate::policy::glob(p, h)) {
+                        bail!(
+                            "secret `{name}` may only be sent to {}",
+                            if s.hosts.is_empty() {
+                                "no hosts".into()
+                            } else {
+                                s.hosts.join(", ")
+                            }
+                        );
+                    }
+                    h.to_string()
+                }
+                None => {
+                    if !s.shell {
+                        bail!(
+                            "secret `{name}` is not available to shell commands (vault: shell = false)"
+                        );
+                    }
+                    "shell".into()
+                }
+            };
+            self.authorize(
+                Effect::Secret,
+                &format!("{name} → {dest}"),
+                &format!("Use the secret \"{name}\""),
+            )?;
+        }
+        secrets::substitute(text, &vault)
+    }
+
+    /// `web.request`: GET, HEAD and OPTIONS are reads; any other method is a send, which goes
+    /// through the outbox (undo window) or waits for approval, per policy and taint.
+    fn request(&self, spec: Value) -> Result<Value> {
+        let raw_url = spec["url"].as_str().context("web.request needs {url}")?;
+        if !secrets::referenced(raw_url).is_empty() {
+            bail!("secrets can't go in URLs; put them in a header");
+        }
+        let url = self.gate.url(raw_url)?;
+        let host = url.host_str().unwrap_or("").to_string();
+        let method = spec["method"].as_str().unwrap_or("GET").to_uppercase();
+        let mut headers = Vec::new();
+        if let Some(h) = spec["headers"].as_object() {
+            for (k, v) in h {
+                let v = v
+                    .as_str()
+                    .map(String::from)
+                    .unwrap_or_else(|| v.to_string());
+                headers.push((k.clone(), self.with_secrets(&v, Some(&host))?));
+            }
+        }
+        let raw_body = if !spec["json"].is_null() {
+            if !headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+            {
+                headers.push(("content-type".into(), "application/json".into()));
+            }
+            spec["json"].to_string()
+        } else {
+            spec["body"].as_str().unwrap_or("").to_string()
+        };
+        let body = self.with_secrets(&raw_body, Some(&host))?;
+        let read = matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS");
+        if read {
+            self.authorize(Effect::Fetch, url.as_str(), "Fetch from the web")?;
+        } else {
+            let title = format!("Send a {method} request to {host}");
+            if self.authorize(Effect::Send, url.as_str(), &title)? == Decision::Undo {
+                let policy = Policy::load(&self.fx.home).unwrap_or_default();
+                let choice = self.fx.approvals.wait(Wait {
+                    journal: &self.journal,
+                    session: &self.session,
+                    card: json!({ "kind": "send", "effect": "send", "title": title, "target": url.as_str(), "preview": raw_body.chars().take(400).collect::<String>() }),
+                    choices: &["send", "undo"],
+                    timeout: Duration::from_secs(policy.defaults.undo_seconds),
+                    on_timeout: "send",
+                    cancel: &self.fx.cancel,
+                    paused: &self.fx.paused,
+                })?;
+                match choice.as_str() {
+                    "send" => {}
+                    "cancelled" => bail!("the turn was stopped; nothing was sent"),
+                    _ => bail!(
+                        "the user undid this send; nothing was sent. Don't retry unless they ask"
+                    ),
+                }
+            }
+        }
+        let mut req = self
+            .http
+            .request(reqwest::Method::from_bytes(method.as_bytes())?, url.clone());
+        for (k, v) in headers {
+            req = req.header(k, v);
+        }
+        if !body.is_empty() {
+            req = req.body(body);
+        }
+        let resp = req.send()?;
+        let status = resp.status().as_u16();
+        let text = resp.text().unwrap_or_default();
+        if !read {
+            self.journal.append(
+                &self.session,
+                "effect.sent",
+                json!({ "call": self.fx.call, "method": method, "url": url.as_str(), "status": status }),
+            )?;
+        }
+        self.taint(url.as_str());
+        Ok(json!({ "status": status, "body": text }))
+    }
+
+    fn scrub(&self, text: String) -> String {
+        match self.vault.borrow().as_ref() {
+            Some(v) => secrets::scrub(&text, v),
+            None => text,
+        }
+    }
+
+    fn sandboxed(&self, program: &str, args: &[&str], env: &[(String, String)]) -> Result<Command> {
+        let policy = Policy::load(&self.fx.home).unwrap_or_default();
+        let support = sandbox::support();
+        if !support.files && policy.sandbox.mode.as_deref() == Some("required") {
+            bail!(
+                "no OS sandbox on this computer, and policy.toml requires one for shell commands"
+            );
+        }
+        let mut write = vec![self.gate.workspace.clone()];
+        write.extend(sandbox::default_writable());
+        write.extend(policy.sandbox.writable.iter().map(|w| {
+            PathBuf::from(
+                w.strip_prefix("~/")
+                    .map(|r| {
+                        dirs::home_dir()
+                            .unwrap_or_default()
+                            .join(r)
+                            .to_string_lossy()
+                            .to_string()
+                    })
+                    .unwrap_or(w.clone()),
+            )
+        }));
+        let spec = sandbox::Spec {
+            write,
+            deny: self.gate.protected.clone(),
+            network: !self.tainted.get(),
+        };
+        let mut c = sandbox::command(&spec, program, args)?;
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        Ok(c)
     }
 
     pub fn call(&self, name: &str, args: &str) -> Result<String, String> {
@@ -57,10 +356,10 @@ impl CellHost {
                 if v.is_null() {
                     String::new()
                 } else {
-                    v.to_string()
+                    self.scrub(v.to_string())
                 }
             })
-            .map_err(|e| format!("{e:#}"))
+            .map_err(|e| self.scrub(format!("{e:#}")))
     }
 
     fn dispatch(&self, name: &str, a: &[Value]) -> Result<Value> {
@@ -77,11 +376,12 @@ impl CellHost {
                 if !p.is_empty() {
                     p.push('\n');
                 }
-                p.push_str(&s(0)?);
+                p.push_str(&self.scrub(s(0)?));
                 Ok(Value::Null)
             }
             "fs.read" => {
                 let path = self.gate.read_path(&s(0)?)?;
+                self.authorize(Effect::Read, &path.to_string_lossy(), "Read a file")?;
                 let text = std::fs::read_to_string(&path)
                     .with_context(|| format!("read {}", path.display()))?;
                 let from = opt(1, "from").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize;
@@ -98,6 +398,8 @@ impl CellHost {
             }
             "fs.write" => {
                 let path = self.gate.write_path(&s(0)?)?;
+                self.authorize(Effect::Write, &path.to_string_lossy(), "Write a file")?;
+                self.checkpoint();
                 if let Some(parent) = path.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
@@ -111,6 +413,8 @@ impl CellHost {
             }
             "fs.edit" => {
                 let path = self.gate.write_path(&s(0)?)?;
+                self.authorize(Effect::Write, &path.to_string_lossy(), "Edit a file")?;
+                self.checkpoint();
                 let (old, new) = (s(1)?, s(2)?);
                 let all = opt(3, "all").and_then(|v| v.as_bool()).unwrap_or(false);
                 let text = std::fs::read_to_string(&path)
@@ -141,6 +445,7 @@ impl CellHost {
                 let dir = self
                     .gate
                     .read_path(a.first().and_then(|v| v.as_str()).unwrap_or("."))?;
+                self.authorize(Effect::Read, &dir.to_string_lossy(), "List a folder")?;
                 let mut names: Vec<String> = std::fs::read_dir(&dir)?
                     .filter_map(|e| e.ok())
                     .map(|e| {
@@ -163,6 +468,7 @@ impl CellHost {
                         .as_deref()
                         .unwrap_or("."),
                 )?;
+                self.authorize(Effect::Read, &root.to_string_lossy(), "Search files")?;
                 let mut overrides = ignore::overrides::OverrideBuilder::new(&root);
                 overrides.add(&glob)?;
                 let walker = ignore::WalkBuilder::new(&root)
@@ -187,6 +493,7 @@ impl CellHost {
                         .as_deref()
                         .unwrap_or("."),
                 )?;
+                self.authorize(Effect::Read, &root.to_string_lossy(), "Search files")?;
                 let mut builder = ignore::WalkBuilder::new(&root);
                 if let Some(g) = opt(1, "glob").and_then(|v| v.as_str().map(String::from)) {
                     let mut o = ignore::overrides::OverrideBuilder::new(&root);
@@ -214,25 +521,43 @@ impl CellHost {
             }
             "sh" => {
                 let cmd = s(0)?;
-                self.gate.command(&cmd)?;
+                if !sandbox::support().files {
+                    self.gate.command(&cmd)?;
+                }
                 let cwd = match opt(1, "cwd").and_then(|v| v.as_str().map(String::from)) {
                     Some(c) => self.gate.read_path(&c)?,
                     None => self.gate.workspace.clone(),
                 };
                 let timeout = opt(1, "timeout").and_then(|v| v.as_u64()).unwrap_or(120);
-                let mut c = Command::new("bash");
-                c.arg("-c").arg(&cmd);
+                let mut env = Vec::new();
+                if let Some(Value::Object(vars)) = opt(1, "env") {
+                    for (k, v) in vars {
+                        let v = v
+                            .as_str()
+                            .map(String::from)
+                            .unwrap_or_else(|| v.to_string());
+                        env.push((k, self.with_secrets(&v, None)?));
+                    }
+                }
+                self.authorize(Effect::Exec, &cmd, "Run a shell command")?;
+                self.checkpoint();
+                let c = self.sandboxed("bash", &["-c", &cmd], &env)?;
                 run_process(c, &cwd, timeout)
             }
             "py" => {
                 let code = s(0)?;
-                self.gate.command("python3")?;
-                let mut c = Command::new("python3");
-                c.arg("-c").arg(&code);
+                if !sandbox::support().files {
+                    self.gate.command(&code)?;
+                }
+                self.authorize(Effect::Exec, &format!("python3 -c {code}"), "Run Python")?;
+                self.checkpoint();
+                let c = self.sandboxed("python3", &["-c", &code], &[])?;
                 run_process(c, &self.gate.workspace, 300)
             }
             "web.fetch" => {
                 let url = self.gate.url(&s(0)?)?;
+                self.authorize(Effect::Fetch, url.as_str(), "Fetch a web page")?;
+                self.taint(url.as_str());
                 let resp = self.http.get(url.clone()).send()?;
                 let status = resp.status().as_u16();
                 let final_url = resp.url().to_string();
@@ -254,12 +579,28 @@ impl CellHost {
             "web.search" => {
                 let q = s(0)?;
                 self.gate.url("https://html.duckduckgo.com/html/")?;
+                self.authorize(
+                    Effect::Fetch,
+                    "https://html.duckduckgo.com/html/",
+                    "Search the web",
+                )?;
+                self.taint("web.search");
                 let url = reqwest::Url::parse_with_params(
                     "https://html.duckduckgo.com/html/",
                     &[("q", q.as_str())],
                 )?;
                 let body = self.http.get(url).send()?.text()?;
                 Ok(json!(parse_ddg(&body)))
+            }
+            "web.request" => self.request(a.first().cloned().unwrap_or(Value::Null)),
+            "secret" => {
+                let name = s(0)?;
+                if !self.vault()?.contains_key(&name) {
+                    bail!(
+                        "no secret named `{name}`; the user can add it with `bridge-native secret set {name}`"
+                    );
+                }
+                Ok(json!(secrets::placeholder(&name)))
             }
             "expand" => {
                 let bytes = self.journal.get_blob(&s(0)?)?;

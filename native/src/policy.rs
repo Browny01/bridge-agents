@@ -1,0 +1,402 @@
+//! Policies: which effects an agent may perform on its own, which wait for you, and which are refused.
+//!
+//! The policy is `<home>/policy.toml`. It is re-read on every effect, so edits apply at once.
+//! Each rule can carry `match` and `not_match` examples. They are checked whenever the file is
+//! loaded, and a policy with a failing example is rejected as a whole (fail closed: only reads
+//! are allowed until it is fixed).
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+/// What kind of effect a host call has. The gate decides per class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effect {
+    /// Reading local files.
+    Read,
+    /// Changing files in the workspace (checkpointed, so it can be undone).
+    Write,
+    /// Running a shell command or Python inside the OS sandbox.
+    Exec,
+    /// Reading from the network (search, fetch, GET requests).
+    Fetch,
+    /// Anything that leaves the machine and can't be taken back (POST, PUT, DELETE, messages).
+    Send,
+    /// Using a stored secret inside an effect.
+    Secret,
+}
+
+impl Effect {
+    pub fn name(self) -> &'static str {
+        match self {
+            Effect::Read => "read",
+            Effect::Write => "write",
+            Effect::Exec => "exec",
+            Effect::Fetch => "fetch",
+            Effect::Send => "send",
+            Effect::Secret => "secret",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Decision {
+    /// Runs without asking.
+    Allow,
+    /// Sends are staged and leave after the undo window unless you undo them. Same as allow
+    /// for other effects.
+    Undo,
+    /// Waits for your approval in Bridge.
+    Ask,
+    /// Refused.
+    Deny,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug)]
+pub struct Rule {
+    pub effect: Effect,
+    /// Glob over the target: a path, URL or command. `*` stays within one path segment,
+    /// `**` matches anything, `?` one character, `\` escapes. Omit to match every target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// Limits the rule to one agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    pub decision: Decision,
+    #[serde(default, rename = "match", skip_serializing_if = "Vec::is_empty")]
+    pub matches: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_match: Vec<String>,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct Defaults {
+    #[serde(default = "allow")]
+    pub read: Decision,
+    #[serde(default = "allow")]
+    pub write: Decision,
+    #[serde(default = "allow")]
+    pub exec: Decision,
+    #[serde(default = "allow")]
+    pub fetch: Decision,
+    #[serde(default = "undo")]
+    pub send: Decision,
+    #[serde(default = "allow")]
+    pub secret: Decision,
+    /// How long a staged send waits before it leaves.
+    #[serde(default = "undo_seconds")]
+    pub undo_seconds: u64,
+    /// How long an approval request waits before it counts as denied.
+    #[serde(default = "approval_minutes")]
+    pub approval_minutes: u64,
+}
+
+impl Default for Defaults {
+    fn default() -> Self {
+        toml::from_str("").unwrap()
+    }
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct SandboxPolicy {
+    /// `required` refuses to run shell commands when the OS sandbox is unavailable.
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// Extra directories shell commands may write to, besides the workspace, temp and caches.
+    #[serde(default)]
+    pub writable: Vec<String>,
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct Policy {
+    #[serde(default)]
+    pub defaults: Defaults,
+    #[serde(default)]
+    pub rules: Vec<Rule>,
+    #[serde(default)]
+    pub sandbox: SandboxPolicy,
+}
+
+fn allow() -> Decision {
+    Decision::Allow
+}
+fn undo() -> Decision {
+    Decision::Undo
+}
+fn undo_seconds() -> u64 {
+    60
+}
+fn approval_minutes() -> u64 {
+    30
+}
+
+pub const TEMPLATE: &str = r#"# Bridge Native permissions. Edits apply immediately.
+#
+# Effects: read (local files), write (workspace files, undoable), exec (shell and Python in
+# the OS sandbox), fetch (network reads), send (anything that leaves your computer), secret
+# (using a stored secret).
+# Decisions: allow, undo (sends wait out an undo window first), ask (wait for you), deny.
+#
+# Whatever the policy says, once a conversation has read web content, sends and secret use
+# need your approval and shell commands run without network access.
+
+[defaults]
+read = "allow"
+write = "allow"
+exec = "allow"
+fetch = "allow"
+send = "undo"
+secret = "allow"
+undo_seconds = 60
+approval_minutes = 30
+
+[sandbox]
+# mode = "required"         # refuse shell commands if the OS sandbox is unavailable
+# writable = ["~/code"]     # extra directories shell commands may write to
+
+# Rules are checked in order; the first match wins. `match` and `not_match` are examples
+# that must hold, so a typo can't silently widen a rule.
+#
+# [[rules]]
+# effect = "send"
+# target = "https://hooks.slack.com/**"
+# decision = "allow"
+# match = ["https://hooks.slack.com/services/T0/B0/abc"]
+# not_match = ["https://example.com/hooks.slack.com/"]
+#
+# [[rules]]
+# effect = "exec"
+# target = "**git push**"
+# decision = "ask"
+# match = ["git push origin main"]
+"#;
+
+/// Glob match where `*` stays within a `/` segment, `**` crosses them, `?` is one character and
+/// `\` escapes the next character.
+pub fn glob(pattern: &str, text: &str) -> bool {
+    fn go(p: &[char], t: &[char]) -> bool {
+        match p.first() {
+            None => t.is_empty(),
+            Some('\\') if p.len() > 1 => t.first() == Some(&p[1]) && go(&p[2..], &t[1..]),
+            Some('*') if p.get(1) == Some(&'*') => {
+                let rest = &p[2..];
+                (0..=t.len()).any(|i| go(rest, &t[i..]))
+            }
+            Some('*') => {
+                let rest = &p[1..];
+                for i in 0..=t.len() {
+                    if go(rest, &t[i..]) {
+                        return true;
+                    }
+                    if i < t.len() && t[i] == '/' {
+                        return false;
+                    }
+                }
+                false
+            }
+            Some('?') => !t.is_empty() && t[0] != '/' && go(&p[1..], &t[1..]),
+            Some(c) => t.first() == Some(c) && go(&p[1..], &t[1..]),
+        }
+    }
+    let p: Vec<char> = expand_home(pattern).chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    go(&p, &t)
+}
+
+fn expand_home(s: &str) -> String {
+    match s.strip_prefix("~/") {
+        Some(rest) => dirs::home_dir()
+            .map(|h| h.join(rest).to_string_lossy().to_string())
+            .unwrap_or_else(|| s.to_string()),
+        None => s.to_string(),
+    }
+}
+
+/// Escapes glob characters so a literal target only matches itself.
+pub fn literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(c, '*' | '?' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+impl Policy {
+    pub fn parse(text: &str) -> Result<Policy> {
+        let policy: Policy = toml::from_str(text)?;
+        for (i, rule) in policy.rules.iter().enumerate() {
+            let pattern = rule.target.as_deref().unwrap_or("**");
+            for m in &rule.matches {
+                if !glob(pattern, m) {
+                    bail!(
+                        "rule {} ({} {pattern}): example `{m}` should match but doesn't",
+                        i + 1,
+                        rule.effect.name()
+                    );
+                }
+            }
+            for m in &rule.not_match {
+                if glob(pattern, m) {
+                    bail!(
+                        "rule {} ({} {pattern}): example `{m}` should not match but does",
+                        i + 1,
+                        rule.effect.name()
+                    );
+                }
+            }
+        }
+        Ok(policy)
+    }
+
+    /// Loads `<home>/policy.toml`, writing the template on first run.
+    pub fn load(home: &Path) -> Result<Policy> {
+        let path = home.join("policy.toml");
+        if !path.exists() {
+            std::fs::write(&path, TEMPLATE)?;
+        }
+        let text = std::fs::read_to_string(&path)?;
+        Policy::parse(&text).with_context(|| format!("{} is invalid", path.display()))
+    }
+
+    /// The decision for one effect, before taint and approvals are considered.
+    pub fn decide(&self, agent: &str, effect: Effect, target: &str) -> Decision {
+        for rule in &self.rules {
+            if rule.effect != effect || rule.agent.as_deref().is_some_and(|a| a != agent) {
+                continue;
+            }
+            if rule.target.as_deref().is_none_or(|p| glob(p, target)) {
+                return rule.decision;
+            }
+        }
+        let d = &self.defaults;
+        match effect {
+            Effect::Read => d.read,
+            Effect::Write => d.write,
+            Effect::Exec => d.exec,
+            Effect::Fetch => d.fetch,
+            Effect::Send => d.send,
+            Effect::Secret => d.secret,
+        }
+    }
+}
+
+/// Adds an "always allow" rule from an approval, as plain text you can read and remove.
+pub fn append_grant(home: &Path, agent: &str, effect: Effect, target: &str) -> Result<()> {
+    let rule = Rule {
+        effect,
+        target: Some(literal(target)),
+        agent: Some(agent.to_string()),
+        decision: Decision::Allow,
+        matches: vec![target.to_string()],
+        not_match: vec![],
+    };
+    #[derive(Serialize)]
+    struct One<'a> {
+        rules: [&'a Rule; 1],
+    }
+    let block = toml::to_string(&One { rules: [&rule] })?;
+    let path = home.join("policy.toml");
+    let old = std::fs::read_to_string(&path).unwrap_or_default();
+    let grant = format!(
+        "# Added from Bridge (\"Always allow\") on {}.\n{block}\n",
+        crate::context::civil_date(crate::journal::now())
+    );
+    // Grants go before the first rule so a broader "ask" rule further down can't shadow them.
+    let at = old
+        .match_indices("[[rules]]")
+        .find(|(i, _)| *i == 0 || old[..*i].ends_with('\n'))
+        .map(|(i, _)| i);
+    let text = match at {
+        Some(i) => format!("{}{grant}\n{}", &old[..i], &old[i..]),
+        None => format!("{old}\n{grant}"),
+    };
+    Policy::parse(&text)?;
+    std::fs::write(&path, text)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn globs() {
+        assert!(glob(
+            "https://api.github.com/**",
+            "https://api.github.com/repos/a/b"
+        ));
+        assert!(!glob(
+            "https://api.github.com/*",
+            "https://api.github.com/repos/a"
+        ));
+        assert!(glob("**git push**", "cd x && git push origin main"));
+        assert!(!glob("https://a.com/**", "https://a.com.evil.net/x"));
+        assert!(glob(&literal("rm *.txt"), "rm *.txt"));
+        assert!(!glob(&literal("rm *.txt"), "rm a.txt"));
+        assert!(glob("a?c", "abc") && !glob("a?c", "a/c"));
+    }
+
+    #[test]
+    fn first_matching_rule_wins_then_defaults() {
+        let p = Policy::parse(
+            r#"
+[defaults]
+send = "ask"
+[[rules]]
+effect = "send"
+target = "https://hooks.example.com/**"
+decision = "allow"
+match = ["https://hooks.example.com/a"]
+not_match = ["https://evil.com/https://hooks.example.com/"]
+[[rules]]
+effect = "exec"
+agent = "kid"
+decision = "deny"
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            p.decide("a", Effect::Send, "https://hooks.example.com/x"),
+            Decision::Allow
+        );
+        assert_eq!(p.decide("a", Effect::Send, "https://x.com/"), Decision::Ask);
+        assert_eq!(p.decide("kid", Effect::Exec, "ls"), Decision::Deny);
+        assert_eq!(p.decide("a", Effect::Exec, "ls"), Decision::Allow);
+        assert_eq!(p.defaults.undo_seconds, 60);
+    }
+
+    #[test]
+    fn failing_examples_reject_the_policy() {
+        let err = Policy::parse(
+            "[[rules]]\neffect = \"send\"\ntarget = \"https://a.com/*\"\ndecision = \"allow\"\nmatch = [\"https://a.com/x/y\"]\n",
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("should match"));
+        assert!(Policy::parse(TEMPLATE).is_ok());
+    }
+
+    #[test]
+    fn grants_are_appended_as_literal_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        Policy::load(dir.path()).unwrap();
+        append_grant(dir.path(), "a", Effect::Send, "https://x.com/hook?id=*").unwrap();
+        let p = Policy::load(dir.path()).unwrap();
+        assert_eq!(
+            p.decide("a", Effect::Send, "https://x.com/hook?id=*"),
+            Decision::Allow
+        );
+        assert_eq!(
+            p.decide("a", Effect::Send, "https://x.com/hook?id=2"),
+            Decision::Undo
+        );
+        assert_eq!(
+            p.decide("b", Effect::Send, "https://x.com/hook?id=*"),
+            Decision::Undo
+        );
+    }
+}

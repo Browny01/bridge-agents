@@ -217,6 +217,19 @@ impl Journal {
         )?)
     }
 
+    /// Prompt plus output tokens of every model call since a time.
+    pub fn tokens_since(&self, since_ms: i64) -> Result<u64> {
+        let n: i64 = self.db().query_row(
+            "SELECT COALESCE(SUM(
+               COALESCE(json_extract(data, '$.usage.input'), 0) + COALESCE(json_extract(data, '$.usage.output'), 0)
+             + COALESCE(json_extract(data, '$.usage.cache_read'), 0) + COALESCE(json_extract(data, '$.usage.cache_write'), 0)), 0)
+             FROM events WHERE kind = 'assistant.message' AND at >= ?1",
+            [since_ms],
+            |r| r.get(0),
+        )?;
+        Ok(n.max(0) as u64)
+    }
+
     pub fn last_seq(&self) -> Result<i64> {
         Ok(self
             .db()

@@ -233,6 +233,7 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
             "protocol": PROTOCOL,
             "seq": j.last_seq()?,
             "providers": engine.config.providers.iter().map(|p| json!({"id": p.id, "kind": format!("{:?}", p.kind).to_lowercase(), "models": p.models.iter().map(|m| &m.id).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+            "sandbox": crate::sandbox::support(),
         }),
         "agents.list" => {
             let mut rows = Vec::new();
@@ -322,7 +323,14 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
             json!({ "ok": true })
         }
         "turn.cancel" => json!({ "cancelled": engine.cancel(str_param(p, "session")?) }),
-        "usage.summary" => engine.usage(p["session"].as_str())?,
+        "usage.summary" => engine.budget(p["session"].as_str())?,
+        "approval.answer" => {
+            engine
+                .approvals
+                .answer(str_param(p, "id")?, str_param(p, "choice")?)?;
+            json!({ "ok": true })
+        }
+        "checkpoints.restore" => engine.restore(str_param(p, "session")?, str_param(p, "call")?)?,
         "blobs.read" => {
             let bytes = j.get_blob(str_param(p, "handle")?)?;
             json!({ "text": String::from_utf8_lossy(&bytes) })

@@ -14,11 +14,31 @@ USAGE:
   bridge-native service uninstall                  Stop and remove the background service
   bridge-native [--home DIR] login chatgpt         Sign in with your ChatGPT subscription (device code)
   bridge-native [--home DIR] usage                 Show total tokens and cost
+  bridge-native [--home DIR] secret set NAME [--host HOST]… [--shell]
+                                                   Store a secret agents can use but never see
+  bridge-native [--home DIR] secret list|rm NAME   List or remove stored secrets
+  bridge-native [--home DIR] policy test           Check policy.toml and its examples
   bridge-native version";
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
+fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // The sandbox helper restricts itself and execs the command; it must not start threads first.
+    if args.first().map(String::as_str) == Some("__sandbox") {
+        match bridge_native::sandbox::enter(&args[1..]) {
+            Ok(never) => match never {},
+            Err(e) => {
+                eprintln!("sandbox: {e:#}");
+                std::process::exit(126);
+            }
+        }
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run(args))
+}
+
+async fn run(mut args: Vec<String>) -> Result<()> {
     let mut home: Option<PathBuf> = None;
     if let Some(i) = args.iter().position(|a| a == "--home") {
         home = args.get(i + 1).map(PathBuf::from);
@@ -53,6 +73,25 @@ async fn main() -> Result<()> {
             Ok(())
         }
         "chat" => chat(config, &args[1..]).await,
+        "secret" => bridge_native::secrets::cli(&config.home, &args[1..]),
+        "policy" => match args.get(1).map(String::as_str) {
+            Some("test") => {
+                let p = bridge_native::policy::Policy::load(&config.home)?;
+                let s = bridge_native::sandbox::support();
+                println!(
+                    "policy.toml is valid: {} rule(s), every example holds.\nShell sandbox: {}{}",
+                    p.rules.len(),
+                    s.kind,
+                    if s.network {
+                        " (can block network)"
+                    } else {
+                        ""
+                    }
+                );
+                Ok(())
+            }
+            _ => bail!("usage: bridge-native policy test"),
+        },
         "service" => match args.get(1).map(String::as_str) {
             Some("install") => bridge_native::service::install(&config.home),
             Some("uninstall") => bridge_native::service::uninstall(),
@@ -143,6 +182,40 @@ async fn chat(config: Config, args: &[String]) -> Result<()> {
                 if !e.data["text"].as_str().unwrap_or("").is_empty() {
                     println!();
                 }
+            }
+            "approval.request" => {
+                let d = &e.data;
+                let choices: Vec<String> = d["choices"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|c| c.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                eprintln!(
+                    "\n\x1b[1m{}\x1b[0m\n  {}{}",
+                    d["title"].as_str().unwrap_or("Permission needed"),
+                    d["target"].as_str().unwrap_or(""),
+                    d["reason"]
+                        .as_str()
+                        .filter(|r| !r.is_empty())
+                        .map(|r| format!("\n  {r}"))
+                        .unwrap_or_default()
+                );
+                eprint!("  [{}] (Enter = {}): ", choices.join("/"), choices[0]);
+                let _ = std::io::stderr().flush();
+                let (engine, id) = (engine.clone(), d["id"].as_str().unwrap_or("").to_string());
+                std::thread::spawn(move || {
+                    let mut line = String::new();
+                    let _ = std::io::stdin().read_line(&mut line);
+                    let pick = line.trim();
+                    let choice = choices
+                        .iter()
+                        .find(|c| !pick.is_empty() && c.starts_with(pick))
+                        .unwrap_or(&choices[0]);
+                    let _ = engine.approvals.answer(&id, choice);
+                });
             }
             "turn.done" | "turn.cancelled" => break,
             "turn.error" => bail!("{}", e.data["message"].as_str().unwrap_or("turn failed")),

@@ -28,13 +28,15 @@ import {
   Mic,
   SlidersHorizontal,
   ShieldCheck,
+  Send,
+  Undo2,
   Square,
   Users,
   CircleCheck,
   X,
 } from 'lucide-react';
 import { Button, IconButton } from '@bridge/ui';
-import type { AgentMessage, Approval } from '@bridge/core';
+import type { AgentMessage, Approval, UsageSummary } from '@bridge/core';
 import { useBridge } from '../lib/store';
 import { stripAskRequests, peerReplyParts, visiblePeerText } from '@bridge/agents';
 import { usePeers } from '../lib/peers';
@@ -114,22 +116,27 @@ const Message = memo(function Message({
       </article>
     );
   return message.role === 'tool' ? (
-    <details className="tool-result">
-      <summary>
-        {message.tool?.status === 'running' ? (
-          <LoaderCircle size={14} className="spin" />
-        ) : (
-          <CircleCheck size={16} />
-        )}
-        <span>{(message.tool?.name ?? 'Tool result').replaceAll('_', ' ')}</span>
-        <span className={`tool-state ${message.tool?.status === 'running' ? 'running' : ''}`}>
-          {message.tool?.status === 'running' ? 'Running' : 'Completed'}
-        </span>
-        <ChevronDown size={13} />
-      </summary>
-      <div className="tool-detail-heading">Execution details</div>
-      <pre>{message.tool?.detail ?? message.content}</pre>
-    </details>
+    <>
+      <details className="tool-result">
+        <summary>
+          {message.tool?.status === 'running' ? (
+            <LoaderCircle size={14} className="spin" />
+          ) : (
+            <CircleCheck size={16} />
+          )}
+          <span>{(message.tool?.name ?? 'Tool result').replaceAll('_', ' ')}</span>
+          <span className={`tool-state ${message.tool?.status === 'running' ? 'running' : ''}`}>
+            {message.tool?.status === 'running' ? 'Running' : 'Completed'}
+          </span>
+          <ChevronDown size={13} />
+        </summary>
+        <div className="tool-detail-heading">Execution details</div>
+        <pre>{message.tool?.detail ?? message.content}</pre>
+      </details>
+      {!!message.tool?.undoFiles && (
+        <UndoFiles toolId={message.tool.id} files={message.tool.undoFiles} />
+      )}
+    </>
   ) : (
     <article className={`message message-${message.role} ${fresh ? 'message-new' : ''}`}>
       <div className="message-content">
@@ -203,11 +210,111 @@ function PeerStrip() {
     </div>
   );
 }
+function money(n: number) {
+  return n > 0 && n < 0.01 ? '<$0.01' : `$${n.toFixed(2)}`;
+}
+function tokenCount(n: number) {
+  return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n);
+}
+/** Spend today and in this conversation, and what the next step will roughly cost. */
+function BudgetChip({ running }: { running: boolean }) {
+  const provider = useBridge((s) => s.provider);
+  const sessionId = useBridge((s) => s.activeId);
+  const [usage, setUsage] = useState<UsageSummary | null>(null);
+  useEffect(() => {
+    if (!provider?.usage || running) return;
+    let live = true;
+    provider.usage(sessionId).then(
+      (u) => live && setUsage(u),
+      () => live && setUsage(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [provider, sessionId, running]);
+  if (!provider?.usage || !usage) return null;
+  const priced = usage.next?.priced ?? usage.today.cost > 0;
+  const amount = (cost: number, tokens: number) =>
+    priced ? money(cost) : `${tokenCount(tokens)} tokens`;
+  const parts = [
+    `${amount(usage.today.cost, usage.today.tokens)}${
+      priced && usage.dailyCap ? ` of ${money(usage.dailyCap)}` : ''
+    } today`,
+  ];
+  if (usage.conversation?.calls)
+    parts.push(`${amount(usage.conversation.cost, usage.conversation.tokens)} this conversation`);
+  if (usage.next) parts.push(`next step ≈ ${amount(usage.next.cost, usage.next.tokens)}`);
+  const near = !!usage.dailyCap && usage.today.cost >= usage.dailyCap * 0.8;
+  return (
+    <p
+      className={`budget-chip ${near ? 'near-cap' : ''}`}
+      title={
+        usage.dailyCap
+          ? `Daily cap ${money(usage.dailyCap)}${usage.turnCap ? `, ${money(usage.turnCap)} per request` : ''}. Set in runtime.toml under [limits].`
+          : 'No daily cap set. Add one in runtime.toml under [limits].'
+      }
+    >
+      {parts.join(' · ')}
+    </p>
+  );
+}
+function UndoFiles({ toolId, files }: { toolId: string; files: number }) {
+  const provider = useBridge((s) => s.provider);
+  const sessionId = useBridge((s) => s.activeId);
+  const [state, setState] = useState<'idle' | 'busy' | 'done'>('idle');
+  const [error, setError] = useState('');
+  if (!provider?.undoStep || !sessionId) return null;
+  const restore = provider.undoStep.bind(provider);
+  return (
+    <div className="tool-undo">
+      <Button
+        variant="secondary"
+        disabled={state !== 'idle'}
+        onClick={() => {
+          setState('busy');
+          setError('');
+          restore(sessionId, toolId).then(
+            () => setState('done'),
+            (e: unknown) => {
+              setError(e instanceof Error ? e.message : String(e));
+              setState('idle');
+            },
+          );
+        }}
+      >
+        <Undo2 size={14} />
+        {state === 'done'
+          ? 'Files restored'
+          : `Undo file changes (${files} file${files === 1 ? '' : 's'})`}
+      </Button>
+      {error && <span role="alert">{error}</span>}
+    </div>
+  );
+}
+function useCountdown(until?: number) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!until) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [until]);
+  return until ? Math.max(0, Math.ceil((until - now) / 1000)) : undefined;
+}
+const CHOICE_LABELS: Record<string, string> = {
+  once: 'Allow once',
+  session: 'Allow for this conversation',
+  always: 'Always allow',
+  deny: 'Deny',
+  send: 'Send now',
+  undo: 'Undo',
+};
 function ApprovalCard({ approval }: { approval: Approval }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const provider = useBridge((s) => s.provider);
   const profile = useBridge((s) => s.profile);
+  const sending = approval.kind === 'send';
+  const left = useCountdown(sending ? approval.expiresAt : undefined);
   async function answer(choice: string) {
     setBusy(true);
     try {
@@ -233,29 +340,32 @@ function ApprovalCard({ approval }: { approval: Approval }) {
     }
   }
   return (
-    <div className="approval">
+    <div className={`approval ${sending ? 'approval-send' : ''}`}>
       <div>
-        <ShieldCheck size={18} />
-        <strong>Permission needed</strong>
+        {sending ? <Send size={17} /> : <ShieldCheck size={18} />}
+        <strong>
+          {sending
+            ? left === undefined
+              ? 'Sending soon'
+              : left > 0
+                ? `Sending in ${left}s`
+                : 'Sending…'
+            : 'Permission needed'}
+        </strong>
       </div>
       <p>{approval.description}</p>
+      {approval.reason && <p className="approval-reason">{approval.reason}</p>}
       {approval.command && <pre>{approval.command}</pre>}
+      {approval.preview && <pre className="approval-preview">{approval.preview}</pre>}
       <div>
         {approval.choices.map((choice) => (
           <Button
             key={choice}
             disabled={busy}
-            variant={choice === 'deny' ? 'secondary' : 'primary'}
+            variant={choice === 'deny' || choice === 'undo' ? 'secondary' : 'primary'}
             onClick={() => void answer(choice)}
           >
-            {(
-              {
-                once: 'Allow once',
-                session: 'Allow for session',
-                always: 'Always allow',
-                deny: 'Deny',
-              } as Record<string, string>
-            )[choice] ?? choice}
+            {CHOICE_LABELS[choice] ?? choice}
           </Button>
         ))}
       </div>
@@ -279,7 +389,7 @@ export function Chat() {
     () =>
       (conversation?.messages ?? EMPTY_MESSAGES).filter(
         (m) =>
-          (prefs.showToolActivity || m.role !== 'tool') &&
+          (prefs.showToolActivity || m.role !== 'tool' || !!m.tool?.undoFiles) &&
           (prefs.streaming || !conversation?.running || !m.id.startsWith('stream-')),
       ),
     [conversation?.messages, conversation?.running, prefs.showToolActivity, prefs.streaming],
@@ -515,6 +625,7 @@ export function Chat() {
             </IconButton>
           </div>
         )}
+        <BudgetChip running={conversation?.running ?? false} />
         <Composer key={`${s.connectionId}:${s.profile}`} running={conversation?.running ?? false} />
       </div>
     </section>

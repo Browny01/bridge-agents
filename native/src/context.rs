@@ -28,7 +28,7 @@ pub fn run_tool() -> ToolDef {
     }
 }
 
-fn civil_date(ms: i64) -> String {
+pub fn civil_date(ms: i64) -> String {
     let days = ms.div_euclid(86_400_000);
     // Howard Hinnant's days-from-civil inverse.
     let z = days + 719_468;

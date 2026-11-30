@@ -246,7 +246,11 @@ async fn chat_runs_cells_and_survives_kill_9_mid_cell() {
         &mut events,
     )
     .await;
-    assert_eq!(usage["calls"], 3);
+    assert_eq!(usage["conversation"]["calls"], 3);
+    assert!(
+        usage["next"]["tokens"].as_u64().unwrap() > 0,
+        "a forecast is given"
+    );
     server.kill().unwrap();
     let _ = server.wait();
 }

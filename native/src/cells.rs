@@ -5,6 +5,8 @@
 
 use rquickjs::{Context, Ctx, Exception, Function, Promise, Runtime, Value};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Host dispatcher: `(name, args_json) -> Ok(result_json) | Err(message)`.
@@ -28,7 +30,8 @@ globalThis.print = (...a) => { __host("print", JSON.stringify([a.map(__fmt).join
 globalThis.console = { log: print, info: print, warn: print, error: print, debug: print };
 const __ns = (name, fns) => Object.freeze(Object.fromEntries(fns.map((f) => [f, (...a) => __call(name + "." + f, a)])));
 globalThis.fs = __ns("fs", ["read", "write", "edit", "list", "find", "grep"]);
-globalThis.web = __ns("web", ["search", "fetch"]);
+globalThis.web = __ns("web", ["search", "fetch", "request"]);
+globalThis.secret = (...a) => __call("secret", a);
 globalThis.sh = (...a) => __call("sh", a);
 globalThis.py = (...a) => __call("py", a);
 globalThis.expand = (...a) => __call("expand", a);
@@ -65,15 +68,20 @@ fn describe_error(ctx: &Ctx<'_>, err: rquickjs::Error) -> String {
         .unwrap_or_else(|| "uncaught exception".into())
 }
 
-pub fn run(code: &str, host: Host, timeout: Duration) -> CellResult {
+/// Runs a cell. `paused` holds milliseconds spent waiting for you (approvals, undo windows),
+/// which don't count against `timeout`.
+pub fn run(code: &str, host: Host, timeout: Duration, paused: Arc<AtomicU64>) -> CellResult {
     let started = Instant::now();
+    let p = paused.clone();
+    let over =
+        move || started.elapsed() >= timeout + Duration::from_millis(p.load(Ordering::SeqCst));
     let mut result = CellResult::default();
     let outcome = (|| -> Result<(), String> {
         let rt = Runtime::new().map_err(|e| e.to_string())?;
         rt.set_memory_limit(256 * 1024 * 1024);
         rt.set_max_stack_size(1024 * 1024);
-        let deadline = started + timeout;
-        rt.set_interrupt_handler(Some(Box::new(move || Instant::now() > deadline)));
+        let over = over.clone();
+        rt.set_interrupt_handler(Some(Box::new(over)));
         let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
         ctx.with(|ctx| {
             let h = host.clone();
@@ -116,7 +124,7 @@ pub fn run(code: &str, host: Host, timeout: Duration) -> CellResult {
         })
     })();
     if let Err(e) = outcome {
-        result.error = Some(if started.elapsed() >= timeout {
+        result.error = Some(if over() {
             format!("cell stopped after {}s (time limit)", timeout.as_secs())
         } else {
             e
@@ -150,6 +158,7 @@ mod tests {
             "const t = fs.read('a.txt'); print('len', t.length); return {n: t.length}",
             host(log.clone()),
             Duration::from_secs(5),
+            Arc::default(),
         );
         assert_eq!(r.error, None);
         assert_eq!(r.value.as_deref(), Some("{\"n\":9}"));
@@ -164,9 +173,15 @@ mod tests {
             "try { use('boom').x() } catch (e) { return e.message }",
             host(log.clone()),
             Duration::from_secs(5),
+            Arc::default(),
         );
         assert_eq!(r.value.as_deref(), Some("\"denied by policy\""));
-        let r = run("use('boom').x()", host(log), Duration::from_secs(5));
+        let r = run(
+            "use('boom').x()",
+            host(log),
+            Duration::from_secs(5),
+            Arc::default(),
+        );
         assert!(r.error.unwrap().contains("denied by policy"));
     }
 
@@ -177,9 +192,15 @@ mod tests {
             "const x = await Promise.resolve(2); return x * 3",
             host(log.clone()),
             Duration::from_secs(5),
+            Arc::default(),
         );
         assert_eq!(r.value.as_deref(), Some("6"));
-        let r = run("while (true) {}", host(log), Duration::from_millis(300));
+        let r = run(
+            "while (true) {}",
+            host(log),
+            Duration::from_millis(300),
+            Arc::default(),
+        );
         assert!(r.error.unwrap().contains("time limit"));
     }
 
@@ -189,6 +210,7 @@ mod tests {
             "return (",
             host(Rc::new(RefCell::new(vec![]))),
             Duration::from_secs(5),
+            Arc::default(),
         );
         assert!(r.error.is_some());
     }

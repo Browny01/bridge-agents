@@ -91,6 +91,7 @@ export function applyEvent(state: Conversation, event: AgentEvent): Conversation
                     0,
                     50000,
                   ),
+                  ...(typeof p.undo_files === 'number' ? { undoFiles: p.undo_files } : {}),
                 },
               }
             : m,
@@ -106,6 +107,10 @@ export function applyEvent(state: Conversation, event: AgentEvent): Conversation
         choices: Array.isArray(p.choices) ? (p.choices as string[]) : ['deny'],
         generation: event.generation,
         rpc: p.rpc_id !== undefined,
+        ...(p.kind === 'send' || p.kind === 'approval' ? { kind: p.kind } : {}),
+        ...(typeof p.reason === 'string' && p.reason ? { reason: p.reason } : {}),
+        ...(typeof p.preview === 'string' && p.preview ? { preview: p.preview } : {}),
+        ...(typeof p.expires === 'number' ? { expiresAt: p.expires } : {}),
       };
       return { ...next, approvals: [...next.approvals.filter((a) => a.id !== id), a] };
     }
