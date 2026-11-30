@@ -871,6 +871,7 @@ async fn desktop_update(
 ) -> Result<Option<String>, String> {
     #[cfg(desktop)]
     {
+        #[cfg(target_os = "linux")]
         use tauri::Manager;
         use tauri_plugin_updater::UpdaterExt;
         if !app.config().plugins.0.contains_key("updater") {
