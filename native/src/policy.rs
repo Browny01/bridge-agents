@@ -25,6 +25,8 @@ pub enum Effect {
     Send,
     /// Using a stored secret inside an effect.
     Secret,
+    /// Saving to long-term memory (beliefs, user.md).
+    Memory,
 }
 
 impl Effect {
@@ -36,6 +38,7 @@ impl Effect {
             Effect::Fetch => "fetch",
             Effect::Send => "send",
             Effect::Secret => "secret",
+            Effect::Memory => "memory",
         }
     }
 }
@@ -85,6 +88,8 @@ pub struct Defaults {
     pub send: Decision,
     #[serde(default = "allow")]
     pub secret: Decision,
+    #[serde(default = "allow")]
+    pub memory: Decision,
     /// How long a staged send waits before it leaves.
     #[serde(default = "undo_seconds")]
     pub undo_seconds: u64,
@@ -136,11 +141,11 @@ pub const TEMPLATE: &str = r#"# Bridge Native permissions. Edits apply immediate
 #
 # Effects: read (local files), write (workspace files, undoable), exec (shell and Python in
 # the OS sandbox), fetch (network reads), send (anything that leaves your computer), secret
-# (using a stored secret).
+# (using a stored secret), memory (saving to long-term memory).
 # Decisions: allow, undo (sends wait out an undo window first), ask (wait for you), deny.
 #
-# Whatever the policy says, once a conversation has read web content, sends and secret use
-# need your approval and shell commands run without network access.
+# Whatever the policy says, once a conversation has read web content, sends, secret use and
+# memory writes need your approval and shell commands run without network access.
 
 [defaults]
 read = "allow"
@@ -149,6 +154,7 @@ exec = "allow"
 fetch = "allow"
 send = "undo"
 secret = "allow"
+memory = "allow"
 undo_seconds = 60
 approval_minutes = 30
 
@@ -281,6 +287,7 @@ impl Policy {
             Effect::Fetch => d.fetch,
             Effect::Send => d.send,
             Effect::Secret => d.secret,
+            Effect::Memory => d.memory,
         }
     }
 }

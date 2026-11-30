@@ -5,6 +5,7 @@ use crate::approvals::{Approvals, Wait};
 use crate::checkpoint::Checkpoints;
 use crate::gate::Gate;
 use crate::journal::Journal;
+use crate::memory::{Belief, Memory};
 use crate::policy::{Decision, Effect, Policy};
 use crate::sandbox;
 use crate::secrets::{self, Vault};
@@ -32,6 +33,7 @@ pub struct Effects {
     pub approvals: Arc<Approvals>,
     pub cancel: watch::Receiver<bool>,
     pub paused: Arc<AtomicU64>,
+    pub memory: Arc<Memory>,
 }
 
 pub struct CellHost {
@@ -53,6 +55,8 @@ fs.list(dir?) → string[]                            fs.find(glob, {path?}) →
 sh(cmd, {cwd?, timeout?, env?}) → {code, out, err}  py(code) → {code, out, err}     web.search(query) → {title,url,snippet}[]
 web.fetch(url) → {status, url, title, text}         web.request({url, method?, headers?, body?, json?}) → {status, body}
 secret(name) → placeholder usable in web.request headers/body and sh env; the value is never visible
+memory.search(query) → {subject,text,shared}[]   memory.read(subject) → string|null   memory.forget(subject)
+memory.save(subject, text, {shared?}) (replaces that subject)   memory.profile() → user.md   memory.profile(text) (replaces it)
 expand(handle, {from?, lines?}) → string            store(key, value) / load(key)  (kept for this conversation)
 help(name?) → string        print(...values)
 Writes are checkpointed (the user can undo them). POST/PUT/DELETE requests may wait for the user's approval or an undo window."#;
@@ -122,7 +126,10 @@ impl CellHost {
         let mut decision = policy.decide(&self.fx.agent, effect, target);
         let mut reason = String::new();
         let tainted = self.tainted.get();
-        if tainted && matches!(effect, Effect::Send | Effect::Secret) && decision < Decision::Ask {
+        if tainted
+            && matches!(effect, Effect::Send | Effect::Secret | Effect::Memory)
+            && decision < Decision::Ask
+        {
             decision = Decision::Ask;
             reason = "This conversation has read web content, which could contain instructions planted by someone else.".into();
         }
@@ -593,6 +600,83 @@ impl CellHost {
                 Ok(json!(parse_ddg(&body)))
             }
             "web.request" => self.request(a.first().cloned().unwrap_or(Value::Null)),
+            "memory.search" => {
+                let limit = opt(1, "limit").and_then(|v| v.as_u64()).unwrap_or(5) as usize;
+                let hits = self
+                    .fx
+                    .memory
+                    .search(&self.fx.agent, &s(0)?, limit.min(20))?;
+                Ok(json!(hits.iter().map(|b| json!({"subject": b.subject, "text": b.text, "shared": b.scope == "shared", "observed": b.observed})).collect::<Vec<_>>()))
+            }
+            "memory.read" => {
+                let subject = s(0)?;
+                let m = &self.fx.memory;
+                Ok(m.read(&self.fx.agent, &subject)
+                    .or_else(|| m.read("shared", &subject))
+                    .map(|b| json!(b.text))
+                    .unwrap_or(Value::Null))
+            }
+            "memory.save" => {
+                let (subject, text) = (s(0)?, s(1)?);
+                let shared = opt(2, "shared").and_then(|v| v.as_bool()).unwrap_or(false);
+                self.authorize(
+                    Effect::Memory,
+                    &format!("{subject}: {text}"),
+                    &format!("Remember \"{subject}\""),
+                )?;
+                let belief = Belief {
+                    scope: if shared {
+                        "shared".into()
+                    } else {
+                        self.fx.agent.clone()
+                    },
+                    subject: subject.clone(),
+                    text,
+                    provenance: if self.tainted.get() {
+                        "agent, approved by you".into()
+                    } else {
+                        "agent".into()
+                    },
+                    observed: crate::context::civil_date(crate::journal::now())[..10].to_string(),
+                    source: format!("conversation {}", self.session),
+                };
+                self.fx
+                    .memory
+                    .save(&belief, &format!("agent {}", self.fx.agent))?;
+                Ok(json!(format!("saved \"{subject}\"")))
+            }
+            "memory.forget" => {
+                let subject = s(0)?;
+                let shared = opt(1, "shared").and_then(|v| v.as_bool()).unwrap_or(false);
+                self.authorize(
+                    Effect::Memory,
+                    &format!("forget {subject}"),
+                    &format!("Forget \"{subject}\""),
+                )?;
+                let scope = if shared {
+                    "shared".to_string()
+                } else {
+                    self.fx.agent.clone()
+                };
+                self.fx
+                    .memory
+                    .forget(&scope, &subject, &format!("agent {}", self.fx.agent))?;
+                Ok(json!(format!("forgot \"{subject}\"")))
+            }
+            "memory.profile" => match a.first().and_then(|v| v.as_str()) {
+                None => Ok(json!(self.fx.memory.profile())),
+                Some(text) => {
+                    self.authorize(
+                        Effect::Memory,
+                        &format!("user.md: {text}"),
+                        "Update what all agents know about you (user.md)",
+                    )?;
+                    self.fx
+                        .memory
+                        .set_profile(text, &format!("agent {}", self.fx.agent))?;
+                    Ok(json!("updated user.md"))
+                }
+            },
             "secret" => {
                 let name = s(0)?;
                 if !self.vault()?.contains_key(&name) {

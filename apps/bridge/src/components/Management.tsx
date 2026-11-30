@@ -4,6 +4,7 @@ import { Button } from '@bridge/ui';
 import { WorkspaceDialog } from './WorkspaceDialog';
 import { McpEditor } from './McpEditor';
 import { RoutineEditor } from './RoutineEditor';
+import { NativeMemory } from './NativeMemory';
 import { useBridge } from '../lib/store';
 type Row = Record<string, unknown>;
 const rows = (v: unknown): Row[] => (Array.isArray(v) ? (v as Row[]) : []);
@@ -434,7 +435,8 @@ export function Management({
           </p>
         </>
       )}
-      {section === 'memory' && (
+      {section === 'memory' && data.native === true && <NativeMemory data={data} reload={load} />}
+      {section === 'memory' && Object.keys(data).length > 0 && data.native !== true && (
         <>
           <p>
             Active provider: <strong>{String(data.active || 'Built-in')}</strong>

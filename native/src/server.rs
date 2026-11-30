@@ -238,6 +238,7 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
         "agents.list" => {
             let mut rows = Vec::new();
             for a in j.agents()? {
+                let a = engine.agent(&a.id).unwrap_or(a);
                 let mut v = json!(a);
                 if let Some(s) = j.sessions(&a.id)?.into_iter().next() {
                     v["sessionId"] = json!(s.id);
@@ -296,7 +297,15 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
                 name,
             };
             engine.config.resolve(&agent.model)?;
+            let before = existing
+                .as_ref()
+                .and_then(|a| engine.agent(&a.id).ok())
+                .map(|a| a.persona)
+                .unwrap_or_default();
             j.upsert_agent(&agent)?;
+            if before != agent.persona {
+                engine.set_persona(&agent.id, &agent.persona, "edited in Bridge")?;
+            }
             json!(agent)
         }
         "sessions.list" => {
@@ -331,6 +340,78 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
             json!({ "ok": true })
         }
         "checkpoints.restore" => engine.restore(str_param(p, "session")?, str_param(p, "call")?)?,
+        "memory.list" => {
+            let agent = str_param(p, "agent")?;
+            let m = &engine.memory;
+            let profile = m.profile();
+            json!({
+                "profile": profile,
+                "profileTokens": crate::context::tokens(&profile),
+                "profileLimit": crate::memory::PROFILE_TOKENS,
+                "persona": engine.agent(agent)?.persona,
+                "beliefs": m.list(agent),
+                "path": m.root(),
+            })
+        }
+        "memory.write" => {
+            let agent = str_param(p, "agent")?;
+            let text = str_param(p, "text")?;
+            match str_param(p, "kind")? {
+                "profile" => engine.memory.set_profile(text, "edited in Bridge")?,
+                "persona" => engine.set_persona(agent, text, "edited in Bridge")?,
+                "belief" => {
+                    let shared = p["shared"].as_bool().unwrap_or(false);
+                    let subject = str_param(p, "subject")?;
+                    let scope = if shared {
+                        "shared".to_string()
+                    } else {
+                        agent.to_string()
+                    };
+                    // An edit keeps the original source; the content is now yours.
+                    let old = engine.memory.read(&scope, subject);
+                    let why = if old.is_some() {
+                        "edited in Bridge"
+                    } else {
+                        "added in Bridge"
+                    };
+                    engine.memory.save(
+                        &crate::memory::Belief {
+                            scope,
+                            subject: subject.to_string(),
+                            text: text.to_string(),
+                            provenance: "you".into(),
+                            observed: crate::context::civil_date(crate::journal::now())[..10]
+                                .to_string(),
+                            source: old
+                                .map(|b| b.source)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or_else(|| "Bridge".into()),
+                        },
+                        why,
+                    )?
+                }
+                other => bail!("unknown memory kind `{other}`"),
+            }
+            json!({ "ok": true })
+        }
+        "memory.forget" => {
+            let agent = str_param(p, "agent")?;
+            let scope = if p["shared"].as_bool().unwrap_or(false) {
+                "shared"
+            } else {
+                agent
+            };
+            engine
+                .memory
+                .forget(scope, str_param(p, "subject")?, "removed in Bridge")?;
+            json!({ "ok": true })
+        }
+        "memory.history" => {
+            let limit = p["limit"].as_u64().unwrap_or(50).min(500) as usize;
+            json!(engine.memory.history(limit)?)
+        }
+        "memory.show" => json!({ "diff": engine.memory.show(str_param(p, "commit")?)? }),
+        "memory.revert" => json!({ "files": engine.revert_memory(str_param(p, "commit")?)? }),
         "blobs.read" => {
             let bytes = j.get_blob(str_param(p, "handle")?)?;
             json!({ "text": String::from_utf8_lossy(&bytes) })

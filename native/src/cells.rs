@@ -32,6 +32,7 @@ const __ns = (name, fns) => Object.freeze(Object.fromEntries(fns.map((f) => [f, 
 globalThis.fs = __ns("fs", ["read", "write", "edit", "list", "find", "grep"]);
 globalThis.web = __ns("web", ["search", "fetch", "request"]);
 globalThis.secret = (...a) => __call("secret", a);
+globalThis.memory = __ns("memory", ["search", "read", "save", "forget", "profile"]);
 globalThis.sh = (...a) => __call("sh", a);
 globalThis.py = (...a) => __call("py", a);
 globalThis.expand = (...a) => __call("expand", a);

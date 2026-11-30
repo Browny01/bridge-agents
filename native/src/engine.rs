@@ -11,7 +11,8 @@ use crate::config::{AgentSeed, Config};
 use crate::context::{self, FoldPrices};
 use crate::gate::Gate;
 use crate::host::{CellHost, Effects, PRINT_LIMIT};
-use crate::journal::{Agent, Journal};
+use crate::journal::{Agent, Event, Journal};
+use crate::memory::Memory;
 use crate::model::{self, Request, ToolCall};
 use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
@@ -27,6 +28,7 @@ pub struct Engine {
     pub journal: Arc<Journal>,
     pub config: Config,
     pub approvals: Arc<Approvals>,
+    pub memory: Arc<Memory>,
     running: Mutex<HashMap<String, watch::Sender<bool>>>,
 }
 
@@ -47,7 +49,9 @@ pub fn default_workspace(agent_id: &str) -> PathBuf {
 impl Engine {
     pub fn open(config: Config) -> Result<Arc<Engine>> {
         let journal = Arc::new(Journal::open(&config.home)?);
+        let memory = Arc::new(Memory::open(&config.home)?);
         let engine = Arc::new(Engine {
+            memory,
             journal,
             config,
             approvals: Arc::new(Approvals::default()),
@@ -55,6 +59,12 @@ impl Engine {
         });
         for seed in engine.config.agents.clone() {
             engine.seed_agent(&seed)?;
+        }
+        // Personas live in the memory repository (with history); move existing ones there.
+        for a in engine.journal.agents()? {
+            if engine.memory.persona(&a.id).is_none() && !a.persona.trim().is_empty() {
+                engine.memory.set_persona(&a.id, &a.persona, "imported")?;
+            }
         }
         Ok(engine)
     }
@@ -79,6 +89,92 @@ impl Engine {
                 .unwrap_or_default(),
             meta: existing.map(|a| a.meta).unwrap_or_else(|| json!({})),
         })
+    }
+
+    /// An agent with its persona read from the memory repository.
+    pub fn agent(&self, id: &str) -> Result<Agent> {
+        let mut a = self.journal.agent(id)?;
+        if let Some(p) = self.memory.persona(id) {
+            a.persona = p;
+        }
+        Ok(a)
+    }
+
+    /// Finds memory for user messages of the current turn that haven't been looked up yet and
+    /// records the notes, so they stay attached to that message. Returns whether it added any.
+    fn recall(&self, session: &str, agent: &str, events: &[Event]) -> Result<bool> {
+        let turn_start = events
+            .iter()
+            .rev()
+            .find(|e| TURN_END.contains(&e.kind.as_str()))
+            .map(|e| e.seq)
+            .unwrap_or(0);
+        let done: Vec<i64> = events
+            .iter()
+            .filter(|e| e.kind == "memory.recalled")
+            .filter_map(|e| e.data["for"].as_i64())
+            .collect();
+        let seen: Vec<String> = events
+            .iter()
+            .filter(|e| e.kind == "memory.recalled")
+            .flat_map(|e| e.data["subjects"].as_array().cloned().unwrap_or_default())
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect();
+        let mut added = false;
+        for e in events
+            .iter()
+            .filter(|e| e.kind == "user.message" && e.seq > turn_start && !done.contains(&e.seq))
+        {
+            let text: String = e.data["text"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .take(600)
+                .collect();
+            let hits: Vec<_> = self
+                .memory
+                .search(agent, &text, 6)?
+                .into_iter()
+                .filter(|b| !seen.contains(&format!("{}/{}", b.scope, b.subject)))
+                .take(3)
+                .collect();
+            let notes = if hits.is_empty() {
+                String::new()
+            } else {
+                crate::memory::notes(&hits)
+            };
+            self.journal.append(
+                session,
+                "memory.recalled",
+                json!({ "for": e.seq, "notes": notes, "subjects": hits.iter().map(|b| format!("{}/{}", b.scope, b.subject)).collect::<Vec<_>>() }),
+            )?;
+            added = true;
+        }
+        Ok(added)
+    }
+
+    /// Changes a persona (with history) and keeps the agent row in step.
+    pub fn set_persona(&self, id: &str, text: &str, why: &str) -> Result<()> {
+        self.memory.set_persona(id, text, why)?;
+        let mut a = self.journal.agent(id)?;
+        a.persona = text.to_string();
+        self.journal.upsert_agent(&a)
+    }
+
+    /// Undoes a memory change, including persona edits.
+    pub fn revert_memory(&self, commit: &str) -> Result<Vec<String>> {
+        let files = self.memory.revert(commit)?;
+        for f in &files {
+            if let Some(id) = f
+                .strip_prefix("agents/")
+                .and_then(|r| r.strip_suffix("/persona.md"))
+                && let Ok(mut a) = self.journal.agent(id)
+            {
+                a.persona = self.memory.persona(id).unwrap_or_default();
+                self.journal.upsert_agent(&a)?;
+            }
+        }
+        Ok(files)
     }
 
     pub fn is_running(&self, session: &str) -> bool {
@@ -166,7 +262,7 @@ impl Engine {
         mut cancel: watch::Receiver<bool>,
     ) -> Result<Outcome> {
         let s = self.journal.session(session)?;
-        let agent = self.journal.agent(&s.agent)?;
+        let agent = self.agent(&s.agent)?;
         let (provider, model_cfg) = self.config.resolve(&agent.model)?;
         std::fs::create_dir_all(&agent.workspace)
             .with_context(|| format!("create workspace {}", agent.workspace))?;
@@ -174,7 +270,7 @@ impl Engine {
         let cap = self.config.limits.working_set_tokens as u64;
         let mut fold_seq = s.fold_seq;
         let tools = [context::run_tool()];
-        let system = context::system(&agent);
+        let system = context::system(&agent, &self.memory.profile());
         // One cache key per agent: sessions of the same agent share the stable prefix.
         let cache_key = format!("bridge-native-{}", agent.id);
         let model_id = agent
@@ -190,7 +286,10 @@ impl Engine {
             if *cancel.borrow() {
                 return Ok(Outcome::Cancelled);
             }
-            let events = self.journal.session_events(session)?;
+            let mut events = self.journal.session_events(session)?;
+            if self.recall(session, &agent.id, &events)? {
+                events = self.journal.session_events(session)?;
+            }
             if let Some(seq) = context::plan_fold(&events, fold_seq, &FoldPrices { r, w }, cap) {
                 fold_seq = seq;
                 self.journal.set_fold(session, seq)?;
@@ -329,6 +428,7 @@ impl Engine {
             approvals: self.approvals.clone(),
             cancel: cancel.clone(),
             paused: paused.clone(),
+            memory: self.memory.clone(),
         };
         let joined = tokio::task::spawn_blocking(move || {
             let host = Rc::new(CellHost::new(journal, sid, gate, fx, tainted));
@@ -469,6 +569,7 @@ impl Engine {
                         | "session.tainted"
                         | "effect.sent"
                         | "checkpoint.restored"
+                        | "memory.recalled"
                 )
             }) else {
                 continue;
@@ -524,10 +625,10 @@ impl Engine {
         // Forecast: the next call resends the current context. Whatever the last call sent is
         // likely cached; anything newer is fresh input. Output is the recent average.
         let s = self.journal.session(session)?;
-        let agent = self.journal.agent(&s.agent)?;
+        let agent = self.agent(&s.agent)?;
         if let Ok((provider, model_cfg)) = self.config.resolve(&agent.model) {
             let events = self.journal.session_events(session)?;
-            let prompt = context::system(&agent)
+            let prompt = context::system(&agent, &self.memory.profile())
                 .iter()
                 .map(|t| context::tokens(t))
                 .sum::<u64>()

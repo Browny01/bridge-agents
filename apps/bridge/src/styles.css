@@ -3246,3 +3246,102 @@ svg.lucide[width='64'] {
   color: var(--error);
   font-size: 0.78571rem;
 }
+.native-memory .memory-editor {
+  margin: 0.57143rem 0;
+}
+.native-memory textarea,
+.native-memory input:not([type='checkbox']) {
+  width: 100%;
+}
+.memory-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.57143rem;
+  flex-wrap: wrap;
+}
+.memory-actions > span {
+  flex: 1;
+}
+.memory-actions small {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.memory-actions small.over {
+  color: var(--error);
+}
+.memory-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.57143rem;
+}
+.memory-new,
+.memory-item {
+  display: grid;
+  gap: 0.57143rem;
+  padding: 0.85714rem 1rem;
+  margin: 0.57143rem 0;
+  border: 1px solid var(--line);
+  border-radius: 0.85714rem;
+  background: var(--panel);
+}
+.memory-item p {
+  margin: 0;
+  font-size: 0.85714rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.memory-item-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.57143rem;
+  flex-wrap: wrap;
+}
+.memory-item-head small {
+  color: var(--faint);
+  font-size: 0.71429rem;
+}
+.memory-badge {
+  font-size: 0.71429rem;
+  padding: 0.07143rem 0.42857rem;
+  border-radius: 99px;
+  background: var(--hover);
+  color: var(--muted);
+}
+.memory-check {
+  display: flex;
+  align-items: center;
+  gap: 0.42857rem;
+  font-size: 0.85714rem;
+}
+.memory-change {
+  border-bottom: 1px solid var(--line);
+  padding: 0.42857rem 0;
+}
+.memory-change summary {
+  display: flex;
+  align-items: center;
+  gap: 0.57143rem;
+  cursor: pointer;
+  font-size: 0.85714rem;
+}
+.memory-change summary span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.memory-change summary time {
+  color: var(--faint);
+  font-size: 0.71429rem;
+  white-space: nowrap;
+}
+.memory-change pre {
+  max-height: 16rem;
+  overflow: auto;
+  font-size: 0.71429rem;
+  padding: 0.57143rem;
+  background: var(--rail);
+  border-radius: 0.57143rem;
+  white-space: pre-wrap;
+}

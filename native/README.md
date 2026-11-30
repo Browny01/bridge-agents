@@ -51,6 +51,25 @@ Every action a cell takes is checked against `~/.bridge-native/policy.toml`. Edi
 - The real value is inserted into requests to the hosts you named, and into shell environments only with `--shell`.
 - The value is scrubbed from all output.
 
+## Memory
+
+Memory is a git repository at `~/.bridge-native/memory/`, so every change has history and can be undone. You can edit it from Bridge (Settings → Memory) or by hand.
+
+| Path                              | What it holds                                                      |
+| --------------------------------- | ------------------------------------------------------------------ |
+| `user.md`                         | Lasting preferences about you, shared by all agents (≤ 600 tokens) |
+| `agents/<id>/persona.md`          | Who each agent is                                                  |
+| `shared/<subject>.md`             | Facts every agent can recall                                       |
+| `agents/<id>/memory/<subject>.md` | Facts only that agent recalls                                      |
+
+- `user.md` and the persona are part of the cached prompt prefix.
+- Saved facts are recalled automatically. Before each model call the runtime searches them (SQLite FTS5) for the newest message and attaches up to three as notes to that message. Recall costs no model call, and a fact isn't repeated within one conversation.
+- Each saved fact records where it came from: you, the agent, or the agent with your approval.
+- Saving a subject again replaces it; the old text stays in git.
+- Once a conversation has read web content, saving to memory needs your approval.
+
+Cells use `memory.profile()`, `memory.save(subject, text, {shared})`, `memory.search(query)`, `memory.read(subject)` and `memory.forget(subject)`.
+
 ## Layout
 
 | Module       | Job                                                                         |
@@ -67,6 +86,7 @@ Every action a cell takes is checked against `~/.bridge-native/policy.toml`. Edi
 | `sandbox`    | Landlock and Seatbelt for `sh` and `py`                                     |
 | `checkpoint` | Shadow-git workspace checkpoints and restore                                |
 | `secrets`    | Secret vault, placeholders, substitution and scrubbing                      |
+| `memory`     | Memory repository, beliefs, FTS5 recall and history                         |
 | `server`     | Bridge Native Protocol: JSON-RPC over WebSocket with replay                 |
 
 ## Test

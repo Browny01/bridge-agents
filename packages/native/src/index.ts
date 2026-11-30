@@ -9,6 +9,7 @@ import {
   type AgentSession,
   type Approval,
   type BotCustomization,
+  type ManagementApi,
   type ModelCatalog,
   type SessionSnapshot,
   type SocketFactory,
@@ -156,7 +157,38 @@ function splitModel(ref: string) {
 
 /** Bridge's client for its own runtime (`native/` in this repository). */
 export class BridgeNativeProvider implements AgentProvider {
-  readonly capabilities = { ...noCapabilities, chat: true, profiles: true, approvals: true };
+  readonly capabilities = {
+    ...noCapabilities,
+    chat: true,
+    profiles: true,
+    approvals: true,
+    memory: true,
+  };
+
+  /** Memory today; skills, MCP and routines arrive in later Bridge Native releases. */
+  readonly management: ManagementApi = {
+    read: async (section, profile, params = {}) => {
+      if (section === 'memory')
+        return {
+          native: true,
+          ...(await this.rpc.call<Record<string, unknown>>('memory.list', { agent: profile })),
+        };
+      if (section === 'memory.history')
+        return { changes: await this.rpc.call<unknown[]>('memory.history', params) };
+      if (section === 'memory.show')
+        return this.rpc.call<Record<string, unknown>>('memory.show', params);
+      throw new Error('Bridge Native manages this from runtime files for now (see ROADMAP.md).');
+    },
+    write: async (action, profile, params) => {
+      const methods: Record<string, string> = {
+        'memory.write': 'memory.write',
+        'memory.forget': 'memory.forget',
+        'memory.revert': 'memory.revert',
+      };
+      if (!methods[action]) throw new Error('Unsupported management action');
+      return this.rpc.call<Record<string, unknown>>(methods[action], { agent: profile, ...params });
+    },
+  };
   readonly computer = noComputer;
   private rpc = new RpcClient();
   private listeners = new Set<(event: AgentEvent) => void>();

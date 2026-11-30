@@ -591,6 +591,12 @@ fn permitted_runtime_frame(text: &str) -> bool {
                 | "blobs.read"
                 | "approval.answer"
                 | "checkpoints.restore"
+                | "memory.list"
+                | "memory.write"
+                | "memory.forget"
+                | "memory.history"
+                | "memory.show"
+                | "memory.revert"
         )
     )
 }
