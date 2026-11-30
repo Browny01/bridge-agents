@@ -88,6 +88,15 @@ pub struct Limits {
     /// Upper bound on the prompt's working set, in tokens, whatever the model's window.
     #[serde(default = "default_working_set")]
     pub working_set_tokens: u32,
+    /// Hard cap on model spend per UTC day across all agents, in US dollars.
+    #[serde(default)]
+    pub daily_usd: Option<f64>,
+    /// Hard cap on model spend for a single turn, in US dollars.
+    #[serde(default)]
+    pub turn_usd: Option<f64>,
+    /// Hard cap on prompt tokens sent during one turn; stops runaway loops on any model.
+    #[serde(default = "default_turn_tokens")]
+    pub turn_tokens: u64,
 }
 
 impl Default for Limits {
@@ -96,6 +105,9 @@ impl Default for Limits {
             max_steps_per_turn: default_steps(),
             cell_timeout_seconds: default_cell_seconds(),
             working_set_tokens: default_working_set(),
+            daily_usd: None,
+            turn_usd: None,
+            turn_tokens: default_turn_tokens(),
         }
     }
 }
@@ -115,6 +127,9 @@ fn default_steps() -> u32 {
 fn default_cell_seconds() -> u64 {
     120
 }
+fn default_turn_tokens() -> u64 {
+    1_000_000
+}
 fn default_working_set() -> u32 {
     48_000
 }
@@ -123,6 +138,12 @@ pub const TEMPLATE: &str = r#"# Bridge Native runtime configuration.
 # API keys are read from the environment variable named in api_key_env; never put keys here.
 
 listen = "127.0.0.1:9150"
+
+# Hard limits, enforced before every model call.
+# [limits]
+# daily_usd = 5.0        # all agents, per UTC day
+# turn_usd = 1.0         # one request from you, including every step it takes
+# turn_tokens = 1000000  # prompt tokens per turn, even on subscription models
 
 [[providers]]
 id = "openrouter"

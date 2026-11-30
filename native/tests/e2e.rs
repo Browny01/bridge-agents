@@ -43,7 +43,7 @@ fn start(home: &Path) -> Child {
 
 async fn connect(home: &Path, port: u16) -> Ws {
     let token = std::fs::read_to_string(home.join("token")).ok();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let token = token
             .clone()

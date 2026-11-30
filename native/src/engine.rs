@@ -179,6 +179,8 @@ impl Engine {
             .unwrap_or(&agent.model)
             .to_string();
 
+        let limits = self.config.limits.clone();
+        let (mut turn_usd, mut turn_tokens) = (0.0f64, 0u64);
         for step in 0..self.config.limits.max_steps_per_turn {
             if *cancel.borrow() {
                 return Ok(Outcome::Cancelled);
@@ -194,6 +196,37 @@ impl Engine {
                 "turn.state",
                 json!({ "state": "thinking", "step": step }),
             );
+            // Budgets: refuse a call whose worst case would cross a hard cap.
+            let prompt_estimate = system.iter().map(|t| context::tokens(t)).sum::<u64>()
+                + context::episode_tokens(&messages)
+                + 150;
+            let worst = model_cfg.cost(&model::Usage {
+                input: prompt_estimate,
+                output: model_cfg.max_output as u64,
+                ..Default::default()
+            });
+            if turn_tokens + prompt_estimate > limits.turn_tokens {
+                return Err(anyhow!(
+                    "stopped: this turn reached its limit of {} prompt tokens (limits.turn_tokens)",
+                    limits.turn_tokens
+                ));
+            }
+            if let Some(cap) = limits.turn_usd
+                && turn_usd + worst > cap
+            {
+                return Err(anyhow!(
+                    "stopped: the next step could take this turn past its ${cap:.2} limit (limits.turn_usd); ${turn_usd:.4} spent so far"
+                ));
+            }
+            if let Some(cap) = limits.daily_usd {
+                let today = crate::journal::now() / 86_400_000 * 86_400_000;
+                let spent = self.journal.spent_since(today)?;
+                if spent + worst > cap {
+                    return Err(anyhow!(
+                        "stopped: daily budget reached (${spent:.4} of ${cap:.2} spent today, limits.daily_usd)"
+                    ));
+                }
+            }
             let journal = self.journal.clone();
             let sid = session.to_string();
             let mut on_text =
@@ -213,6 +246,8 @@ impl Engine {
                 _ = cancel.changed() => return Ok(Outcome::Cancelled),
             };
             let cost = model_cfg.cost(&resp.usage);
+            turn_usd += cost;
+            turn_tokens += resp.usage.prompt_total().max(prompt_estimate);
             let reply = self.journal.append(
                 session,
                 "assistant.message",

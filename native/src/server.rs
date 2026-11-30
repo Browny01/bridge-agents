@@ -44,9 +44,21 @@ pub fn load_or_create_token(home: &Path) -> Result<String> {
 
 pub async fn serve(engine: Arc<Engine>) -> Result<()> {
     let token = load_or_create_token(&engine.config.home)?;
-    let listener = TcpListener::bind(&engine.config.listen)
-        .await
-        .with_context(|| format!("listen on {}", engine.config.listen))?;
+    // A quick restart can find the port briefly unavailable; retry for a few seconds.
+    let mut attempt = 0;
+    let listener = loop {
+        match TcpListener::bind(&engine.config.listen).await {
+            Ok(l) => break l,
+            Err(e) if attempt < 40 => {
+                attempt += 1;
+                if attempt == 1 {
+                    eprintln!("waiting for {} ({e})", engine.config.listen);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            Err(e) => return Err(e).with_context(|| format!("listen on {}", engine.config.listen)),
+        }
+    };
     eprintln!("bridge-native listening on ws://{}", engine.config.listen);
     loop {
         let (stream, _) = listener.accept().await?;

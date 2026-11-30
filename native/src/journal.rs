@@ -207,6 +207,16 @@ impl Journal {
             .and_then(|v| v["text"].as_str().map(String::from)))
     }
 
+    /// Dollars spent on model calls since `since_ms`.
+    pub fn spent_since(&self, since_ms: i64) -> Result<f64> {
+        Ok(self.db().query_row(
+            "SELECT COALESCE(SUM(json_extract(data, '$.cost')), 0.0) FROM events
+             WHERE kind = 'assistant.message' AND at >= ?1",
+            [since_ms],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn last_seq(&self) -> Result<i64> {
         Ok(self
             .db()
