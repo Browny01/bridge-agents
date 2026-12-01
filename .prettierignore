@@ -8,4 +8,3 @@ test-results/
 playwright-report/
 apps/bridge/public/catalog/
 **/.wrangler/
-apps/landing/index.html
