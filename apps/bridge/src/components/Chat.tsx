@@ -265,15 +265,22 @@ function BudgetChip({ running }: { running: boolean }) {
   if (usage.conversation?.calls)
     parts.push(`${amount(usage.conversation.cost, usage.conversation.tokens)} this conversation`);
   if (usage.next) parts.push(`next step ≈ ${amount(usage.next.cost, usage.next.tokens)}`);
+  if (usage.route) {
+    const model = usage.route.model.split('/').slice(1).join('/') || usage.route.model;
+    parts.push(`${model}${usage.route.effort ? ` (${usage.route.effort})` : ''}`);
+  }
   const near = !!usage.dailyCap && usage.today.cost >= usage.dailyCap * 0.8;
   return (
     <p
       className={`budget-chip ${near ? 'near-cap' : ''}`}
-      title={
+      title={[
         usage.dailyCap
           ? `Daily cap ${money(usage.dailyCap)}${usage.turnCap ? `, ${money(usage.turnCap)} per request` : ''}. Set in runtime.toml under [limits].`
-          : 'No daily cap set. Add one in runtime.toml under [limits].'
-      }
+          : 'No daily cap set. Add one in runtime.toml under [limits].',
+        usage.route ? `Model choice: ${usage.route.text}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n')}
     >
       {parts.join(' · ')}
     </p>

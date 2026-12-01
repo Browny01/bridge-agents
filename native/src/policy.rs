@@ -34,6 +34,9 @@ pub enum Effect {
     /// Clicking and typing on a screen: the agent's own virtual desktop (target `desktop
     /// <window>: click "Save"`) or your real display (target `screen <window>: …`).
     Computer,
+    /// Asking another agent: a native one (target its id), one in Bridge (`bridge <name>`), or
+    /// a remote A2A agent (`a2a <url>`).
+    Agent,
 }
 
 impl Effect {
@@ -49,6 +52,7 @@ impl Effect {
             Effect::Tool => "tool",
             Effect::Routine => "routine",
             Effect::Computer => "computer",
+            Effect::Agent => "agent",
         }
     }
 }
@@ -108,6 +112,8 @@ pub struct Defaults {
     /// allows it.
     #[serde(default = "allow")]
     pub computer: Decision,
+    #[serde(default = "allow")]
+    pub agent: Decision,
     /// How long a staged send waits before it leaves.
     #[serde(default = "undo_seconds")]
     pub undo_seconds: u64,
@@ -162,7 +168,8 @@ pub const TEMPLATE: &str = r#"# Bridge Native permissions. Edits apply immediate
 # (using a stored secret), memory (saving to long-term memory), tool (MCP tool calls, target
 # "server.tool"), routine (creating or changing scheduled work), computer (clicking and typing
 # on a screen, target `desktop <window>: click "Save"`; your real screen, target `screen …`,
-# always asks unless a rule allows it).
+# always asks unless a rule allows it), agent (asking another agent: a native agent's id,
+# `bridge <name>` for agents on other platforms in Bridge, `a2a <url>` for remote ones).
 # Decisions: allow, undo (sends wait out an undo window first), ask (wait for you), deny.
 #
 # Whatever the policy says, once a conversation has read web content, sends, secret use,
@@ -180,6 +187,7 @@ memory = "allow"
 tool = "allow"
 routine = "allow"
 computer = "allow"
+agent = "allow"
 undo_seconds = 60
 approval_minutes = 30
 
@@ -359,6 +367,7 @@ impl Policy {
             Effect::Tool => d.tool,
             Effect::Routine => d.routine,
             Effect::Computer => d.computer,
+            Effect::Agent => d.agent,
         }
     }
 }

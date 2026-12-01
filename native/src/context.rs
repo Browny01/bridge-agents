@@ -113,6 +113,12 @@ fn current_turn_start(events: &[Event]) -> i64 {
 
 /// Rebuilds the message list from durable events.
 pub fn messages(events: &[Event], fold_seq: i64) -> Vec<Msg> {
+    messages_for(events, fold_seq, None)
+}
+
+/// Like `messages`, for a given model: encrypted reasoning another model produced is left out
+/// (it only replays on the model that wrote it).
+pub fn messages_for(events: &[Event], fold_seq: i64, model: Option<&str>) -> Vec<Msg> {
     let notes: std::collections::HashMap<i64, &str> = events
         .iter()
         .filter(|e| e.kind == "memory.recalled")
@@ -160,7 +166,9 @@ pub fn messages(events: &[Event], fold_seq: i64) -> Vec<Msg> {
                         toolsets.insert(c.id.clone(), t.clone());
                     }
                 }
-                let replay = if e.seq > fold_seq {
+                let same_model =
+                    model.is_none_or(|m| e.data["model"].as_str().is_none_or(|x| x == m));
+                let replay = if e.seq > fold_seq && same_model {
                     e.data["replay"].as_array().cloned().unwrap_or_default()
                 } else {
                     vec![] // folded steps drop their encrypted reasoning too

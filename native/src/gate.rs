@@ -50,6 +50,7 @@ fn default_protected(home: &Path, runtime_home: &Path) -> Vec<PathBuf> {
         "runtime.db-wal",
         "runtime.db-shm",
         "token",
+        "a2a-token",
         "runtime.toml",
         "blobs",
         "secrets",

@@ -19,6 +19,9 @@ pub struct Config {
     pub browser: crate::browser::BrowserConfig,
     #[serde(default)]
     pub desktop: crate::desktop::DesktopConfig,
+    /// Remote agents reachable over A2A, by name.
+    #[serde(default)]
+    pub peers: Vec<PeerConfig>,
     /// Time zone for routines, such as "Australia/Perth"; the system's when unset.
     #[serde(default)]
     pub timezone: Option<String>,
@@ -93,6 +96,24 @@ pub struct AgentSeed {
     pub workspace: Option<PathBuf>,
     #[serde(default)]
     pub persona: Option<String>,
+    /// Cheaper `provider/model` refs to try first; the governor escalates on trouble.
+    #[serde(default)]
+    pub tiers: Vec<String>,
+    /// "cheap", "balanced" (default) or "best".
+    #[serde(default)]
+    pub compute: Option<String>,
+}
+
+/// A remote A2A agent: `url` is its base (the card is at `url/.well-known/agent-card.json`).
+#[derive(Deserialize, Clone, Debug)]
+pub struct PeerConfig {
+    pub name: String,
+    pub url: String,
+    /// Environment variable holding its bearer token, if it needs one.
+    #[serde(default)]
+    pub token_env: Option<String>,
+    #[serde(default)]
+    pub description: String,
 }
 
 #[derive(Deserialize, Clone, Debug)]

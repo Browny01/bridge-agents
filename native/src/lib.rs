@@ -12,6 +12,7 @@ pub mod context;
 pub mod desktop;
 pub mod engine;
 pub mod gate;
+pub mod governor;
 pub mod host;
 pub mod import;
 pub mod journal;

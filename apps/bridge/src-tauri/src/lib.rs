@@ -616,6 +616,8 @@ fn permitted_runtime_frame(text: &str) -> bool {
                 | "display.observe"
                 | "display.lease.acquire"
                 | "display.lease.release"
+                | "agents.relay"
+                | "agents.reply"
         )
     )
 }

@@ -26,6 +26,7 @@ Every action a cell takes is checked against `~/.bridge-native/policy.toml`. Edi
 | `send`     | POST, PUT, DELETE and anything else that leaves your computer             | wait 60 s for undo, then send |
 | `secret`   | using a stored secret in a request or command                             | allow, to its declared hosts  |
 | `computer` | clicking and typing on the agent's desktop (your real screen always asks) | allow                         |
+| `agent`    | asking another agent (native, in Bridge, or over A2A)                     | allow                         |
 
 **Decisions.**
 
@@ -212,6 +213,49 @@ changes on https://shop.example/:
 
 `bridge browser status` shows the browser and profiles; `bridge browser forget AGENT` signs an agent out of every site.
 
+## Compute governor
+
+Each step's model and reasoning effort are chosen per step, inside your budgets.
+
+```toml
+[[agents]]
+id = "default"
+model = "chatgpt/gpt-6-luna"         # the top tier
+tiers = ["openrouter/google/gemini-3-flash"]  # cheaper models tried first (optional)
+compute = "balanced"                 # "cheap", "balanced" (default) or "best"
+```
+
+- The ladder is: the cheaper tiers, then the agent's model, then that model at higher effort (effort applies when the provider sets one, such as `effort = "medium"` for ChatGPT).
+- `cheap` starts at low effort, `balanced` at the provider's effort, `best` uses the top model at high effort every step. Bridge's agent editor has the same setting (Compute); `tiers` stay in `runtime.toml`.
+- A turn starts at the bottom and climbs one rung for each sign of trouble: two failed steps in a row, a failed check (an `expect`, a test run), a repeated step or a screen action going in circles, you stepping in mid-turn or correcting the last answer, or a turn running past ten steps. The next turn starts at the bottom again.
+- Every change is journaled with its reason, shown in `bridge chat` (`⇅ gpt-6-luna (high effort): two steps failed in a row`) and in Bridge's budget chip.
+- Encrypted reasoning only replays on the model that produced it. Switching models costs some prompt caching.
+
+## Sub-agents and other agents
+
+- `agent.spawn(task)` runs a sub-agent: a fresh session of the same agent (or `{agent: "Beta"}`) that sees only its task, plus any handles you attach, not the conversation. It returns `{answer, handle}`; the full answer is a handle on this conversation's blackboard (`agent.board()`, `expand(handle)`).
+- `agent.all([...])` runs up to eight in parallel; `agent.race([...])` returns the first good answer and stops the rest. `dial` sets a sub-agent's compute.
+- **One budget.** Sub-agents share what's left of the turn's budget (`limits.turn_tokens`, `turn_usd`): each gets an equal slice and is stopped at its limit, and their spend counts toward the parent's turn and conversation. Sub-agents can start sub-agents only one level further.
+- Sub-agents' approval cards appear in the conversation that started them, marked "(sub-task)". A conversation that has read untrusted content passes that on, and a sub-agent that read some passes it back.
+- Sub-agent sessions don't appear in Bridge's conversation list.
+
+**Asking other agents.** `agent.ask(name, task)` reaches:
+
+- another Bridge Native agent, by name or id (it answers in its own session, with its own persona, memory and model);
+- an agent on another platform connected in Bridge (Hermes, OpenClaw, Ollama, A2A connections): the runtime asks Bridge, which routes the request through its agent hub and follows its **Agents may ask each other** setting (auto, ask you first, or off). This works while Bridge is open with that platform connected;
+- a remote A2A agent: `[[peers]]` in `runtime.toml` (`name`, `url`, `token_env`), or an `https://` URL.
+
+Asking is the `agent` effect in `policy.toml` (targets: the agent's id, `bridge <name>`, `a2a <url>`). After a conversation has read untrusted content, asks need your approval, and answers from outside the runtime count as untrusted.
+
+## A2A server
+
+Every agent is also an [A2A](https://a2a-protocol.org) agent (protocol 0.3, JSON-RPC):
+
+- card: `http://127.0.0.1:9150/a2a/<agent>/.well-known/agent-card.json` (public; name and a generic description only)
+- endpoint: `POST http://127.0.0.1:9150/a2a/<agent>` with `message/send`, `tasks/get`, `tasks/cancel`, and `Authorization: Bearer <A2A token>`
+
+`bridge a2a` prints the addresses and the token. The token can only give your agents tasks (it isn't the pairing token). Each `contextId` is one conversation, shown in Bridge as "A2A: …" and treated as untrusted, so sends, secrets, memory writes and asks still need your approval. To reach it from elsewhere, put it behind Tailscale or a tunnel. Bridge's own "A2A agent" connection works with these addresses.
+
 ## Desktop
 
 For apps with no API, command line or website, each agent gets its own screen.
@@ -342,6 +386,7 @@ OpenClaw maps the same way:
 | `cdp`        | A small Chrome DevTools Protocol client (WebSocket, sessions, events)       |
 | `browser`    | Managed Chromium per agent: snapshots, diffs, actions, the network gate     |
 | `browser.js` | The page script: refs, snapshots, actionability, recovery, extraction       |
+| `governor`   | Compute governor: per-step model and effort, escalation with reasons        |
 | `desktop`    | Agents' desktops: observation, gated actions, leases, takeover recording    |
 | `x11`        | Linux virtual desktop: Xvnc, session bus, window manager, XTEST input       |
 | `atspi`      | Accessibility trees over AT-SPI (D-Bus)                                     |

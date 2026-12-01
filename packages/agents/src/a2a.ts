@@ -187,7 +187,10 @@ export class A2AProvider extends LocalProvider {
     const streaming = this.card.capabilities?.streaming === true;
     const message = this.message(context);
     const b = this.binding;
-    const base = `${this.root()}${b.path}`;
+    // A card's URL usually names the full endpoint path, which may already include the root.
+    const root = this.root();
+    const base =
+      root && (b.path === root || b.path.startsWith(`${root}/`)) ? b.path : `${root}${b.path}`;
     let request;
     if (b.kind === 'rest') {
       request = {

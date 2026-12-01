@@ -662,6 +662,9 @@ async fn anthropic(
         "system": system,
         "messages": anthropic_messages(&req),
     });
+    if let Some(effort) = req.effort {
+        body["output_config"] = json!({ "effort": effort });
+    }
     let (tools, beta) = anthropic_tools(&req);
     if !tools.is_empty() {
         body["tools"] = json!(tools);
@@ -769,7 +772,28 @@ fn mock(
         .base_url
         .as_deref()
         .context("mock provider needs base_url = path to a JSON script")?;
-    let steps: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    // A list of steps, or {"default": [...], "<text>": [...]}: the list whose key appears in
+    // the conversation's first message (so sub-agents and other agents can have scripts too).
+    let script: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    let first = req
+        .messages
+        .iter()
+        .find_map(|m| match m {
+            Msg::User(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .unwrap_or("");
+    let steps: Vec<Value> = match script {
+        Value::Array(a) => a,
+        Value::Object(o) => o
+            .iter()
+            .find(|(k, _)| k.as_str() != "default" && first.contains(k.as_str()))
+            .map(|(_, v)| v.clone())
+            .or_else(|| o.get("default").cloned())
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default(),
+        _ => vec![],
+    };
     let n = req
         .messages
         .iter()

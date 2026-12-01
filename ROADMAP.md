@@ -6,7 +6,7 @@ This is where Bridge Native, Bridge's own agent runtime, stands today: what work
 
 **Legend:** ✅ works now, tested · 🚧 being built now · ⬜ not started
 
-Last updated 2026-12-01, after day 9 of 14.
+Last updated 2026-12-02, after day 10 of 14.
 
 ## Works now
 
@@ -78,6 +78,8 @@ Last updated 2026-12-01, after day 9 of 14.
   - It runs several clicks and keystrokes at once, waits for windows by itself, recovers when an app re-draws, and reports only what changed.
   - Every click and keystroke goes through the same permissions as everything else. Irreversible-looking clicks ask once the agent has read the screen, the same action isn't repeated on an unchanged screen, and after a crash the agent is told which action may or may not have happened.
   - Claude's and OpenAI's own computer-use tools work too, through the same checks.
+- ✅ **Adaptive models.** Each step uses the cheapest model and effort that should do, and steps up when something goes wrong (failed steps, failed checks, going in circles, you correcting it), with a one-line reason. Set Cheap, Balanced or Best per agent.
+- ✅ **Sub-agents and agents asking each other.** An agent can split work across sub-agents that run in parallel inside one budget, and ask other agents: other Bridge Native agents, your Hermes or OpenClaw agents through Bridge, or remote agents over A2A. Every agent is also reachable over A2A (`bridge a2a`).
 - ✅ **Secrets the agent can use but never see.** `bridge secret set github --host api.github.com` stores a value; cells use `secret("github")` and only ever see a placeholder.
 
 ### In Bridge
@@ -97,6 +99,7 @@ Last updated 2026-12-01, after day 9 of 14.
   - pause, run now, view history with tokens per run
 - ✅ **"Your turn" card** when the agent needs you to sign in, and screenshots shown in the steps that took them.
 - ✅ **Watch the agent's screen** live on desktop, the browser site and phone, and **Take Over** / **Hand Back**. Only the person who took over can type or click; the agent waits and then gets a summary of what you did (never what you typed).
+- ✅ **Compute setting** in the agent editor, and the budget chip shows which model is answering and why.
 - ✅ **Memory screen** (Settings → Memory):
   - edit "About you" and the agent's persona
   - add, edit and forget saved memories
@@ -107,12 +110,10 @@ Last updated 2026-12-01, after day 9 of 14.
 
 | #   | Feature                                                                                                                                                                           | Plan day |
 | --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| 1   | 🚧 **Adaptive models:** cheap model first, escalation on failure, a reasoning-effort dial                                                                                         | 10       |
-| 2   | ⬜ **Multi-agent:** `agent.spawn`, `agent.all`, `agent.ask` across every Bridge platform, sharing one budget; an A2A server                                                       | 10       |
-| 3   | ⬜ **Generative UI:** `ui.show` with metrics, tables, charts, forms and diagrams, rendered in Bridge and bound to data handles                                                    | 11       |
-| 4   | ⬜ **Learner:** a nightly pass that tidies memory and proposes new skills as commits you approve or revert                                                                        | 12       |
-| 5   | ⬜ **Arena:** 20 everyday tasks against Hermes and OpenClaw with the same model, results published in [benchmarks.md](docs/native/benchmarks.md)                                  | 13       |
-| 6   | ⬜ **1.0 release:**<br>• crash and reconnect hardening<br>• a security review of the permission gate<br>• Linux and macOS binaries<br>• a Bridge release with the Native platform | 14       |
+| 1   | 🚧 **Generative UI:** `ui.show` with metrics, tables, charts, forms and diagrams, rendered in Bridge and bound to data handles                                                    | 11       |
+| 2   | ⬜ **Learner:** a nightly pass that tidies memory and proposes new skills as commits you approve or revert                                                                        | 12       |
+| 3   | ⬜ **Arena:** 20 everyday tasks against Hermes and OpenClaw with the same model, results published in [benchmarks.md](docs/native/benchmarks.md)                                  | 13       |
+| 4   | ⬜ **1.0 release:**<br>• crash and reconnect hardening<br>• a security review of the permission gate<br>• Linux and macOS binaries<br>• a Bridge release with the Native platform | 14       |
 
 ## After 1.0
 

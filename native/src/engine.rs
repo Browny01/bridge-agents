@@ -37,8 +37,56 @@ pub struct Engine {
     pub routines: Routines,
     pub browsers: Arc<crate::browser::Browsers>,
     pub desktops: Arc<crate::desktop::Desktops>,
+    /// Bridge clients that can reach agents on other platforms (Hermes, OpenClaw, …).
+    pub relay: Mutex<Relay>,
     pub routines_running: Mutex<std::collections::HashSet<String>>,
     running: Mutex<HashMap<String, watch::Sender<bool>>>,
+}
+
+/// An agent a connected Bridge can reach on another platform.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct RelayAgent {
+    pub name: String,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+type RelayReply = std::sync::mpsc::Sender<std::result::Result<String, String>>;
+
+#[derive(Default)]
+pub struct Relay {
+    /// Per Bridge connection: its roster and where to send requests.
+    clients: HashMap<u64, (Vec<RelayAgent>, tokio::sync::mpsc::UnboundedSender<String>)>,
+    pending: HashMap<String, RelayReply>,
+}
+
+/// A sub-task: a fresh session of an agent that sees only its task (not the parent's
+/// conversation), inside a slice of the parent's budget.
+#[derive(Clone, Debug, Default)]
+pub struct Capsule {
+    pub agent: String,
+    pub task: String,
+    /// The conversation that asked (its approval cards show the child's questions).
+    pub root: String,
+    pub title: String,
+    pub dial: Option<String>,
+    pub budget_tokens: Option<u64>,
+    pub budget_usd: Option<f64>,
+    /// The parent had read untrusted content, so the child starts tainted too.
+    pub tainted: bool,
+    pub depth: u64,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct CapsuleResult {
+    pub session: String,
+    pub ok: bool,
+    pub text: String,
+    pub error: Option<String>,
+    pub usd: f64,
+    pub tokens: u64,
 }
 
 enum Outcome {
@@ -47,6 +95,16 @@ enum Outcome {
 }
 
 const TURN_END: [&str; 3] = ["turn.done", "turn.error", "turn.cancelled"];
+
+/// Whether the governor may vary reasoning effort: the provider sets a base `effort` (so its
+/// models take one) and its format carries it.
+fn takes_effort(p: &crate::config::ProviderConfig) -> bool {
+    p.effort.is_some()
+        && matches!(
+            p.kind,
+            crate::config::ProviderKind::Responses | crate::config::ProviderKind::Anthropic
+        )
+}
 
 /// Whether the model takes images (set `vision = false` for text-only local models).
 fn provider_vision(m: &crate::config::ModelConfig) -> bool {
@@ -73,6 +131,7 @@ impl Engine {
             routines,
             browsers,
             desktops,
+            relay: Mutex::new(Relay::default()),
             routines_running: Mutex::new(Default::default()),
             memory,
             skills,
@@ -112,7 +171,17 @@ impl Engine {
                 .clone()
                 .or(existing.as_ref().map(|a| a.persona.clone()))
                 .unwrap_or_default(),
-            meta: existing.map(|a| a.meta).unwrap_or_else(|| json!({})),
+            meta: {
+                let mut meta = existing.map(|a| a.meta).unwrap_or_else(|| json!({}));
+                // Compute settings from runtime.toml win over ones set in Bridge.
+                if !seed.tiers.is_empty() || seed.compute.is_some() {
+                    meta["compute"] = json!({
+                        "tiers": seed.tiers,
+                        "dial": seed.compute.clone().unwrap_or_else(|| "balanced".into()),
+                    });
+                }
+                meta
+            },
         })
     }
 
@@ -353,25 +422,38 @@ impl Engine {
     ) -> Result<Outcome> {
         let s = self.journal.session(session)?;
         let agent = self.agent(&s.agent)?;
-        let (provider, model_cfg) = self.config.resolve(&agent.model)?;
+        let (top_provider, _) = self.config.resolve(&agent.model)?;
         std::fs::create_dir_all(&agent.workspace)
             .with_context(|| format!("create workspace {}", agent.workspace))?;
-        let (r, w) = model_cfg.cache_ratios(&provider.kind);
         let cap = self.config.limits.working_set_tokens as u64;
         let mut fold_seq = s.fold_seq;
         let tools = [context::run_tool()];
-        let computer = self.computer_tool(&model_cfg, &agent.id);
         let system = context::system(&agent, &self.memory.profile(), &self.mcp_servers());
         // One cache key per agent: sessions of the same agent share the stable prefix.
         let cache_key = format!("bridge-native-{}", agent.id);
-        let model_id = agent
-            .model
-            .split_once('/')
-            .map(|x| x.1)
-            .unwrap_or(&agent.model)
-            .to_string();
+        // The compute governor picks model and effort per step (see governor.rs). A capsule
+        // (sub-task) may carry its own dial.
+        let mut policy = crate::governor::Policy::from_meta(&agent.meta);
+        if let Some(d) = self.journal.kv_get(session, "capsule.dial")?.as_str() {
+            policy.dial = crate::governor::Dial::parse(d).unwrap_or(policy.dial);
+        }
+        let rungs = crate::governor::ladder(
+            &policy,
+            &agent.model,
+            top_provider.effort.as_deref(),
+            takes_effort(&top_provider),
+        );
+        let mut last_route: Option<crate::governor::Route> = None;
 
-        let limits = self.config.limits.clone();
+        let mut limits = self.config.limits.clone();
+        // A sub-task runs inside its slice of the parent's budget.
+        let slice = self.journal.kv_get(session, "capsule.budget")?;
+        if let Some(t) = slice["tokens"].as_u64() {
+            limits.turn_tokens = limits.turn_tokens.min(t);
+        }
+        if let Some(u) = slice["usd"].as_f64() {
+            limits.turn_usd = Some(limits.turn_usd.map_or(u, |c| c.min(u)));
+        }
         let (mut turn_usd, mut turn_tokens) = (0.0f64, 0u64);
         for step in 0..self.config.limits.max_steps_per_turn {
             if *cancel.borrow() {
@@ -385,17 +467,48 @@ impl Engine {
             if let Some(i) = events.iter().rposition(|e| e.kind == "routine.run") {
                 events.drain(..i);
             }
+            let route = crate::governor::route(&rungs, crate::governor::current_turn(&events));
+            if rungs.len() > 1 && last_route.as_ref() != Some(&route) {
+                self.journal
+                    .append(session, "governor.route", crate::governor::record(&route))?;
+            }
+            last_route = Some(route.clone());
+            let (provider, model_cfg) = self.config.resolve(&route.model)?;
+            let effort = if takes_effort(&provider) {
+                route.effort.clone().or(provider.effort.clone())
+            } else {
+                None
+            };
+            let (r, w) = model_cfg.cache_ratios(&provider.kind);
             if let Some(seq) = context::plan_fold(&events, fold_seq, &FoldPrices { r, w }, cap) {
                 fold_seq = seq;
                 self.journal.set_fold(session, seq)?;
             }
-            let mut messages = context::messages(&events, fold_seq);
+            let computer = self.computer_tool(&model_cfg, &agent.id);
+            let model_id = route
+                .model
+                .split_once('/')
+                .map(|x| x.1)
+                .unwrap_or(&route.model)
+                .to_string();
+            let mut messages = context::messages_for(&events, fold_seq, Some(&route.model));
             self.attach_images(&mut messages, provider_vision(&model_cfg));
             self.journal.ephemeral(
                 session,
                 "turn.state",
                 json!({ "state": "thinking", "step": step }),
             );
+            // Sub-agents this turn started count toward its budget.
+            let (child_usd, child_tokens) = crate::governor::current_turn(&events)
+                .iter()
+                .filter(|e| e.kind == "agent.result")
+                .fold((0.0, 0u64), |(u, t), e| {
+                    (
+                        u + e.data["usd"].as_f64().unwrap_or(0.0),
+                        t + e.data["tokens"].as_u64().unwrap_or(0),
+                    )
+                });
+            let (spent_usd, spent_tokens) = (turn_usd + child_usd, turn_tokens + child_tokens);
             // Budgets: refuse a call whose worst case would cross a hard cap.
             let prompt_estimate = system.iter().map(|t| context::tokens(t)).sum::<u64>()
                 + context::episode_tokens(&messages)
@@ -405,17 +518,17 @@ impl Engine {
                 output: model_cfg.max_output as u64,
                 ..Default::default()
             });
-            if turn_tokens + prompt_estimate > limits.turn_tokens {
+            if spent_tokens + prompt_estimate > limits.turn_tokens {
                 return Err(anyhow!(
                     "stopped: this turn reached its limit of {} prompt tokens (limits.turn_tokens)",
                     limits.turn_tokens
                 ));
             }
             if let Some(cap) = limits.turn_usd
-                && turn_usd + worst > cap
+                && spent_usd + worst > cap
             {
                 return Err(anyhow!(
-                    "stopped: the next step could take this turn past its ${cap:.2} limit (limits.turn_usd); ${turn_usd:.4} spent so far"
+                    "stopped: the next step could take this turn past its ${cap:.2} limit (limits.turn_usd); ${spent_usd:.4} spent so far"
                 ));
             }
             if let Some(cap) = limits.daily_usd {
@@ -439,7 +552,7 @@ impl Engine {
                 max_tokens: model_cfg.max_output,
                 home: &self.config.home,
                 cache_key: &cache_key,
-                effort: provider.effort.as_deref(),
+                effort: effort.as_deref(),
                 computer: computer.clone(),
             };
             let resp = tokio::select! {
@@ -452,7 +565,7 @@ impl Engine {
             let reply = self.journal.append(
                 session,
                 "assistant.message",
-                json!({ "text": resp.text, "calls": resp.calls, "replay": resp.replay, "usage": resp.usage, "cost": cost, "model": agent.model, "stop": resp.stop }),
+                json!({ "text": resp.text, "calls": resp.calls, "replay": resp.replay, "usage": resp.usage, "cost": cost, "model": route.model, "effort": effort, "stop": resp.stop }),
             )?;
             if resp.calls.is_empty() {
                 let steered = self
@@ -916,6 +1029,177 @@ impl Engine {
         Ok(resumed)
     }
 
+    /// Runs a sub-task to the end and returns its final answer and what it cost.
+    pub async fn run_capsule(
+        self: &Arc<Self>,
+        c: Capsule,
+        cancel: watch::Receiver<bool>,
+    ) -> Result<CapsuleResult> {
+        let s = self.journal.create_session(&c.agent)?;
+        let j = &self.journal;
+        let short: String = c.title.chars().take(60).collect();
+        j.set_title(&s.id, &format!("↳ {short}"))?;
+        j.kv_set(&s.id, "capsule.root", &json!(c.root))?;
+        j.kv_set(&s.id, "capsule.depth", &json!(c.depth))?;
+        if let Some(d) = &c.dial {
+            j.kv_set(&s.id, "capsule.dial", &json!(d))?;
+        }
+        j.kv_set(
+            &s.id,
+            "capsule.budget",
+            &json!({ "tokens": c.budget_tokens, "usd": c.budget_usd }),
+        )?;
+        if c.tainted {
+            j.append(
+                &s.id,
+                "session.tainted",
+                json!({ "source": "the asking agent" }),
+            )?;
+        }
+        j.append(&s.id, "user.message", json!({ "text": c.task }))?;
+        let (tx, rx) = watch::channel(false);
+        self.running
+            .lock()
+            .unwrap()
+            .insert(s.id.clone(), tx.clone());
+        // The parent's stop button stops its children too.
+        let mut parent = cancel;
+        let forward = tokio::spawn(async move {
+            while parent.changed().await.is_ok() {
+                if *parent.borrow() {
+                    let _ = tx.send(true);
+                    break;
+                }
+            }
+        });
+        let outcome = self.turn(&s.id, rx).await;
+        forward.abort();
+        self.running.lock().unwrap().remove(&s.id);
+        let (kind, data, error) = match &outcome {
+            Ok(Outcome::Done) => ("turn.done", json!({}), None),
+            Ok(Outcome::Cancelled) => ("turn.cancelled", json!({}), Some("stopped".to_string())),
+            Err(e) => (
+                "turn.error",
+                json!({ "message": format!("{e:#}") }),
+                Some(format!("{e:#}")),
+            ),
+        };
+        j.append(&s.id, kind, data)?;
+        let events = j.session_events(&s.id)?;
+        let (mut usd, mut tokens) = (0.0, 0u64);
+        let mut text = String::new();
+        for e in &events {
+            if matches!(e.kind.as_str(), "assistant.message" | "llm.call") {
+                usd += e.data["cost"].as_f64().unwrap_or(0.0);
+                let u: model::Usage =
+                    serde_json::from_value(e.data["usage"].clone()).unwrap_or_default();
+                tokens += u.prompt_total() + u.output;
+            }
+            if e.kind == "assistant.message" && !e.data["text"].as_str().unwrap_or("").is_empty() {
+                text = e.data["text"].as_str().unwrap_or("").to_string();
+            }
+        }
+        Ok(CapsuleResult {
+            session: s.id,
+            ok: error.is_none() && !text.trim().is_empty(),
+            text,
+            error,
+            usd,
+            tokens,
+        })
+    }
+
+    /// A Bridge connection announced the agents it can reach on other platforms.
+    pub fn relay_join(
+        &self,
+        conn: u64,
+        agents: Vec<RelayAgent>,
+        out: tokio::sync::mpsc::UnboundedSender<String>,
+    ) {
+        self.relay
+            .lock()
+            .unwrap()
+            .clients
+            .insert(conn, (agents, out));
+    }
+
+    pub fn relay_leave(&self, conn: u64) {
+        self.relay.lock().unwrap().clients.remove(&conn);
+    }
+
+    /// Agents reachable through connected Bridge apps.
+    pub fn relay_agents(&self) -> Vec<RelayAgent> {
+        let r = self.relay.lock().unwrap();
+        let mut out: Vec<RelayAgent> = Vec::new();
+        for (agents, _) in r.clients.values() {
+            for a in agents {
+                if !out.iter().any(|x| x.name.eq_ignore_ascii_case(&a.name)) {
+                    out.push(a.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// Bridge answered a relayed request.
+    pub fn relay_reply(&self, id: &str, reply: std::result::Result<String, String>) -> Result<()> {
+        let tx = self
+            .relay
+            .lock()
+            .unwrap()
+            .pending
+            .remove(id)
+            .ok_or_else(|| anyhow!("no request {id} is waiting"))?;
+        let _ = tx.send(reply);
+        Ok(())
+    }
+
+    /// Asks an agent on another platform through a connected Bridge app (blocking; call from
+    /// a cell's thread). Bridge applies its own "agents may ask each other" setting.
+    pub fn relay_ask(
+        &self,
+        to: &str,
+        from: &str,
+        task: &str,
+        cancel: &watch::Receiver<bool>,
+    ) -> Result<String> {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        {
+            let mut r = self.relay.lock().unwrap();
+            let wanted = to.to_lowercase();
+            let client = r
+                .clients
+                .values()
+                .find(|(agents, _)| agents.iter().any(|a| a.name.to_lowercase() == wanted))
+                .or_else(|| {
+                    r.clients.values().find(|(agents, _)| {
+                        agents.iter().any(|a| a.name.to_lowercase().starts_with(&wanted))
+                    })
+                })
+                .map(|(_, out)| out.clone())
+                .ok_or_else(|| anyhow!("no agent called \"{to}\" is reachable; open Bridge with that agent's platform connected"))?;
+            let frame = json!({"jsonrpc": "2.0", "method": "agent.request", "params": {"id": id, "to": to, "from": from, "task": task}});
+            client
+                .send(frame.to_string())
+                .map_err(|_| anyhow!("Bridge disconnected"))?;
+            r.pending.insert(id.clone(), tx);
+        }
+        let started = std::time::Instant::now();
+        let out = loop {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(r) => break r.map_err(|e| anyhow!(e)),
+                Err(_) if *cancel.borrow() => break Err(anyhow!("the turn was stopped")),
+                Err(_) if started.elapsed() > Duration::from_secs(20 * 60) => {
+                    break Err(anyhow!("{to} didn't answer within 20 minutes"));
+                }
+                Err(_) => {}
+            }
+        };
+        self.relay.lock().unwrap().pending.remove(&id);
+        out
+    }
+
     /// Spend today and in a conversation, the caps, and a forecast of the next step's cost.
     pub fn budget(&self, session: Option<&str>) -> Result<Value> {
         let today = crate::journal::now() / 86_400_000 * 86_400_000;
@@ -933,6 +1217,28 @@ impl Engine {
             + u["cached"].as_u64().unwrap_or(0)
             + u["output"].as_u64().unwrap_or(0);
         out["conversation"] = json!({ "cost": u["cost"], "tokens": tokens, "calls": u["calls"] });
+        {
+            // Sub-agents' spend belongs to the conversation that started them, and the
+            // governor's last choice explains which model is answering.
+            let events = self.journal.session_events(session)?;
+            let (usd, toks) = events.iter().filter(|e| e.kind == "agent.result").fold(
+                (0.0, 0u64),
+                |(a, b), e| {
+                    (
+                        a + e.data["usd"].as_f64().unwrap_or(0.0),
+                        b + e.data["tokens"].as_u64().unwrap_or(0),
+                    )
+                },
+            );
+            if toks > 0 {
+                out["conversation"]["cost"] = json!(u["cost"].as_f64().unwrap_or(0.0) + usd);
+                out["conversation"]["tokens"] = json!(tokens + toks);
+                out["conversation"]["subagents"] = json!({ "cost": usd, "tokens": toks });
+            }
+            if let Some(r) = events.iter().rev().find(|e| e.kind == "governor.route") {
+                out["route"] = r.data.clone();
+            }
+        }
         // Forecast: the next call resends the current context. Whatever the last call sent is
         // likely cached; anything newer is fresh input. Output is the recent average.
         let s = self.journal.session(session)?;

@@ -25,6 +25,7 @@ USAGE:
   bridge [--home DIR] routines when TEXT    Check a schedule, such as 'every weekday at 9am'
   bridge [--home DIR] browser status|forget AGENT
   bridge [--home DIR] desktop status|forget AGENT
+  bridge [--home DIR] a2a                   A2A addresses of your agents and their token
                                                    The managed browser; forget signs an agent out everywhere
   bridge [--home DIR] skills list           Installed skills
   bridge [--home DIR] mcp list|tools NAME|login NAME
@@ -187,6 +188,21 @@ async fn run(mut args: Vec<String>) -> Result<()> {
                 }
                 _ => bail!("usage: bridge browser status | forget AGENT"),
             }
+        }
+        "a2a" => {
+            let engine = Engine::open(config)?;
+            let token = bridge_native::server::a2a_token(&engine.config.home)?;
+            println!(
+                "Other agents and apps can give your agents tasks over A2A (JSON-RPC, protocol 0.3):"
+            );
+            for a in engine.journal.agents()? {
+                println!("  {}\thttp://{}/a2a/{}", a.name, engine.config.listen, a.id);
+            }
+            println!(
+                "Send this as a bearer token (it can only give tasks; keep it private):\n{token}"
+            );
+            println!("To reach them from elsewhere, put the address behind Tailscale or a tunnel.");
+            Ok(())
         }
         "desktop" => {
             let engine = Engine::open(config)?;
@@ -400,6 +416,15 @@ async fn chat(config: Config, args: &[String]) -> Result<()> {
             "cell.result" => eprintln!(
                 "\x1b[2m└ {}\x1b[0m",
                 e.data["receipt"].as_str().unwrap_or("")
+            ),
+            "governor.route" => {
+                eprintln!("\x1b[2m⇅ {}\x1b[0m", e.data["text"].as_str().unwrap_or(""))
+            }
+            "agent.result" => eprintln!(
+                "\x1b[2m↳ {} answered ({} tokens) [{}]\x1b[0m",
+                e.data["from"].as_str().unwrap_or("agent"),
+                e.data["tokens"],
+                e.data["handle"].as_str().unwrap_or("")
             ),
             "assistant.message" => {
                 if !e.data["text"].as_str().unwrap_or("").is_empty() {

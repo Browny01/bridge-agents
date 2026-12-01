@@ -35,6 +35,8 @@ export interface BotCustomization {
   color: string;
   reasoning?: string;
   serviceTier?: string;
+  /** Bridge Native: how the agent trades cost for quality (`cheap`, `balanced`, `best`). */
+  compute?: string;
   shape: 'circle' | 'triangle' | 'rounded';
 }
 export interface AgentProfile {
@@ -107,6 +109,8 @@ export interface UsageSummary {
   next?: { cost: number; tokens: number; priced: boolean };
   dailyCap?: number | null;
   turnCap?: number | null;
+  /** The model and effort answering now, and why (Bridge Native's compute governor). */
+  route?: { model: string; effort?: string | null; reason: string; text: string };
 }
 export interface AgentEvent {
   type: string;

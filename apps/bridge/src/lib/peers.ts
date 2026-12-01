@@ -49,6 +49,87 @@ export const usePeers = create<PeersState>()(
   ),
 );
 
+// Bridge Native agents ask other platforms' agents with agent.ask; Bridge carries the request.
+type NativeRelay = {
+  setRelay(agents: { name: string; platform: string; description?: string }[]): Promise<void>;
+  onAgentRequest?: (r: { id: string; to: string; from: string; task: string }) => Promise<string>;
+};
+const isNative = (p: unknown): p is NativeRelay =>
+  !!p && typeof (p as Partial<NativeRelay>).setRelay === 'function';
+const announced = new WeakMap<object, string>();
+
+function serveNativeAgents() {
+  const agents = connectedAgents();
+  for (const provider of new Set(agents.map((a) => a.provider))) {
+    if (!isNative(provider)) continue;
+    const others = agents.filter((a) => a.provider !== provider);
+    const roster = usePeers.getState().mode === 'off' ? [] : others;
+    const key = JSON.stringify(roster.map((a) => [a.label, a.platform]));
+    if (announced.get(provider) !== key) {
+      announced.set(provider, key);
+      void provider
+        .setRelay(
+          roster.map((a) => ({ name: a.label, platform: a.platform, description: a.description })),
+        )
+        .catch(() => announced.delete(provider));
+    }
+    provider.onAgentRequest = async (request) => {
+      const { mode } = usePeers.getState();
+      if (mode === 'off')
+        throw new Error('The user has turned off agents asking each other in Bridge.');
+      const current = connectedAgents().filter((a) => a.provider !== provider);
+      const target = findAgent(current, request.to);
+      if (!target)
+        throw new Error(
+          `No agent named "${request.to}" is connected in Bridge. Available:\n${rosterText(current)}`,
+        );
+      const id = crypto.randomUUID();
+      const sessionId = useBridge.getState().activeId ?? '';
+      usePeers.setState((s) => ({
+        notes: [
+          ...s.notes,
+          {
+            id,
+            sessionId,
+            from: request.from,
+            to: target.label,
+            task: request.task,
+            status: mode === 'ask' ? 'waiting' : 'running',
+          },
+        ],
+      }));
+      try {
+        if (mode === 'ask') {
+          const ok = await new Promise<boolean>((resolve) => decisions.set(id, resolve));
+          if (!ok) throw new Error('The user declined this request.');
+        }
+        const from = {
+          key: `native:${request.from}`,
+          label: request.from,
+          platform: 'Bridge Native',
+          provider: target.provider,
+          profile: '',
+        };
+        return await askAgent(target, askPrompt(from, request.task));
+      } finally {
+        decisions.delete(id);
+        usePeers.setState((s) => ({ notes: s.notes.filter((n) => n.id !== id) }));
+      }
+    };
+  }
+}
+// Re-announce only when connections, agents or the setting change (not on every streamed word).
+let lastSeen: unknown[] = [];
+const onChange = () => {
+  const s = useBridge.getState();
+  const seen = [s.provider, s.status, s.profiles, s.backgroundProfiles, usePeers.getState().mode];
+  if (seen.every((v, i) => v === lastSeen[i])) return;
+  lastSeen = seen;
+  serveNativeAgents();
+};
+useBridge.subscribe(onChange);
+usePeers.subscribe(onChange);
+
 const briefed = new Set<string>();
 const handled = new Set<string>();
 const rounds = new Map<string, number>();
@@ -64,7 +145,8 @@ promptHooks.add((sessionId, prompt) => {
   if (usePeers.getState().mode === 'off' || briefed.has(sessionId)) return prompt;
   const agents = connectedAgents();
   const me = agents.find((a) => a.key === selfKey());
-  if (!me) return prompt;
+  // Bridge Native agents ask others with agent.ask; they don't need the text protocol.
+  if (!me || isNative(me.provider)) return prompt;
   const brief = peerBrief(me, agents);
   if (!brief) return prompt;
   briefed.add(sessionId);

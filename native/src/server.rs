@@ -164,6 +164,9 @@ async fn connection(engine: Arc<Engine>, stream: TcpStream, token: String) -> Re
         if peek[..n].starts_with(b"GET /api/display/ws") {
             return display_socket(engine, stream).await;
         }
+        if peek[..n].starts_with(b"GET /a2a/") || peek[..n].starts_with(b"POST /a2a/") {
+            return a2a(engine, stream).await;
+        }
     }
     let ws = tokio_tungstenite::accept_hdr_async(stream, |req: &Request, mut resp: Response| {
         let (ok, wants_protocol) = authorized(req, &token);
@@ -191,6 +194,8 @@ async fn connection(engine: Arc<Engine>, stream: TcpStream, token: String) -> Re
     let mut subscriptions: Vec<tokio::task::JoinHandle<()>> = Vec::new();
     // Viewer ids this connection minted: Take Over and Hand Back accept only these.
     let mut viewers: std::collections::HashSet<String> = Default::default();
+    static CONNECTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let conn_id = CONNECTIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     while let Some(msg) = source.next().await {
         let msg = msg?;
         let text = match msg {
@@ -218,6 +223,20 @@ async fn connection(engine: Arc<Engine>, stream: TcpStream, token: String) -> Re
             "display.observe" | "display.lease.acquire" | "display.lease.release"
         ) {
             display_rpc(&engine, &method, &params, &mut viewers).await
+        } else if method == "agents.relay" {
+            // This Bridge can reach these agents on other platforms for agent.ask.
+            let agents: Vec<crate::engine::RelayAgent> =
+                serde_json::from_value(params["agents"].clone()).unwrap_or_default();
+            let n = agents.len();
+            engine.relay_join(conn_id, agents, out_tx.clone());
+            Ok(json!({ "agents": n }))
+        } else if method == "agents.reply" {
+            let id = params["id"].as_str().unwrap_or("");
+            let reply = match params["error"].as_str() {
+                Some(e) => Err(e.to_string()),
+                None => Ok(params["text"].as_str().unwrap_or("").to_string()),
+            };
+            engine.relay_reply(id, reply).map(|_| json!({ "ok": true }))
         } else {
             handle(&engine, &method, &params).await
         };
@@ -235,9 +254,322 @@ async fn connection(engine: Arc<Engine>, stream: TcpStream, token: String) -> Re
     for s in subscriptions {
         s.abort();
     }
+    engine.relay_leave(conn_id);
     writer.abort();
     Ok(())
 }
+
+/// The A2A token: lets remote agents and apps give your agents tasks (and nothing else).
+pub fn a2a_token(home: &Path) -> Result<String> {
+    let path = home.join("a2a-token");
+    if let Ok(t) = std::fs::read_to_string(&path)
+        && !t.trim().is_empty()
+    {
+        return Ok(t.trim().to_string());
+    }
+    let token = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    std::fs::write(&path, &token)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(token)
+}
+
+/// The agent card for one agent (A2A 0.3, JSON-RPC).
+fn agent_card(agent: &crate::journal::Agent, base: &str) -> Value {
+    json!({
+        "protocolVersion": "0.3.0",
+        "name": agent.name,
+        "description": format!("{}, an agent on Bridge Native. Send it a task in plain language.", agent.name),
+        "url": format!("{base}/a2a/{}", agent.id),
+        "preferredTransport": "JSONRPC",
+        "version": env!("CARGO_PKG_VERSION"),
+        "capabilities": { "streaming": false, "pushNotifications": false },
+        "defaultInputModes": ["text/plain"],
+        "defaultOutputModes": ["text/plain"],
+        "skills": [{ "id": "tasks", "name": "General tasks", "description": "Research, files, the web, apps and anything its tools allow, under your permissions.", "tags": ["general"] }],
+        "securitySchemes": { "bearer": { "type": "http", "scheme": "bearer" } },
+        "security": [{ "bearer": [] }],
+    })
+}
+
+/// Reads one HTTP request (headers and a body of at most 1 MB).
+async fn read_request(stream: &mut TcpStream) -> Result<(String, Vec<(String, String)>, Vec<u8>)> {
+    use tokio::io::AsyncReadExt;
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let header_end = loop {
+        let n = tokio::time::timeout(std::time::Duration::from_secs(10), stream.read(&mut chunk))
+            .await??;
+        if n == 0 {
+            bail!("closed");
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i + 4;
+        }
+        if buf.len() > 64 * 1024 {
+            bail!("headers too large");
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+    let mut lines = head.lines();
+    let request_line = lines.next().unwrap_or("").to_string();
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        .collect();
+    let len: usize = headers
+        .iter()
+        .find(|(k, _)| k == "content-length")
+        .and_then(|(_, v)| v.parse().ok())
+        .unwrap_or(0)
+        .min(1024 * 1024);
+    while buf.len() < header_end + len {
+        let n = tokio::time::timeout(std::time::Duration::from_secs(30), stream.read(&mut chunk))
+            .await??;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    let body = buf[header_end..(header_end + len).min(buf.len())].to_vec();
+    Ok((request_line, headers, body))
+}
+
+async fn respond(stream: &mut TcpStream, status: &str, body: &Value) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let text = body.to_string();
+    stream
+        .write_all(format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}", text.len()).as_bytes())
+        .await?;
+    Ok(())
+}
+
+/// A2A server: `GET /a2a/<agent>/.well-known/agent-card.json` and JSON-RPC at
+/// `POST /a2a/<agent>` (`message/send`, `tasks/get`, `tasks/cancel`), with the A2A token as a
+/// bearer token. Each conversation (`contextId`) is a session of that agent, marked as having
+/// read untrusted content, so sends, secrets and memory writes still ask you.
+async fn a2a(engine: Arc<Engine>, mut stream: TcpStream) -> Result<()> {
+    let (line, headers, body) = read_request(&mut stream).await?;
+    let mut parts = line.split_whitespace();
+    let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let path = target.split('?').next().unwrap_or("");
+    let rest = path.trim_start_matches("/a2a/");
+    let (agent_id, tail) = rest.split_once('/').unwrap_or((rest, ""));
+    let Ok(agent) = engine.agent(agent_id) else {
+        return respond(
+            &mut stream,
+            "404 Not Found",
+            &json!({ "error": "no such agent" }),
+        )
+        .await;
+    };
+    let host = headers
+        .iter()
+        .find(|(k, _)| k == "host")
+        .map(|(_, v)| v.clone())
+        .unwrap_or_else(|| engine.config.listen.clone());
+    let proto = headers
+        .iter()
+        .find(|(k, _)| k == "x-forwarded-proto")
+        .map(|(_, v)| v.clone())
+        .unwrap_or_else(|| "http".into());
+    if method == "GET"
+        && matches!(
+            tail,
+            ".well-known/agent-card.json" | ".well-known/agent.json"
+        )
+    {
+        return respond(
+            &mut stream,
+            "200 OK",
+            &agent_card(&agent, &format!("{proto}://{host}")),
+        )
+        .await;
+    }
+    let token = a2a_token(&engine.config.home)?;
+    let given = headers
+        .iter()
+        .find(|(k, _)| k == "authorization")
+        .and_then(|(_, v)| v.strip_prefix("Bearer ").map(str::trim))
+        .unwrap_or("");
+    let ok_token = given.len() == token.len()
+        && given
+            .bytes()
+            .zip(token.bytes())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0;
+    if !ok_token {
+        return respond(
+            &mut stream,
+            "401 Unauthorized",
+            &json!({ "error": "missing or wrong bearer token (bridge a2a token)" }),
+        )
+        .await;
+    }
+    if method != "POST" || !tail.is_empty() {
+        return respond(
+            &mut stream,
+            "404 Not Found",
+            &json!({ "error": "not found" }),
+        )
+        .await;
+    }
+    let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let id = req.get("id").cloned().unwrap_or(Value::Null);
+    let reply = |result: Result<Value>| match result {
+        Ok(r) => json!({ "jsonrpc": "2.0", "id": id, "result": r }),
+        Err(e) => {
+            json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": format!("{e:#}") } })
+        }
+    };
+    let out = match req["method"].as_str().unwrap_or("") {
+        "message/send" => a2a_send(&engine, &agent, &req["params"]).await,
+        "tasks/get" => engine
+            .journal
+            .kv_get(
+                "a2a",
+                &format!("task:{}", req["params"]["id"].as_str().unwrap_or("")),
+            )
+            .and_then(|t| {
+                if t.is_null() {
+                    Err(anyhow!("no such task"))
+                } else {
+                    Ok(t)
+                }
+            }),
+        "tasks/cancel" => {
+            let task = engine.journal.kv_get(
+                "a2a",
+                &format!("task:{}", req["params"]["id"].as_str().unwrap_or("")),
+            )?;
+            if let Some(s) = task["contextSession"].as_str() {
+                engine.cancel(s);
+            }
+            Ok(task)
+        }
+        other => {
+            let body = json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("method `{other}` isn't supported") } });
+            return respond(&mut stream, "200 OK", &body).await;
+        }
+    };
+    respond(&mut stream, "200 OK", &reply(out)).await
+}
+
+async fn a2a_send(engine: &Arc<Engine>, agent: &crate::journal::Agent, p: &Value) -> Result<Value> {
+    let msg = &p["message"];
+    let text: String = msg["parts"]
+        .as_array()
+        .map(|parts| {
+            parts
+                .iter()
+                .filter_map(|x| x["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    if text.trim().is_empty() {
+        bail!("the message has no text");
+    }
+    let j = &engine.journal;
+    let context = msg["contextId"]
+        .as_str()
+        .map(String::from)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let key = format!("ctx:{}:{context}", agent.id);
+    let session = match j.kv_get("a2a", &key)?.as_str() {
+        Some(s) if j.session(s).is_ok() => s.to_string(),
+        _ => {
+            let s = j.create_session(&agent.id)?;
+            let title: String = text.chars().take(50).collect();
+            j.set_title(&s.id, &format!("A2A: {title}"))?;
+            j.kv_set("a2a", &key, &json!(s.id))?;
+            j.append(&s.id, "session.tainted", json!({ "source": "a2a" }))?;
+            s.id
+        }
+    };
+    if engine.is_running(&session) {
+        bail!("this conversation is still working on the last message");
+    }
+    let task_id = uuid::Uuid::new_v4().to_string();
+    let mut rx = j.subscribe();
+    let from_seq = j.last_seq()?;
+    engine.submit(&session, &text)?;
+    let working = json!({ "kind": "task", "id": task_id, "contextId": context, "contextSession": session, "status": { "state": "working" } });
+    j.kv_set("a2a", &format!("task:{task_id}"), &working)?;
+    let end = tokio::time::timeout(std::time::Duration::from_secs(20 * 60), async {
+        loop {
+            match rx.recv().await {
+                Ok(e)
+                    if e.session == session
+                        && TURN_ENDS.contains(&e.kind.as_str())
+                        && e.seq > from_seq =>
+                {
+                    return e;
+                }
+                Ok(_) => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(_) => {
+                    return crate::journal::Event {
+                        seq: 0,
+                        session: session.clone(),
+                        kind: "turn.error".into(),
+                        data: json!({"message": "runtime stopping"}),
+                        at: 0,
+                    };
+                }
+            }
+        }
+    })
+    .await;
+    let answer = j
+        .session_events(&session)?
+        .iter()
+        .rev()
+        .find(|e| {
+            e.kind == "assistant.message"
+                && e.seq > from_seq
+                && !e.data["text"].as_str().unwrap_or("").is_empty()
+        })
+        .map(|e| e.data["text"].as_str().unwrap_or("").to_string())
+        .unwrap_or_default();
+    let (state, note) = match &end {
+        Err(_) => (
+            "working",
+            "still working; ask again with tasks/get".to_string(),
+        ),
+        Ok(e) if e.kind == "turn.done" => ("completed", String::new()),
+        Ok(e) if e.kind == "turn.cancelled" => ("canceled", "stopped".to_string()),
+        Ok(e) => (
+            "failed",
+            e.data["message"].as_str().unwrap_or("failed").to_string(),
+        ),
+    };
+    let mut task = json!({
+        "kind": "task",
+        "id": task_id,
+        "contextId": context,
+        "contextSession": session,
+        "status": { "state": state, "timestamp": crate::journal::now() },
+    });
+    if !answer.is_empty() {
+        task["artifacts"] = json!([{ "artifactId": uuid::Uuid::new_v4().to_string(), "name": "answer", "parts": [{ "kind": "text", "text": answer }] }]);
+    }
+    if !note.is_empty() {
+        task["status"]["message"] = json!({ "kind": "message", "role": "agent", "messageId": uuid::Uuid::new_v4().to_string(), "parts": [{ "kind": "text", "text": note }] });
+    }
+    j.kv_set("a2a", &format!("task:{task_id}"), &task)?;
+    Ok(task)
+}
+
+const TURN_ENDS: [&str; 3] = ["turn.done", "turn.error", "turn.cancelled"];
 
 /// Bridge's screen viewer: a viewing ticket and the control lease (Take Over / Hand Back).
 async fn display_rpc(
@@ -528,7 +860,12 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
             json!(agent)
         }
         "sessions.list" => {
-            let sessions = j.sessions(str_param(p, "agent")?)?;
+            // Sub-agent sessions ("↳ …") belong to the conversation that started them.
+            let sessions: Vec<_> = j
+                .sessions(str_param(p, "agent")?)?
+                .into_iter()
+                .filter(|s| !s.title.starts_with('↳'))
+                .collect();
             json!(
                 sessions
                     .into_iter()
@@ -842,9 +1179,17 @@ fn merge_meta(old: Option<Value>, new: &Value) -> Value {
     let mut out = old.filter(|v| v.is_object()).unwrap_or_else(|| json!({}));
     if let Some(fields) = new.as_object() {
         for (k, v) in fields {
-            if !v.is_null() {
-                out[k] = v.clone();
+            if v.is_null() {
+                continue;
             }
+            // Changing the compute dial keeps the cheaper tiers set in runtime.toml.
+            if k == "compute" && v.get("tiers").is_none() && out["compute"]["tiers"].is_array() {
+                let tiers = out["compute"]["tiers"].clone();
+                out[k] = v.clone();
+                out[k]["tiers"] = tiers;
+                continue;
+            }
+            out[k] = v.clone();
         }
     }
     out

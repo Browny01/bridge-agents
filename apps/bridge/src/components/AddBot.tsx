@@ -34,6 +34,9 @@ export function AddBot({
   const [originalModel, setOriginalModel] = useState({ model: '', provider: '' });
   const [error, setError] = useState('');
   const provider = useBridge((s) => s.provider);
+  const native = useBridge(
+    (s) => s.connections.find((c) => c.id === s.connectionId)?.provider === 'native',
+  );
   const status = useBridge((s) => s.status);
   const connected = status === 'connected' && !!provider?.createProfile;
   useEffect(() => {
@@ -232,6 +235,19 @@ export function AddBot({
                       change('provider', p);
                     }}
                   />
+                  {native && (
+                    <label>
+                      Compute
+                      <select
+                        value={draft.compute ?? 'balanced'}
+                        onChange={(e) => change('compute', e.target.value)}
+                      >
+                        <option value="cheap">Cheap: low effort, steps up only when stuck</option>
+                        <option value="balanced">Balanced: steps up when something fails</option>
+                        <option value="best">Best: strongest model and effort every step</option>
+                      </select>
+                    </label>
+                  )}
                   <p className="field-hint">
                     Model changes apply to new conversations. Existing conversations retain their
                     model.

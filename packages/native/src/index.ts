@@ -54,6 +54,14 @@ interface NativeCall {
 
 const EPOCH = 'bridge-native';
 
+/** A Bridge Native agent asking an agent on another platform, through Bridge. */
+export interface AgentRequest {
+  id: string;
+  to: string;
+  from: string;
+  task: string;
+}
+
 interface RoutineRun {
   run: number;
   started: number;
@@ -329,10 +337,15 @@ export class BridgeNativeProvider implements AgentProvider {
   private code = new Map<string, string>();
   private finalText = new Map<string, string>();
 
+  /** Answers agent.ask requests for agents on other platforms (set by Bridge's agent hub). */
+  onAgentRequest?: (request: AgentRequest) => Promise<string>;
+
   constructor(private factory: SocketFactory) {
     this.rpc.onEvent = (frame) => {
       if (frame.method === 'event' && frame.params)
         this.handle(frame.params as unknown as NativeEvent);
+      if (frame.method === 'agent.request' && frame.params)
+        void this.answerAgent(frame.params as unknown as AgentRequest);
     };
     this.rpc.onDisconnect = () => this.emit({ type: 'connection.closed', payload: {} });
   }
@@ -481,7 +494,12 @@ export class BridgeNativeProvider implements AgentProvider {
       name,
       persona: options.soul,
       model,
-      meta: { color: options.color, shape: options.shape, description: options.description },
+      meta: {
+        color: options.color,
+        shape: options.shape,
+        description: options.description,
+        ...(options.compute ? { compute: { dial: options.compute } } : {}),
+      },
     });
     return { id: agent.id, warnings: [] };
   }
@@ -499,6 +517,10 @@ export class BridgeNativeProvider implements AgentProvider {
       description: typeof meta.description === 'string' ? meta.description : '',
       color: typeof meta.color === 'string' ? meta.color : undefined,
       shape: meta.shape as BotCustomization['shape'] | undefined,
+      compute:
+        typeof (meta.compute as { dial?: unknown } | undefined)?.dial === 'string'
+          ? String((meta.compute as { dial: string }).dial)
+          : 'balanced',
     };
   }
 
@@ -512,7 +534,12 @@ export class BridgeNativeProvider implements AgentProvider {
           ? `${options.provider}/${options.model}`
           : options.model
         : undefined,
-      meta: { color: options.color, shape: options.shape, description: options.description },
+      meta: {
+        color: options.color,
+        shape: options.shape,
+        description: options.description,
+        ...(options.compute ? { compute: { dial: options.compute } } : {}),
+      },
     });
   }
 
@@ -563,6 +590,22 @@ export class BridgeNativeProvider implements AgentProvider {
 
   async approve(approval: Approval, _profile: string, choice: string) {
     await this.rpc.call('approval.answer', { id: approval.id, choice });
+  }
+
+  /** Tells the runtime which agents on other platforms its agents can ask through Bridge. */
+  async setRelay(agents: { name: string; platform: string; description?: string }[]) {
+    await this.rpc.call('agents.relay', { agents });
+  }
+
+  private async answerAgent(request: AgentRequest) {
+    let reply: { text?: string; error?: string };
+    try {
+      if (!this.onAgentRequest) throw new Error('Bridge is not routing agent requests right now.');
+      reply = { text: await this.onAgentRequest(request) };
+    } catch (e) {
+      reply = { error: e instanceof Error ? e.message : String(e) };
+    }
+    await this.rpc.call('agents.reply', { id: request.id, ...reply }).catch(() => {});
   }
 
   usage(sessionId?: string): Promise<UsageSummary> {
