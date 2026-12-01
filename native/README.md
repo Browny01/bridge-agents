@@ -17,14 +17,15 @@ cargo build --release
 
 Every action a cell takes is checked against `~/.bridge-native/policy.toml`. Edits apply immediately. `bridge policy test` checks the file and its examples.
 
-| Effect   | What it covers                                                | Default                       |
-| -------- | ------------------------------------------------------------- | ----------------------------- |
-| `read`   | reading local files (credential stores are always off limits) | allow                         |
-| `write`  | changing files in the agent's workspace                       | allow, with undo in Bridge    |
-| `exec`   | `sh` and `py`, inside the OS sandbox                          | allow                         |
-| `fetch`  | web search, page fetch, GET requests                          | allow                         |
-| `send`   | POST, PUT, DELETE and anything else that leaves your computer | wait 60 s for undo, then send |
-| `secret` | using a stored secret in a request or command                 | allow, to its declared hosts  |
+| Effect     | What it covers                                                            | Default                       |
+| ---------- | ------------------------------------------------------------------------- | ----------------------------- |
+| `read`     | reading local files (credential stores are always off limits)             | allow                         |
+| `write`    | changing files in the agent's workspace                                   | allow, with undo in Bridge    |
+| `exec`     | `sh` and `py`, inside the OS sandbox                                      | allow                         |
+| `fetch`    | web search, page fetch, GET requests                                      | allow                         |
+| `send`     | POST, PUT, DELETE and anything else that leaves your computer             | wait 60 s for undo, then send |
+| `secret`   | using a stored secret in a request or command                             | allow, to its declared hosts  |
+| `computer` | clicking and typing on the agent's desktop (your real screen always asks) | allow                         |
 
 **Decisions.**
 
@@ -211,6 +212,79 @@ changes on https://shop.example/:
 
 `bridge browser status` shows the browser and profiles; `bridge browser forget AGENT` signs an agent out of every site.
 
+## Desktop
+
+For apps with no API, command line or website, each agent gets its own screen.
+
+- **Linux:** a private virtual desktop: TigerVNC's `Xvnc` (an X server with a built-in VNC server), its own D-Bus session with the accessibility bus, and a window manager if one is installed (openbox, icewm, xfwm4 and others). It doesn't touch your screen or mouse.
+  - Apps the agent opens run with the desktop's own home folder (`~/.bridge-native/desktop/<agent>/home`), so their settings and sign-ins persist between runs and stay separate from yours and other agents'. Cells can't read that folder.
+  - It starts on first use (about 1 s) and stops after 60 idle minutes (`[desktop] idle_minutes`; never while you're watching or have control). `[desktop] size` sets the screen size (default 1280×800).
+  - Needs `Xvnc`; `dbus-daemon` and `at-spi2-core` for accessibility and `tesseract` for OCR are recommended. `bridge desktop status` lists what's missing and the install command. On Debian/Ubuntu: `sudo apt-get install tigervnc-standalone-server at-spi2-core dbus tesseract-ocr openbox`.
+- **macOS:** the agent uses your main display, with screenshots (`screencapture`) and Quartz mouse and keyboard events. Allow Bridge Native in System Settings → Privacy & Security → Screen Recording and Accessibility. Every conversation asks once before it uses your screen, and the agent stops when you move the mouse. Accessibility trees and background control of single apps come from [Cua Driver](https://cua.ai) as an MCP server: `bridge mcp add cua -- cua-driver mcp`.
+
+**What the model sees.** Windows are read through accessibility (AT-SPI) as short lines with stable refs, the same shape as browser snapshots. Unnamed fields take the label next to them:
+
+```text
+desktop 1280×800 · 1 window
+window "Order Form" (active)
+[d1] text "Name" focused
+[d2] password text "Password"
+text: Not saved
+[d3] button "Save"
+```
+
+Apps without an accessibility tree (games, canvas apps, some toolkits) are read by OCR, with positions to click:
+
+```text
+window "Pixel Game" (active) · no accessibility; text by OCR
+~ "Level 1 Ready" @966,171
+~ "Continue" @965,318
+```
+
+After actions the model gets only what changed, plus the changed screen regions:
+
+```text
+✓ 2 actions · screen changed: 416×48 at 64,128; 112×48 at 64,256
+changes:
++ [d1] text "Name" = "Ada"
++ text: Saved: Ada
+- text: Not saved
+```
+
+**Acting.** `desktop.act([...], {expect})` runs several actions in one step. Targets are refs (`"d3"`), `{text: "Save"}` (accessibility first, then OCR), `{role, name}`, or a point `[x, y]`. Each action:
+
+1. waits until its element is on screen, enabled and not covered by another window (refs that went stale are found again by role and name);
+2. checks the permission gate and is journaled (`desktop.step`, before and after);
+3. sends real input (XTEST on Linux, Quartz events on macOS);
+4. waits for the screen to stop changing (caret blinking and animations are switched off for GTK apps).
+
+- Problems before input is sent (element not there yet, covered, disabled) are retried up to three times. Input that was sent is never repeated automatically.
+- `expect` (text present or gone, a window, focus) is checked at the end.
+- `desktop.screenshot()` attaches a small JPEG with refs drawn in yellow, only when lines aren't enough; `{region}`, `{window}` or `{ref}` zoom in. `desktop.read()` returns OCR text with positions.
+- `desktop.launch("command")` opens an app (an `exec` permission, in the same OS sandbox as shell commands, with the desktop's home writable) and waits for its window.
+
+**Safety.**
+
+- Every action is a `computer` effect in `policy.toml`, with targets like `desktop Order Form: click "Save"`; rules can allow, ask or deny by app or element. Your real screen (macOS) uses targets starting with `screen`, and asks unless a rule allows it.
+- Screen content counts as untrusted, like web pages. After a conversation has read it, clicks that look irreversible (Send, Delete, Pay, Submit, Confirm, …) ask first, as do sends, secret use and memory writes.
+- **Loops:** the same action on the same unchanged screen is refused after two fruitless tries.
+- **Uncertain outcomes:** an irreversible-looking action with no visible effect is flagged, and isn't repeated on the same screen without `again: true`. If the runtime stops in the middle of an action, the resumed turn is told exactly which action may or may not have happened and to look before repeating it.
+- `secret("name")` can be typed only if the secret allows the host `desktop` (`bridge secret set name --host desktop`), and is recorded as dots.
+
+**Watching and taking over** (Linux). Bridge's screen panel shows the agent's desktop live on desktop, the browser site and phone (VNC over the runtime's own port).
+
+- Viewing needs a single-use, 30-second ticket from `display.observe`, issued to that Bridge connection.
+- The runtime parses everything a viewer sends: keys, pointer and clipboard reach the desktop only while that viewer holds the control lease (**Take Over**). Resizing is never forwarded. Only the connection that took over can hand back.
+- While you have control, the agent's screen tools wait (and anything it had planned stops), and it can't take screenshots.
+- On **Hand Back**, the agent gets a summary of what you did ("clicked "Billing", typed 12 characters into "Search", pressed Enter"). Typed text is never recorded: it becomes a parameter in the trajectory, so a replay can fill it in later, for example from a secret.
+- `desktop.handoff(reason)` asks you to take over (sign-ins, captchas); the "Your turn" card has an **Open screen** button and settles when you hand back.
+
+**Provider-native computer tools.** Set `computer = true` on a model in `runtime.toml` to also give it its provider's own trained tool: Claude's computer toolset (`computer_toolset_20260801`; set `computer = "computer_20251124"` for models that only take the earlier tool) or OpenAI's `computer` tool (batched actions; its safety checks always ask you). Their calls run through `desktop.native`, so the gate, journal, leases, loop rules and budgets are the same as for code.
+
+**Trajectories and selectors.** `desktop.trajectory()` returns the agent's and your steps; `desktop.replay(steps, {params, allowRisky})` repeats them by element description without the model, stopping before irreversible steps unless allowed. `desktop.run(goal, {selector})` works step by step with the agent's model or an external decision model under `[[desktop.selectors]]` speaking `bridge.desktop.select/1` (same fields as the browser's, with `screen` instead of `url`).
+
+`bridge desktop status` shows what's installed and which agents have a desktop; `bridge desktop forget AGENT` clears an agent's desktop home (its apps' settings and sign-ins).
+
 ## Importing Hermes and OpenClaw
 
 ```sh
@@ -268,6 +342,12 @@ OpenClaw maps the same way:
 | `cdp`        | A small Chrome DevTools Protocol client (WebSocket, sessions, events)       |
 | `browser`    | Managed Chromium per agent: snapshots, diffs, actions, the network gate     |
 | `browser.js` | The page script: refs, snapshots, actionability, recovery, extraction       |
+| `desktop`    | Agents' desktops: observation, gated actions, leases, takeover recording    |
+| `x11`        | Linux virtual desktop: Xvnc, session bus, window manager, XTEST input       |
+| `atspi`      | Accessibility trees over AT-SPI (D-Bus)                                     |
+| `screen`     | Frames, changed regions, JPEG, set-of-marks, OCR (tesseract)                |
+| `rfb`        | The viewer's VNC stream: input only from the lease holder                   |
+| `macos`      | macOS main display: screencapture and Quartz events                         |
 | `server`     | Bridge Native Protocol: JSON-RPC over WebSocket with replay                 |
 
 ## Test

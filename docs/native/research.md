@@ -152,6 +152,13 @@ Hermes spends about 450 tokens per tool on JSON schemas. Pi shows that a capable
 - Approvals rely on a model-based reviewer.
 - No model choice, and usage-pool pricing makes cost hard to predict.
 
+### Cua Driver (evaluated for day 9)
+
+[Cua Driver](https://github.com/trycua/cua) (MIT, Rust) drives apps on macOS (14+), Windows and, with limits, Linux. It reads accessibility trees (AX, UIA, AT-SPI), clicks by element token or pixel, and on macOS works in the background without moving your pointer or changing focus. It's used through a CLI or an MCP server (`cua-driver mcp`), and each response reports whether an action was confirmed.
+
+- **Fit for Bridge Native's Linux desktop: no.** It drives the shared user session (one screen and keyboard for everyone; Hyprland and KDE are experimental). It has no isolated display, no VNC stream for Bridge's viewer, and no control lease. Those are the core of the Linux design, so that part uses TigerVNC's Xvnc, AT-SPI over D-Bus (`zbus`) and XTEST (`x11rb`), all in-process except Xvnc.
+- **Fit for macOS: yes, as an add-on.** Its background, accessibility-first control is exactly what macOS lacks in version 1, which uses the main display with screenshots and Quartz events. It plugs in through the existing MCP client (`bridge mcp add cua -- cua-driver mcp`), so its tools go through the `tool` effect class, taint and approvals with no new code. A built-in adapter can follow once its tool schemas settle; permissions belong to its app bundle (`com.trycua.driver`), which the runtime can't grant itself.
+
 ## Where the field is converging
 
 1. **Code as the action format.**

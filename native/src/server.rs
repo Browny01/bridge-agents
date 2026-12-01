@@ -154,12 +154,16 @@ async fn webhook(engine: Arc<Engine>, mut stream: TcpStream) -> Result<()> {
 
 #[allow(clippy::result_large_err)]
 async fn connection(engine: Arc<Engine>, stream: TcpStream, token: String) -> Result<()> {
-    let mut peek = [0u8; 12];
+    let mut peek = [0u8; 24];
     if let Ok(Ok(n)) =
         tokio::time::timeout(std::time::Duration::from_secs(5), stream.peek(&mut peek)).await
-        && peek[..n].starts_with(b"POST /hooks/")
     {
-        return webhook(engine, stream).await;
+        if peek[..n].starts_with(b"POST /hooks/") {
+            return webhook(engine, stream).await;
+        }
+        if peek[..n].starts_with(b"GET /api/display/ws") {
+            return display_socket(engine, stream).await;
+        }
     }
     let ws = tokio_tungstenite::accept_hdr_async(stream, |req: &Request, mut resp: Response| {
         let (ok, wants_protocol) = authorized(req, &token);
@@ -185,6 +189,8 @@ async fn connection(engine: Arc<Engine>, stream: TcpStream, token: String) -> Re
         }
     });
     let mut subscriptions: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+    // Viewer ids this connection minted: Take Over and Hand Back accept only these.
+    let mut viewers: std::collections::HashSet<String> = Default::default();
     while let Some(msg) = source.next().await {
         let msg = msg?;
         let text = match msg {
@@ -207,6 +213,11 @@ async fn connection(engine: Arc<Engine>, stream: TcpStream, token: String) -> Re
                 subscriptions.push(handle);
                 json!({ "seq": seq })
             })
+        } else if matches!(
+            method.as_str(),
+            "display.observe" | "display.lease.acquire" | "display.lease.release"
+        ) {
+            display_rpc(&engine, &method, &params, &mut viewers).await
         } else {
             handle(&engine, &method, &params).await
         };
@@ -226,6 +237,147 @@ async fn connection(engine: Arc<Engine>, stream: TcpStream, token: String) -> Re
     }
     writer.abort();
     Ok(())
+}
+
+/// Bridge's screen viewer: a viewing ticket and the control lease (Take Over / Hand Back).
+async fn display_rpc(
+    engine: &Arc<Engine>,
+    method: &str,
+    p: &Value,
+    viewers: &mut std::collections::HashSet<String>,
+) -> Result<Value> {
+    let agent = str_param(p, "profile")?.to_string();
+    engine.journal.agent(&agent)?;
+    let ds = engine.desktops.clone();
+    match method {
+        "display.observe" => {
+            let d = ds
+                .existing(&agent)
+                .context("this agent's screen isn't running; call display.start first")?;
+            if d.rfb_socket().is_none() {
+                bail!("there's no separate screen to watch on this computer");
+            }
+            // A reconnecting viewer keeps its id (and its lease); others get a fresh one.
+            let viewer = match p["viewer_id"].as_str() {
+                Some(v) if viewers.contains(v) => v.to_string(),
+                _ => {
+                    let v = uuid::Uuid::new_v4().simple().to_string();
+                    viewers.insert(v.clone());
+                    v
+                }
+            };
+            let mut out = ds.status(&agent);
+            out["ticket"] = json!(ds.mint_ticket(&agent, &viewer));
+            out["path"] = json!("/api/display/ws");
+            out["viewer_id"] = json!(viewer);
+            Ok(out)
+        }
+        "display.lease.acquire" => {
+            let viewer = str_param(p, "viewer_id")?;
+            if !viewers.contains(viewer) {
+                bail!("viewer_id was not issued to this connection; call display.observe first");
+            }
+            let d = ds
+                .existing(&agent)
+                .context("this agent's screen isn't running")?;
+            let reason = p["reason"].as_str().unwrap_or("");
+            Ok(json!({ "lease": d.acquire(viewer, reason) }))
+        }
+        _ => {
+            let force = p["force"] == true;
+            let viewer = p["viewer_id"].as_str();
+            if !force && !viewer.is_some_and(|v| viewers.contains(v)) {
+                bail!("viewer_id was not issued to this connection");
+            }
+            let d = ds
+                .existing(&agent)
+                .context("this agent's screen isn't running")?;
+            Ok(json!({ "lease": d.release(viewer, force)? }))
+        }
+    }
+}
+
+/// `GET /api/display/ws?display_ticket=…`: the RFB stream of an agent's screen. The ticket
+/// (single use, 30 s, from display.observe) is the credential. Viewer input reaches the screen
+/// only while that viewer holds the control lease, which the runtime checks per message.
+#[allow(clippy::result_large_err)]
+async fn display_socket(engine: Arc<Engine>, stream: TcpStream) -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let redeemed: Arc<std::sync::Mutex<Option<(String, String)>>> = Default::default();
+    let slot = redeemed.clone();
+    let ds = engine.desktops.clone();
+    let ws = tokio_tungstenite::accept_hdr_async(stream, move |req: &Request, resp: Response| {
+        let ticket = req
+            .uri()
+            .query()
+            .and_then(|q| {
+                q.split('&')
+                    .find_map(|kv| kv.strip_prefix("display_ticket="))
+            })
+            .unwrap_or("");
+        match ds.redeem(ticket) {
+            Some(found) => {
+                *slot.lock().unwrap() = Some(found);
+                Ok(resp)
+            }
+            None => {
+                let mut err =
+                    ErrorResponse::new(Some("missing, used or expired viewing ticket".into()));
+                *err.status_mut() = StatusCode::FORBIDDEN;
+                Err(err)
+            }
+        }
+    })
+    .await?;
+    let (agent, viewer) = redeemed.lock().unwrap().take().context("no ticket")?;
+    let d = engine
+        .desktops
+        .existing(&agent)
+        .context("the screen stopped")?;
+    let socket = d.rfb_socket().context("no screen stream")?;
+    let unix = tokio::net::UnixStream::connect(&socket).await?;
+    let (mut from_screen, mut to_screen) = unix.into_split();
+    let (mut sink, mut source) = ws.split();
+    d.viewers.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let pump = tokio::spawn(async move {
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            match from_screen.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if sink.send(Message::binary(buf[..n].to_vec())).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = sink.close().await;
+    });
+    let mut filter = crate::rfb::ClientFilter::default();
+    let result: Result<()> = async {
+        while let Some(msg) = source.next().await {
+            match msg? {
+                Message::Binary(bytes) => {
+                    let (dd, v) = (d.clone(), viewer.clone());
+                    let (out, inputs) = filter.feed(&bytes, &move || dd.may_input(&v))?;
+                    if !inputs.is_empty() {
+                        d.touch(None);
+                        d.on_human_input(&inputs);
+                    }
+                    if !out.is_empty() {
+                        to_screen.write_all(&out).await?;
+                    }
+                }
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    .await;
+    pump.abort();
+    d.viewers.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    result
 }
 
 fn subscribe(
@@ -300,6 +452,7 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
             "seq": j.last_seq()?,
             "providers": engine.config.providers.iter().map(|p| json!({"id": p.id, "kind": format!("{:?}", p.kind).to_lowercase(), "models": p.models.iter().map(|m| &m.id).collect::<Vec<_>>()})).collect::<Vec<_>>(),
             "sandbox": crate::sandbox::support(),
+            "desktop": crate::desktop::support(),
         }),
         "agents.list" => {
             let mut rows = Vec::new();
@@ -648,6 +801,29 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
         )?),
         "routines.preview" => engine.preview(str_param(p, "when")?, p["timezone"].as_str())?,
         "routines.compile" => engine.routine_row(&engine.compile_routine(str_param(p, "id")?)?)?,
+        "display.status" => {
+            let agent = str_param(p, "profile")?.to_string();
+            j.agent(&agent)?;
+            engine.desktops.status(&agent)
+        }
+        "display.start" => {
+            let agent = str_param(p, "profile")?.to_string();
+            j.agent(&agent)?;
+            let ds = engine.desktops.clone();
+            let a = agent.clone();
+            tokio::task::spawn_blocking(move || ds.get(&a).map(|_| ())).await??;
+            engine.desktops.status(&agent)
+        }
+        "display.stop" => {
+            let agent = str_param(p, "profile")?.to_string();
+            let ds = engine.desktops.clone();
+            let force = p["force"] == true;
+            let a = agent.clone();
+            let stopped = tokio::task::spawn_blocking(move || ds.stop(&a, force)).await??;
+            let mut s = engine.desktops.status(&agent);
+            s["stopped"] = json!(stopped);
+            s
+        }
         "blobs.read" => {
             let bytes = j.get_blob(str_param(p, "handle")?)?;
             if p["image"] == true {

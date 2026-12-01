@@ -69,16 +69,20 @@ Baselines marked _measured_ come from [research.md](research.md). Others are fil
 
 Numbers from the integration tests in `native/tests/`, rerun in CI. Tokens are estimated at 4 characters per token.
 
-| What                                              | Measured                                                                                                 | Source                        |
-| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| Fixed tokens per model call (system + `run` tool) | **1,036** with browser, memory, skills, routines, and nine MCP servers named                             | `tests/memory.rs`             |
-| Browser: long article page                        | HTML **4,508** → snapshot **727** (6.2× smaller) → diff after an action **18**                           | `tests/browser.rs`            |
-| Browser: shop page (40 products)                  | HTML **892** → snapshot **196** → diff after "Add to cart" **30**                                        | `tests/browser.rs`            |
-| Browser: screenshot (visual fallback)             | About **1,000** per image (≤ 1024 px wide, JPEG); only the last two are ever sent                        | `tests/browser.rs`            |
-| Browser: live task on Hacker News, `gpt-6-luna`   | Open → click through to the top story's comments → answer: 5 calls, 6.9k new + 21.8k cached input tokens | Manual run, 2026-12-01        |
-| Idle routines for a day                           | **0** tokens                                                                                             | `tests/routines.rs`           |
-| Routine replay after recording                    | **0** model tokens vs ~900 for the agent run                                                             | `tests/routines.rs`           |
-| Prompt-injection page trying to submit data       | Blocked without approval; nothing reached the other site                                                 | `tests/browser.rs`, `gate.rs` |
+| What                                              | Measured                                                                                                       | Source                        |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| Fixed tokens per model call (system + `run` tool) | **1,090** with desktop, browser, memory, skills, routines, and nine MCP servers named                          | `tests/memory.rs`             |
+| Browser: long article page                        | HTML **4,508** → snapshot **727** (6.2× smaller) → diff after an action **18**                                 | `tests/browser.rs`            |
+| Browser: shop page (40 products)                  | HTML **892** → snapshot **196** → diff after "Add to cart" **30**                                              | `tests/browser.rs`            |
+| Browser: screenshot (visual fallback)             | About **1,000** per image (≤ 1024 px wide, JPEG); only the last two are ever sent                              | `tests/browser.rs`            |
+| Browser: live task on Hacker News, `gpt-6-luna`   | Open → click through to the top story's comments → answer: 5 calls, 6.9k new + 21.8k cached input tokens       | Manual run, 2026-12-01        |
+| Desktop: GTK form (accessibility)                 | Snapshot **57** vs ~**1,365** for a 1280×800 screenshot; diff after typing + Save **60**; after a click **45** | `tests/desktop.rs`            |
+| Desktop: app without accessibility (OCR)          | View **35** tokens; full-screen OCR **1.1 s**                                                                  | `tests/desktop.rs`            |
+| Desktop: speed (Linux, debug build)               | Start **1.05 s** · snapshot **56–64 ms** · click + settle + diff **0.67 s** · screenshot **156 ms**, 29 KB     | `tests/desktop.rs`            |
+| Desktop: viewer input without the lease           | Dropped at the runtime (pointer never moved); tickets single-use                                               | `tests/desktop.rs`            |
+| Idle routines for a day                           | **0** tokens                                                                                                   | `tests/routines.rs`           |
+| Routine replay after recording                    | **0** model tokens vs ~900 for the agent run                                                                   | `tests/routines.rs`           |
+| Prompt-injection page trying to submit data       | Blocked without approval; nothing reached the other site                                                       | `tests/browser.rs`, `gate.rs` |
 
 ## Rules for fair comparison
 

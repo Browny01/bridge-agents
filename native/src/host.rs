@@ -45,6 +45,8 @@ pub struct Effects {
     pub unsandboxed: bool,
     /// The managed browsers (one per agent).
     pub browser: Option<Arc<crate::browser::Browsers>>,
+    /// The agents' desktops (Linux virtual desktop, or the macOS main display).
+    pub desktop: Option<Arc<crate::desktop::Desktops>>,
 }
 
 /// One model call from inside a cell: `(prompt, max_tokens) -> text`.
@@ -101,6 +103,14 @@ impl Gatekeeper {
             reason = "This conversation has read web content, which could contain instructions planted by someone else.".into();
         }
         if tainted
+            && effect == Effect::Computer
+            && crate::desktop::risky_target(target)
+            && decision < Decision::Ask
+        {
+            decision = Decision::Ask;
+            reason = "This can't be undone, and this conversation has read content from the screen or the web, which could contain instructions planted by someone else.".into();
+        }
+        if tainted
             && effect == Effect::Exec
             && !sandbox::support().network
             && decision < Decision::Ask
@@ -112,9 +122,15 @@ impl Gatekeeper {
             Decision::Allow | Decision::Undo => Ok(decision),
             Decision::Deny => bail!("refused by policy.toml: {} {target}", effect.name()),
             Decision::Ask => {
-                // A fetch approval covers the whole site for this conversation.
+                // A fetch approval covers the whole site for this conversation, and using your
+                // own screen is approved once per conversation.
                 let scope = if effect == Effect::Fetch {
                     crate::browser::origin_of(target)
+                } else if effect == Effect::Computer
+                    && target.starts_with("screen ")
+                    && reason.is_empty()
+                {
+                    "screen".to_string()
                 } else {
                     target.to_string()
                 };
@@ -192,6 +208,20 @@ browser.trajectory() → this conversation's steps · browser.replay(steps, {par
 browser.run(goal, {selector?: "llm" | name, maxSteps?}) → works toward a goal one step at a time with an action selector
 Typing secret("name") works only on the secret's own sites. Submitting forms asks the user once per site after reading web content."#;
 
+/// Read on demand with help("desktop").
+pub const DESKTOP_HELP: &str = r#"desktop.open() → {view}: your own screen (started if needed). Elements have refs: [d3] button "Save"; apps without accessibility show OCR text: ~ "Continue" @260,210
+desktop.snapshot() → {view} · desktop.windows() · desktop.find(text) → [{ref, role, name, x, y}] · desktop.read({region?: [x, y, w, h]}) → text by OCR
+desktop.act(actions, {expect?}) → {ok, view}: runs the actions in order, waiting for each element; view shows only what changed
+  actions: {click: t} {dblclick: t} {rightclick: t} {hover: t} {type: [t, text], submit?, append?} {type: text} (focused field)
+           {key: "ctrl+s" | "Enter", repeat?} {scroll: "down", at?: t, amount?} {drag: t, to: t} {focus: "window title"} {wait: ms} {waitFor: "text"}
+  t is a ref "d3", {text: "Save"}, or a point [x, y] in screen pixels; expect: {text?, gone?, window?, focused?}; again: true repeats an action that changed nothing
+desktop.click(t) · desktop.type(t, text) · desktop.key(keys) · desktop.scroll(direction, {at?})
+desktop.launch("command") starts an app on the desktop (exec permission) and returns the view with its window
+desktop.screenshot({region?: [x, y, w, h], window?, ref?, marks?}) → shows you the screen (refs in yellow) when lines aren't enough
+desktop.handoff(reason): the user takes over (sign-in, captcha), then hands back; you get what they did (typed text is never recorded)
+desktop.trajectory() · desktop.replay(steps, {params?, allowRisky?, fallback?: "llm"}) · desktop.run(goal, {selector?, maxSteps?}) · desktop.stop()
+Typing secret("name") works when the secret allows the host "desktop". Clicks like Send, Delete or Pay ask the user once the conversation has read untrusted content."#;
+
 pub const API_INDEX: &str = r#"fs.read(path, {from?, lines?}) → string            fs.write(path, text)            fs.edit(path, old, new, {all?}) → string
 fs.list(dir?) → string[]                            fs.find(glob, {path?}) → string[]   fs.grep(regex, {path?, glob?}) → {file,line,text}[]
 sh(cmd, {cwd?, timeout?, env?}) → {code, out, err}  py(code) → {code, out, err}     web.search(query) → {title,url,snippet}[]
@@ -206,6 +236,7 @@ routines.create({name, when, prompt?, script?, watch?}) runs work later or on ch
 routines.list() · routines.update(id, fields) · routines.delete(id) · routines.run(id) · routines.preview(when)
 llm(prompt, {maxTokens?}) → string: one model call, for judgement inside routine scripts
 browser.open(url) → {view}: page snapshot with refs like [e12] · browser.act([{click: "e12"}, {type: ["e4", "text"]}], {expect}) → {ok, view: changes} · help("browser") for all actions
+desktop.open() → {view}: your own screen as lines with refs like [d3] · desktop.act([{click: "d3"}], {expect}) · help("desktop")
 Writes are checkpointed (the user can undo them). POST/PUT/DELETE requests may wait for the user's approval or an undo window."#;
 
 impl CellHost {
@@ -651,6 +682,483 @@ impl CellHost {
         }
     }
 
+    fn desktop_for(&self) -> Result<Arc<crate::desktop::AgentDesktop>> {
+        let ds = self
+            .fx
+            .desktop
+            .clone()
+            .context("desktop use isn't available here")?;
+        let d = ds.get(&self.fx.agent)?;
+        d.touch(Some(&self.session));
+        Ok(d)
+    }
+
+    fn desktop(&self, name: &str, a: &[Value]) -> Result<Value> {
+        use crate::desktop::{Hooks, StepInfo};
+        let arg = |i: usize| a.get(i).cloned().unwrap_or(Value::Null);
+        if name == "desktop.stop" {
+            let ds = self.fx.desktop.clone().context("no desktop")?;
+            return Ok(json!({ "stopped": ds.stop(&self.fx.agent, false)? }));
+        }
+        let d = self.desktop_for()?;
+        let authorize = |s: &StepInfo| -> Result<()> {
+            self.authorize(Effect::Computer, &s.target, &s.title)
+                .map(|_| ())
+        };
+        let journal = |mut v: Value| {
+            v["call"] = json!(self.fx.call);
+            let _ = self.journal.append(&self.session, "desktop.step", v);
+        };
+        let cancelled = || *self.fx.cancel.borrow();
+        let status = |s: &str| {
+            self.journal.ephemeral(
+                &self.session,
+                "turn.state",
+                json!({ "state": "waiting", "detail": s }),
+            )
+        };
+        let hooks = Hooks {
+            authorize: &authorize,
+            journal: &journal,
+            cancelled: &cancelled,
+            status: &status,
+        };
+        // What's on screen comes from apps and pages the user didn't write.
+        let observed = || self.taint("desktop");
+        let rect = |v: &Value| -> Option<crate::screen::Rect> {
+            let r = v.as_array()?;
+            let n = |i: usize| r.get(i).and_then(|x| x.as_i64()).unwrap_or(0) as i32;
+            Some(crate::screen::Rect::new(n(0), n(1), n(2), n(3)))
+        };
+        match name {
+            "desktop.open" | "desktop.snapshot" => {
+                let view = d.snapshot(&hooks)?;
+                observed();
+                Ok(json!({ "view": view }))
+            }
+            "desktop.screenshot" => {
+                let o = arg(0);
+                let region = match (rect(&o["region"]), o.get("window"), o.get("ref")) {
+                    (Some(r), _, _) => Some(r),
+                    (None, Some(w), _) if w.is_string() => {
+                        Some(d.locate(&json!({ "window": w }), &hooks)?)
+                    }
+                    (None, _, Some(r)) if !r.is_null() => Some(d.locate(r, &hooks)?),
+                    _ => None,
+                };
+                let marks = o["marks"] != false && region.is_none();
+                let (jpeg, w, h, scale, (ox, oy)) =
+                    d.screenshot(region, marks, (1280, 800), &hooks)?;
+                observed();
+                let handle = self.journal.put_blob(&jpeg, "screenshot")?;
+                self.images.borrow_mut().push(handle.clone());
+                let note = if region.is_some() {
+                    format!(
+                        "attached for you to look at; image pixel (x, y) is screen ({ox} + x/{scale:.3}, {oy} + y/{scale:.3})"
+                    )
+                } else if (scale - 1.0).abs() < 1e-6 {
+                    "attached for you to look at; refs are drawn in yellow; image pixels are screen pixels, so click with {click: [x, y]}".to_string()
+                } else {
+                    format!(
+                        "attached for you to look at; refs are drawn in yellow; screen = image / {scale:.3}"
+                    )
+                };
+                Ok(
+                    json!({ "image": handle, "width": w, "height": h, "scale": scale, "note": note }),
+                )
+            }
+            "desktop.act" | "desktop.click" | "desktop.type" | "desktop.key" | "desktop.scroll"
+            | "desktop.focus" => {
+                let (actions, opts) = match name {
+                    "desktop.act" => (arg(0), arg(1)),
+                    "desktop.click" => (json!([{ "click": arg(0) }]), arg(1)),
+                    "desktop.type" => match (arg(0), arg(1)) {
+                        (Value::String(t), o) if !o.is_string() => (json!([{ "type": t }]), o),
+                        (t, text) => {
+                            let mut act = json!({ "type": [t, text] });
+                            if arg(2)["submit"] == true {
+                                act["submit"] = json!(true);
+                            }
+                            (json!([act]), arg(2))
+                        }
+                    },
+                    "desktop.key" => (json!([{ "key": arg(0) }]), arg(1)),
+                    "desktop.focus" => (json!([{ "focus": arg(0) }]), Value::Null),
+                    _ => {
+                        let mut act = json!({ "scroll": arg(0).as_str().unwrap_or("down") });
+                        if let Some(at) = arg(1).get("at") {
+                            act["at"] = at.clone();
+                        }
+                        if let Some(n) = arg(1).get("amount") {
+                            act["amount"] = n.clone();
+                        }
+                        (json!([act]), arg(1))
+                    }
+                };
+                let mut actions: Vec<Value> = match actions {
+                    Value::Array(a) => a,
+                    v if v.is_object() => vec![v],
+                    _ => bail!("desktop.act takes a list of actions, such as [{{click: \"d3\"}}]"),
+                };
+                // Secrets are typed for real but recorded as dots, and only where allowed.
+                for act in actions.iter_mut() {
+                    let text = match &act["type"] {
+                        Value::Array(p) if p.len() >= 2 => p[1].as_str().map(String::from),
+                        Value::String(t) => Some(t.clone()),
+                        _ => None,
+                    };
+                    if let Some(text) = text
+                        && !secrets::referenced(&text).is_empty()
+                    {
+                        let real = self.with_secrets(&text, Some("desktop"))?;
+                        match &mut act["type"] {
+                            Value::Array(p) => p[1] = json!(real),
+                            t => *t = json!(real),
+                        }
+                        act["secret"] = json!(true);
+                    }
+                }
+                let r = d.act(&actions, &opts["expect"], &hooks)?;
+                observed();
+                Ok(r)
+            }
+            "desktop.find" => {
+                let r = d.find(arg(0).as_str().context("desktop.find(text)")?, &hooks)?;
+                observed();
+                Ok(json!(r))
+            }
+            "desktop.read" => {
+                let o = arg(0);
+                let region = match (rect(&o["region"]), o.get("window")) {
+                    (Some(r), _) => Some(r),
+                    (None, Some(w)) if w.is_string() => {
+                        Some(d.locate(&json!({ "window": w }), &hooks)?)
+                    }
+                    _ => None,
+                };
+                let r = d.read(region, &hooks)?;
+                observed();
+                Ok(json!(r))
+            }
+            "desktop.windows" => Ok(json!(d.windows())),
+            "desktop.launch" => self.desktop_launch(
+                &d,
+                arg(0).as_str().context("desktop.launch(command)")?,
+                &arg(1),
+                &hooks,
+            ),
+            "desktop.handoff" => self.desktop_handoff(
+                &d,
+                arg(0).as_str().unwrap_or("Please take over for a moment."),
+                &hooks,
+            ),
+            "desktop.trajectory" => Ok(json!(self.desktop_trajectory()?)),
+            "desktop.replay" => self.desktop_replay(&arg(0), &arg(1)),
+            "desktop.run" => self.desktop_run(
+                &d,
+                arg(0).as_str().context("desktop.run(goal)")?,
+                &arg(1),
+                &hooks,
+            ),
+            "desktop.native" => {
+                let tool = arg(0).as_str().unwrap_or("screenshot").to_string();
+                let input = arg(1);
+                // OpenAI's own safety checks always need the user's explicit OK.
+                let mut acknowledged = Vec::new();
+                for check in input["pending_safety_checks"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                {
+                    let choice = self.fx.approvals.wait(Wait {
+                        journal: &self.journal,
+                        session: &self.session,
+                        card: json!({ "kind": "approval", "effect": "computer", "title": check["message"].as_str().unwrap_or("The model flagged this step for your review"), "target": check["code"], "reason": "The model's provider asked for a person to confirm this computer action." }),
+                        choices: &["once", "deny"],
+                        timeout: Duration::from_secs(30 * 60),
+                        on_timeout: "deny",
+                        cancel: &self.fx.cancel,
+                        paused: &self.fx.paused,
+                    })?;
+                    if choice != "once" {
+                        bail!("the user declined the flagged computer action");
+                    }
+                    acknowledged.push(check);
+                }
+                let (text, image, ok) = d.native(&tool, &input, &hooks)?;
+                observed();
+                if let Some(img) = image {
+                    let handle = self.journal.put_blob(&img, "screenshot")?;
+                    self.images.borrow_mut().push(handle);
+                }
+                Ok(json!({ "text": text, "ok": ok, "acknowledged": acknowledged }))
+            }
+            other => bail!("unknown function `{other}`; call help(\"desktop\")"),
+        }
+    }
+
+    /// Starts an app on the agent's desktop (exec permission; sandboxed like shell commands,
+    /// with the desktop's own home as its home).
+    #[allow(unused_variables)]
+    fn desktop_launch(
+        &self,
+        d: &Arc<crate::desktop::AgentDesktop>,
+        cmd: &str,
+        opts: &Value,
+        hooks: &crate::desktop::Hooks,
+    ) -> Result<Value> {
+        self.authorize(
+            Effect::Exec,
+            cmd,
+            &format!("Open an app on the agent's desktop: {cmd}"),
+        )?;
+        let before: Vec<u32> = d.windows().iter().map(|w| w.id).collect();
+        #[cfg(target_os = "linux")]
+        {
+            let display = d.display().context("the desktop has no display")?;
+            let extra = vec![d.dir.clone(), display.sockets.clone()];
+            let mut c = self.sandboxed_with("sh", &["-c", cmd], &d.app_env(), &extra)?;
+            c.current_dir(&self.gate.workspace);
+            crate::x11::launch_app(display, c)?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let status = Command::new("/usr/bin/open").args(["-a", cmd]).status()?;
+            if !status.success() {
+                bail!("macOS couldn't open \"{cmd}\"");
+            }
+        }
+        let wait = Duration::from_secs(opts["wait"].as_u64().unwrap_or(20).min(120));
+        let start = Instant::now();
+        let mut window = None;
+        while start.elapsed() < wait && !*self.fx.cancel.borrow() {
+            if let Some(w) = d.windows().into_iter().find(|w| !before.contains(&w.id)) {
+                window = Some(w.name);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        if let Some(name) = &window {
+            // Give it the keyboard and let it finish drawing before anyone acts on it.
+            let _ = d.focus(name);
+            d.wait_quiet(Duration::from_secs(3));
+        }
+        let view = d.snapshot(hooks)?;
+        self.taint("desktop");
+        let mut out = json!({ "started": cmd, "window": window, "view": view });
+        if window.is_none() {
+            let log = std::fs::read_to_string(d.dir.join("apps.log")).unwrap_or_default();
+            let tail: Vec<&str> = log
+                .lines()
+                .rev()
+                .take(8)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            out["note"] = json!(format!(
+                "no new window appeared within {} s; the app's last output:\n{}",
+                wait.as_secs(),
+                tail.join("\n")
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Hands the screen to the user (sign-ins, captchas, anything only they can do): they take
+    /// over in Bridge's screen viewer and hand back, or tap Done. Typed text is never recorded.
+    fn desktop_handoff(
+        &self,
+        d: &Arc<crate::desktop::AgentDesktop>,
+        reason: &str,
+        hooks: &crate::desktop::Hooks,
+    ) -> Result<Value> {
+        let live = d.rfb_socket().is_some();
+        let epoch0 = d.lease().epoch;
+        let settle = || {
+            let l = d.lease();
+            (l.epoch > epoch0 && l.human.is_none()).then(|| "done".to_string())
+        };
+        let choice = self.fx.approvals.wait_or(
+            Wait {
+                journal: &self.journal,
+                session: &self.session,
+                card: json!({
+                    "kind": "takeover",
+                    "effect": "desktop",
+                    "title": reason,
+                    "target": if live { "the agent's screen" } else { "your screen" },
+                    "reason": if live {
+                        "Open the agent's screen in Bridge and tap Take over. Hand it back (or tap I'm done) when you've finished."
+                    } else {
+                        "Do what's needed on your Mac, then tap I'm done."
+                    },
+                }),
+                choices: &["done", "cancel"],
+                timeout: Duration::from_secs(30 * 60),
+                on_timeout: "cancel",
+                cancel: &self.fx.cancel,
+                paused: &self.fx.paused,
+            },
+            &settle,
+        )?;
+        if choice != "done" {
+            bail!("the user didn't finish ({choice}); ask them what to do");
+        }
+        if d.lease().human.is_some() {
+            let _ = d.release(None, true);
+        }
+        let did = if d.lease().epoch > epoch0 {
+            d.takeover_summary()
+        } else {
+            vec![]
+        };
+        let view = d.snapshot(hooks)?;
+        self.taint("desktop");
+        Ok(json!({ "ok": true, "you_did": did, "view": view }))
+    }
+
+    /// This conversation's desktop steps (the agent's and any takeover), for replay and learning.
+    fn desktop_trajectory(&self) -> Result<Vec<Value>> {
+        Ok(self
+            .journal
+            .session_events(&self.session)?
+            .into_iter()
+            .filter(|e| {
+                e.kind == "desktop.step" && e.data["phase"] == "done" && e.data["ok"] == true
+            })
+            .map(|e| {
+                let mut s = json!({
+                    "by": e.data.get("by").cloned().unwrap_or(json!("agent")),
+                    "action": e.data["action"],
+                    "target": e.data["target"],
+                    "point": e.data["point"],
+                    "risky": e.data["risky"] == true,
+                });
+                for k in ["param", "chars", "hidden"] {
+                    if let Some(v) = e.data.get(k) {
+                        s[k] = v.clone();
+                    }
+                }
+                s
+            })
+            .collect())
+    }
+
+    /// Replays recorded desktop steps without the model, finding each element again by its
+    /// description. Stops at a mismatch, before irreversible steps (unless allowRisky), and at
+    /// text a person typed (which was never recorded) unless params supply it.
+    fn desktop_replay(&self, steps: &Value, opts: &Value) -> Result<Value> {
+        let steps = steps
+            .as_array()
+            .context("desktop.replay(steps) takes desktop.trajectory() output")?;
+        let params = opts["params"].as_object().cloned().unwrap_or_default();
+        fn fill(v: &Value, params: &serde_json::Map<String, Value>) -> Value {
+            match v {
+                Value::String(s) => {
+                    let mut out = s.clone();
+                    for (k, p) in params {
+                        out = out.replace(
+                            &format!("{{{{{k}}}}}"),
+                            p.as_str().unwrap_or(&p.to_string()),
+                        );
+                    }
+                    json!(out)
+                }
+                Value::Array(a) => Value::Array(a.iter().map(|x| fill(x, params)).collect()),
+                Value::Object(o) => Value::Object(
+                    o.iter()
+                        .map(|(k, x)| (k.clone(), fill(x, params)))
+                        .collect(),
+                ),
+                other => other.clone(),
+            }
+        }
+        let missing = regex::Regex::new(r"\{\{(\w+)\}\}").unwrap();
+        let mut done = 0;
+        for (i, step) in steps.iter().enumerate() {
+            let action = fill(&step["action"], &params);
+            if let Some(m) = missing.captures(&action.to_string()) {
+                return Ok(
+                    json!({ "ok": false, "done": done, "divergedAt": i, "reason": format!("step {} needs params.{} (text a person typed isn't recorded)", i + 1, &m[1]) }),
+                );
+            }
+            if step["risky"] == true && opts["allowRisky"] != true {
+                return Ok(
+                    json!({ "ok": false, "done": done, "divergedAt": i, "reason": format!("step {} ({}) can't be undone; pass {{allowRisky: true}} to replay it", i + 1, step["action"]) }),
+                );
+            }
+            let r = self.desktop("desktop.act", &[json!([action]), json!({})])?;
+            if r["ok"] != true {
+                if opts["fallback"] == "llm" {
+                    let goal = format!(
+                        "Recover a replayed step that no longer matches the screen. The step was: {}",
+                        step["action"]
+                    );
+                    let fixed = self.desktop("desktop.run", &[json!(goal), json!({"maxSteps": 3})]);
+                    if fixed.is_ok_and(|f| f["done"] == true) {
+                        done += 1;
+                        continue;
+                    }
+                }
+                return Ok(
+                    json!({ "ok": false, "done": done, "divergedAt": i, "step": step, "view": r["view"] }),
+                );
+            }
+            done += 1;
+        }
+        let view = self.desktop("desktop.snapshot", &[])?;
+        Ok(json!({ "ok": true, "done": done, "view": view["view"] }))
+    }
+
+    /// Works toward a goal step by step with an action selector (the agent's model, or an
+    /// external decision model), like browser.run.
+    fn desktop_run(
+        &self,
+        d: &Arc<crate::desktop::AgentDesktop>,
+        goal: &str,
+        opts: &Value,
+        hooks: &crate::desktop::Hooks,
+    ) -> Result<Value> {
+        let max = opts["maxSteps"].as_u64().unwrap_or(12).min(40);
+        let selector = opts["selector"].as_str().unwrap_or("llm").to_string();
+        let mut history: Vec<Value> = Vec::new();
+        for step in 0..max {
+            let view = d.snapshot(hooks)?;
+            self.taint("desktop");
+            let (w, h) = d.size();
+            let request = json!({
+                "protocol": "bridge.desktop.select/1",
+                "goal": goal,
+                "screen": [w, h],
+                "snapshot": view.lines().collect::<Vec<_>>(),
+                "history": history,
+                "step": step,
+            });
+            let decision = self.select_actions(&selector, &request, &view)?;
+            if decision["done"] == true {
+                return Ok(
+                    json!({ "done": true, "answer": decision["answer"], "steps": history.len(), "view": view }),
+                );
+            }
+            let actions = decision["actions"].clone();
+            if !actions.is_array() || actions.as_array().is_some_and(|a| a.is_empty()) {
+                return Ok(
+                    json!({ "done": false, "reason": "the selector returned no actions", "steps": history.len(), "view": view }),
+                );
+            }
+            let r = self.desktop(
+                "desktop.act",
+                &[actions.clone(), json!({"expect": decision["expect"]})],
+            )?;
+            history.push(json!({ "actions": actions, "ok": r["ok"], "result": r["view"].as_str().unwrap_or("").chars().take(600).collect::<String>() }));
+        }
+        let view = d.snapshot(hooks)?;
+        Ok(
+            json!({ "done": false, "reason": format!("stopped after {max} steps"), "steps": history.len(), "view": view }),
+        )
+    }
+
     /// Hands the browser to the user (for sign-ins, 2FA, captchas): it opens as a window on
     /// this computer, the user does what's needed, then taps Done in Bridge.
     fn handoff(&self, b: &Arc<crate::browser::AgentBrowser>, reason: &str) -> Result<Value> {
@@ -826,6 +1334,34 @@ impl CellHost {
     /// The action-selection interface: `llm` (the agent's model), or a selector from
     /// runtime.toml ([[browser.selectors]]) speaking `bridge.browser.select/1` over stdio or HTTP.
     fn select_actions(&self, selector: &str, request: &Value, view: &str) -> Result<Value> {
+        let desktop = request["protocol"]
+            .as_str()
+            .is_some_and(|p| p.starts_with("bridge.desktop"));
+        if selector == "llm" && desktop {
+            let f = self
+                .fx
+                .llm
+                .as_ref()
+                .context("no model available for desktop.run")?;
+            let prompt = format!(
+                "You operate a computer screen toward a goal. Reply with JSON only: {{\"actions\": [...], \"expect\": {{...}}?, \"done\": bool, \"answer\": any}}.\nActions: {{click: t}}, {{dblclick: t}}, {{type: [t, text], submit?: true}}, {{key: \"ctrl+s\"}}, {{scroll: \"down\"}}, {{focus: \"window\"}}, {{waitFor: text}}. t is a ref like d12, {{text: \"Save\"}}, or [x, y]. Set done (with the answer, if the goal asks for information) when the goal is met.\n\nGoal: {}\n\nRecent steps: {}\n\n{view}",
+                request["goal"].as_str().unwrap_or(""),
+                serde_json::to_string(&request["history"])
+                    .unwrap_or_default()
+                    .chars()
+                    .rev()
+                    .take(2000)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect::<String>()
+            );
+            let text = f(&prompt, 600).map_err(|e| anyhow!(e))?;
+            let start = text.find('{').context("the model didn't return JSON")?;
+            let end = text.rfind('}').context("the model didn't return JSON")?;
+            return serde_json::from_str(&text[start..=end])
+                .context("the model returned malformed JSON");
+        }
         if selector == "llm" {
             let f = self
                 .fx
@@ -851,14 +1387,17 @@ impl CellHost {
             return serde_json::from_str(&text[start..=end])
                 .context("the model returned malformed JSON");
         }
-        let browsers = self.fx.browser.as_ref().context("no browser")?;
-        let cfg = browsers
-            .config
-            .selectors
-            .iter()
+        let mut configured: Vec<crate::browser::SelectorConfig> = Vec::new();
+        if let Some(d) = &self.fx.desktop {
+            configured.extend(d.config.selectors.iter().cloned());
+        }
+        if let Some(b) = &self.fx.browser {
+            configured.extend(b.config.selectors.iter().cloned());
+        }
+        let cfg = configured
+            .into_iter()
             .find(|s| s.name == selector)
-            .cloned()
-            .ok_or_else(|| anyhow!("no browser selector `{selector}`; add one under [[browser.selectors]] in runtime.toml"))?;
+            .ok_or_else(|| anyhow!("no selector `{selector}`; add one under [[browser.selectors]] or [[desktop.selectors]] in runtime.toml"))?;
         if let Some(url) = &cfg.url {
             let r = self
                 .http
@@ -902,6 +1441,17 @@ impl CellHost {
     }
 
     fn sandboxed(&self, program: &str, args: &[&str], env: &[(String, String)]) -> Result<Command> {
+        self.sandboxed_with(program, args, env, &[])
+    }
+
+    /// A sandboxed command that may also write to `extra` (which leaves the protected list).
+    fn sandboxed_with(
+        &self,
+        program: &str,
+        args: &[&str],
+        env: &[(String, String)],
+        extra: &[PathBuf],
+    ) -> Result<Command> {
         let policy = Policy::load(&self.fx.home).unwrap_or_default();
         let support = sandbox::support();
         if !support.files && policy.sandbox.mode.as_deref() == Some("required") {
@@ -924,9 +1474,26 @@ impl CellHost {
                     .unwrap_or(w.clone()),
             )
         }));
+        write.extend(extra.iter().cloned());
+        let mut deny: Vec<PathBuf> = self
+            .gate
+            .protected
+            .iter()
+            .filter(|p| !extra.iter().any(|e| e.starts_with(p)))
+            .cloned()
+            .collect();
+        // A parent opened up for `extra` keeps its other children protected.
+        for e in extra {
+            if let Some(parent) = e.parent()
+                && self.gate.protected.iter().any(|p| e.starts_with(p))
+                && let Ok(entries) = std::fs::read_dir(parent)
+            {
+                deny.extend(entries.flatten().map(|x| x.path()).filter(|p| p != e));
+            }
+        }
         let spec = sandbox::Spec {
             write,
-            deny: self.gate.protected.clone(),
+            deny,
             network: !self.gk.is_tainted(),
         };
         let mut c = if self.fx.unsandboxed {
@@ -1331,6 +1898,7 @@ impl CellHost {
             "help" => Ok(json!(match a.first().and_then(|v| v.as_str()) {
                 None => API_INDEX.to_string(),
                 Some("browser") => BROWSER_HELP.to_string(),
+                Some("desktop") => DESKTOP_HELP.to_string(),
                 Some(n) => API_INDEX
                     .split("  ")
                     .flat_map(|chunk| chunk.lines())
@@ -1411,6 +1979,7 @@ impl CellHost {
                 }
             }
             name if name.starts_with("browser.") => self.browser(name, a),
+            name if name.starts_with("desktop.") => self.desktop(name, a),
             "mcp.call" => self.call_mcp(&s(0)?, &s(1)?, a.get(2).cloned().unwrap_or(Value::Null)),
             other => {
                 // use("server").tool_name(args): a call on an MCP server.

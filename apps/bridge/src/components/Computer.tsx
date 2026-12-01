@@ -135,7 +135,7 @@ function Viewer() {
         owns.current = false;
         setControl(false);
         setError(
-          'Screen disconnected. Reconnect to obtain a new viewing ticket. Hermes preserves a human control lease after a network loss.',
+          'Screen disconnected. Reconnect to get a new viewing ticket. If you had control, you still have it.',
         );
       });
       await socket.open(gateway.id, ticket.ticket);
@@ -233,11 +233,14 @@ function Viewer() {
       </div>
       {setup && (
         <div className="notice screen-setup">
-          {status?.supported === false ? (
+          {status?.blocker && status.installed !== false ? (
+            <p>{status.blocker}</p>
+          ) : status?.supported === false ? (
             <p>
-              This Hermes host cannot stream Agent Screen. Use a Linux Hermes gateway for a streamed
-              desktop.
+              This host can't stream the agent's screen. Use a Linux host for a streamed desktop.
             </p>
+          ) : status?.installed === false && status.blocker ? (
+            <p>{status.blocker}</p>
           ) : status?.installed === false ? (
             <p>
               Install Agent Screen on the Hermes host with{' '}
@@ -246,9 +249,7 @@ function Viewer() {
           ) : (
             <p>{status?.blocker || 'Agent Screen is not available on this host.'}</p>
           )}
-          {(status?.supported === false || status?.installed === false) && status?.blocker && (
-            <p>{status.blocker}</p>
-          )}
+
           <Button variant="ghost" onClick={() => void refresh()}>
             Refresh status
           </Button>
@@ -261,7 +262,7 @@ function Viewer() {
         <div className="computer-controls">
           <span>
             <Monitor size={15} />
-            Hermes Agent Screen
+            Agent screen
           </span>
           <div>
             <IconButton

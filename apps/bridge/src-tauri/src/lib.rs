@@ -498,7 +498,10 @@ async fn open_runtime(
         let (url, token) = tauri::async_runtime::spawn_blocking(local_runtime)
             .await
             .map_err(|_| "Local discovery failed")??;
-        let origin = url.origin().ascii_serialization();
+        // The HTTP origin, which the screen viewer (open_display) connects to.
+        let mut http = url.clone();
+        http.set_scheme("http").map_err(|_| "Invalid scheme")?;
+        let origin = http.origin().ascii_serialization();
         (url, token, origin)
     } else {
         let mut url = endpoint(&options.url)?;
@@ -608,6 +611,11 @@ fn permitted_runtime_frame(text: &str) -> bool {
                 | "routines.runs"
                 | "routines.preview"
                 | "routines.compile"
+                | "display.status"
+                | "display.start"
+                | "display.observe"
+                | "display.lease.acquire"
+                | "display.lease.release"
         )
     )
 }
@@ -1295,6 +1303,9 @@ mod tests {
     fn runtime_rpc_surface() {
         assert!(permitted_runtime_frame(
             r#"{"jsonrpc":"2.0","id":1,"method":"turn.submit","params":{}}"#
+        ));
+        assert!(permitted_runtime_frame(
+            r#"{"jsonrpc":"2.0","id":1,"method":"display.lease.acquire","params":{}}"#
         ));
         assert!(!permitted_runtime_frame(
             r#"{"jsonrpc":"2.0","id":1,"method":"prompt.submit","params":{}}"#

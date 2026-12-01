@@ -54,6 +54,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      # Desktop tests run a real virtual desktop: Xvnc, accessibility, OCR and two small apps.
+      - name: Desktop test dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y tigervnc-standalone-server at-spi2-core dbus tesseract-ocr python3-gi gir1.2-gtk-3.0 python3-tk openbox
       - run: cargo fmt --manifest-path native/Cargo.toml --check
       - run: cargo clippy --locked --manifest-path native/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --locked --manifest-path native/Cargo.toml

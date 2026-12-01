@@ -96,6 +96,8 @@ export interface Approval {
   preview?: string;
   /** Epoch milliseconds when the request resolves on its own. */
   expiresAt?: number;
+  /** What kind of effect is asked about (for example `desktop` for a screen handoff). */
+  effect?: string;
 }
 /** Spend and a forecast, for runtimes that account for cost. */
 export interface UsageSummary {

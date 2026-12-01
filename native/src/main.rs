@@ -24,6 +24,7 @@ USAGE:
   bridge [--home DIR] routines run ID       Run a routine now and print the result
   bridge [--home DIR] routines when TEXT    Check a schedule, such as 'every weekday at 9am'
   bridge [--home DIR] browser status|forget AGENT
+  bridge [--home DIR] desktop status|forget AGENT
                                                    The managed browser; forget signs an agent out everywhere
   bridge [--home DIR] skills list           Installed skills
   bridge [--home DIR] mcp list|tools NAME|login NAME
@@ -69,6 +70,7 @@ async fn run(mut args: Vec<String>) -> Result<()> {
             let engine = Engine::open(config)?;
             engine.spawn_scheduler();
             engine.browsers.spawn_reaper();
+            engine.desktops.spawn_reaper();
             let resumed = engine.resume_interrupted()?;
             if resumed > 0 {
                 eprintln!("resumed {resumed} interrupted turn(s)");
@@ -184,6 +186,59 @@ async fn run(mut args: Vec<String>) -> Result<()> {
                     Ok(())
                 }
                 _ => bail!("usage: bridge browser status | forget AGENT"),
+            }
+        }
+        "desktop" => {
+            let engine = Engine::open(config)?;
+            match args.get(1).map(String::as_str) {
+                Some("status") | None => {
+                    let s = bridge_native::desktop::support();
+                    println!(
+                        "Desktop: {} ({})",
+                        if s["installed"] == true {
+                            "ready"
+                        } else {
+                            "not installed"
+                        },
+                        s["backend"].as_str().unwrap_or("unsupported")
+                    );
+                    if let Some(b) = s["blocker"].as_str() {
+                        println!("{b}");
+                    }
+                    let missing: Vec<&str> = s["missing"]
+                        .as_array()
+                        .map(|m| m.iter().filter_map(|x| x.as_str()).collect())
+                        .unwrap_or_default();
+                    if !missing.is_empty() {
+                        println!("Missing: {}", missing.join(", "));
+                    }
+                    for a in engine.journal.agents()? {
+                        let p = engine.desktops.dir(&a.id);
+                        println!(
+                            "{}\t{}",
+                            a.id,
+                            if p.join("home").exists() {
+                                "has a desktop home (app settings and sign-ins kept)"
+                            } else {
+                                "no desktop yet"
+                            }
+                        );
+                    }
+                    Ok(())
+                }
+                Some("forget") => {
+                    let agent = args.get(2).cloned().unwrap_or_default();
+                    engine.journal.agent(&agent)?;
+                    let dir = engine.desktops.dir(&agent);
+                    if dir.exists() {
+                        std::fs::remove_dir_all(&dir)?;
+                    }
+                    println!(
+                        "Cleared {agent}'s desktop (its apps' settings and sign-ins are gone). Restart the service if its desktop was running: systemctl --user restart bridge-native"
+                    );
+                    Ok(())
+                }
+                _ => bail!("usage: bridge desktop status | forget AGENT"),
             }
         }
         "skills" => {

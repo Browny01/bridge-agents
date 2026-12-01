@@ -11,12 +11,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
     /// Arguments as a JSON string, exactly as the model produced them.
     pub args: String,
+    /// A provider-native computer call: "computer" (Claude's computer toolset, `name` is the
+    /// member such as `left_click`), "legacy" (the earlier Claude `computer` tool) or "openai"
+    /// (an OpenAI `computer_call`, args `{actions, pending_safety_checks}`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toolset: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +38,10 @@ pub enum Msg {
         content: String,
         /// Screenshots attached to this result (the visual fallback); usually empty.
         images: Vec<Image>,
+        /// Set for results of provider-native computer calls (see `ToolCall::toolset`).
+        toolset: Option<String>,
+        /// The call failed.
+        error: bool,
     },
 }
 
@@ -55,6 +64,17 @@ pub struct ToolDef {
     pub name: String,
     pub description: String,
     pub schema: Value,
+}
+
+/// The provider's own computer-use tool, offered alongside `run`.
+#[derive(Clone, Debug)]
+pub struct ComputerTool {
+    /// Screenshot size the model sees (its coordinates are in these pixels).
+    pub width: u32,
+    pub height: u32,
+    /// "default" (Claude's computer toolset, OpenAI's `computer`) or a Claude tool version
+    /// such as "computer_20251124".
+    pub version: String,
 }
 
 #[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -85,6 +105,8 @@ pub struct Request<'a> {
     pub cache_key: &'a str,
     /// Reasoning effort for models that support it (`low`, `medium`, `high`).
     pub effort: Option<&'a str>,
+    /// The provider-native computer tool, when the model profile enables it.
+    pub computer: Option<ComputerTool>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -193,7 +215,12 @@ fn openai_messages(req: &Request) -> Vec<Value> {
                 }
                 v
             }
-            Msg::Tool { id, content, images } => {
+            Msg::Tool {
+                id,
+                content,
+                images,
+                ..
+            } => {
                 pending.extend(images.iter().filter(|i| !i.data.is_empty()).map(|i| json!({"type": "image_url", "image_url": {"url": i.data_url()}})));
                 json!({"role": "tool", "tool_call_id": id, "content": content})
             }
@@ -274,11 +301,7 @@ async fn openai(
             if let Some(list) = delta["tool_calls"].as_array() {
                 for tc in list {
                     let index = tc["index"].as_u64().unwrap_or(calls.len() as u64);
-                    let entry = calls.entry(index).or_insert_with(|| ToolCall {
-                        id: String::new(),
-                        name: String::new(),
-                        args: String::new(),
-                    });
+                    let entry = calls.entry(index).or_default();
                     if let Some(id) = tc["id"].as_str() {
                         entry.id = id.into();
                     }
@@ -320,10 +343,38 @@ fn responses_input(req: &Request) -> Vec<Value> {
                     out.push(json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]}));
                 }
                 for c in calls {
+                    if c.toolset.as_deref() == Some("openai") {
+                        let a: Value = serde_json::from_str(&c.args).unwrap_or(json!({}));
+                        out.push(json!({"type": "computer_call", "call_id": c.id, "actions": a["actions"], "pending_safety_checks": a.get("pending_safety_checks").cloned().unwrap_or(json!([])), "status": "completed"}));
+                        continue;
+                    }
                     out.push(json!({"type": "function_call", "call_id": c.id, "name": c.name, "arguments": c.args}));
                 }
             }
-            Msg::Tool { id, content, images } => {
+            Msg::Tool {
+                id,
+                content,
+                images,
+                toolset,
+                error,
+            } => {
+                if toolset.as_deref() == Some("openai") {
+                    // The computer call's output is the screenshot after its actions.
+                    if let Some(img) = images.iter().find(|i| !i.data.is_empty()) {
+                        let mut o = json!({"type": "computer_call_output", "call_id": id, "output": {"type": "computer_screenshot", "image_url": img.data_url(), "detail": "original"}});
+                        if let Some(acks) = content.strip_prefix("[acknowledged] ").and_then(|t| t.lines().next()).and_then(|t| serde_json::from_str::<Value>(t).ok()) {
+                            o["acknowledged_safety_checks"] = acks;
+                        }
+                        out.push(o);
+                    } else {
+                        out.push(json!({"type": "computer_call_output", "call_id": id, "output": {"type": "computer_screenshot", "image_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="}}));
+                    }
+                    let text: String = content.lines().filter(|l| !l.starts_with("[acknowledged] ")).collect::<Vec<_>>().join("\n");
+                    if *error || !text.trim().is_empty() {
+                        out.push(json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": if text.trim().is_empty() { "The computer action failed.".to_string() } else { text }}]}));
+                    }
+                    continue;
+                }
                 out.push(json!({"type": "function_call_output", "call_id": id, "output": content}));
                 let parts: Vec<Value> = images
                     .iter()
@@ -372,11 +423,15 @@ async fn responses(
         body["max_output_tokens"] = json!(req.max_tokens);
     }
     if !req.tools.is_empty() {
-        body["tools"] = req
+        let mut tools: Vec<Value> = req
             .tools
             .iter()
             .map(|t| json!({"type": "function", "name": t.name, "description": t.description, "parameters": t.schema, "strict": false}))
             .collect();
+        if req.computer.is_some() {
+            tools.push(json!({"type": "computer"}));
+        }
+        body["tools"] = json!(tools);
     }
     let mut builder = client()
         .post(format!("{}/responses", base.trim_end_matches('/')))
@@ -419,7 +474,20 @@ async fn responses(
                             id: item["call_id"].as_str().unwrap_or_default().into(),
                             name: item["name"].as_str().unwrap_or_default().into(),
                             args: item["arguments"].as_str().unwrap_or("{}").into(),
+                            toolset: None,
                         }),
+                        "computer_call" => {
+                            let actions = match item.get("actions") {
+                                Some(a) if a.is_array() => a.clone(),
+                                _ => json!([item["action"].clone()]),
+                            };
+                            out.calls.push(ToolCall {
+                                id: item["call_id"].as_str().unwrap_or_default().into(),
+                                name: "computer".into(),
+                                args: json!({"actions": actions, "pending_safety_checks": item.get("pending_safety_checks").cloned().unwrap_or(json!([]))}).to_string(),
+                                toolset: Some("openai".into()),
+                            })
+                        }
                         "reasoning"
                             if item.get("encrypted_content").is_some_and(|e| e.is_string()) =>
                         {
@@ -494,25 +562,37 @@ fn anthropic_messages(req: &Request) -> Vec<Value> {
                 }
                 for c in calls {
                     let input: Value = serde_json::from_str(&c.args).unwrap_or(json!({}));
-                    push(
-                        "assistant",
-                        json!({"type": "tool_use", "id": c.id, "name": c.name, "input": input}),
-                    );
+                    let mut block =
+                        json!({"type": "tool_use", "id": c.id, "name": c.name, "input": input});
+                    if c.toolset.as_deref() == Some("computer") {
+                        block["toolset_name"] = json!("computer");
+                    }
+                    push("assistant", block);
                 }
             }
             Msg::Tool {
                 id,
                 content,
                 images,
+                toolset,
+                error,
             } => {
-                let mut blocks = vec![json!({"type": "text", "text": content})];
+                let mut blocks = Vec::new();
+                if !content.is_empty() || images.iter().all(|i| i.data.is_empty()) {
+                    blocks.push(json!({"type": "text", "text": if content.is_empty() { "OK" } else { content.as_str() }}));
+                }
                 blocks.extend(images.iter().filter(|i| !i.data.is_empty()).map(|i| {
                     json!({"type": "image", "source": {"type": "base64", "media_type": i.mime, "data": i.data}})
                 }));
-                push(
-                    "user",
-                    json!({"type": "tool_result", "tool_use_id": id, "content": blocks}),
-                )
+                let mut result =
+                    json!({"type": "tool_result", "tool_use_id": id, "content": blocks});
+                if toolset.as_deref() == Some("computer") {
+                    result["toolset_name"] = json!("computer");
+                }
+                if *error && toolset.is_some() {
+                    result["is_error"] = json!(true);
+                }
+                push("user", result)
             }
         }
     }
@@ -523,6 +603,33 @@ fn anthropic_messages(req: &Request) -> Vec<Value> {
         block["cache_control"] = json!({"type": "ephemeral"});
     }
     out
+}
+
+/// Tool definitions for Anthropic, with the computer toolset (or the earlier `computer` tool and
+/// its beta header) when the model profile enables it.
+fn anthropic_tools(req: &Request) -> (Vec<Value>, Option<&'static str>) {
+    let mut beta = None;
+    let mut tools: Vec<Value> = req
+        .tools
+        .iter()
+        .map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.schema}))
+        .collect();
+    if let Some(c) = &req.computer {
+        match c.version.as_str() {
+            "default" | "computer_toolset_20260801" => {
+                tools.push(json!({"type": "computer_toolset_20260801"}))
+            }
+            v => {
+                // The earlier single `computer` tool (beta), for models without the toolset.
+                tools.push(json!({"type": v, "name": "computer", "display_width_px": c.width, "display_height_px": c.height}));
+                beta = Some(match v {
+                    "computer_20250124" => "computer-use-2025-01-24",
+                    _ => "computer-use-2025-11-24",
+                });
+            }
+        }
+    }
+    (tools, beta)
 }
 
 async fn anthropic(
@@ -553,19 +660,17 @@ async fn anthropic(
         "system": system,
         "messages": anthropic_messages(&req),
     });
-    if !req.tools.is_empty() {
-        body["tools"] = req
-            .tools
-            .iter()
-            .map(
-                |t| json!({"name": t.name, "description": t.description, "input_schema": t.schema}),
-            )
-            .collect();
+    let (tools, beta) = anthropic_tools(&req);
+    if !tools.is_empty() {
+        body["tools"] = json!(tools);
     }
     let mut builder = client()
         .post(format!("{}/v1/messages", base.trim_end_matches('/')))
         .header("anthropic-version", "2023-06-01")
         .json(&body);
+    if let Some(b) = beta {
+        builder = builder.header("anthropic-beta", b);
+    }
     if let Some(key) = api_key(provider)? {
         builder = builder.header("x-api-key", key);
     }
@@ -589,12 +694,21 @@ async fn anthropic(
                 "content_block_start" => {
                     let b = &v["content_block"];
                     if b["type"] == "tool_use" {
+                        let name = b["name"].as_str().unwrap_or_default();
+                        let toolset = if b["toolset_name"].is_string() {
+                            b["toolset_name"].as_str().map(String::from)
+                        } else if name == "computer" && req.computer.is_some() {
+                            Some("legacy".into())
+                        } else {
+                            None
+                        };
                         blocks.insert(
                             v["index"].as_u64().unwrap_or(0),
                             ToolCall {
                                 id: b["id"].as_str().unwrap_or_default().into(),
-                                name: b["name"].as_str().unwrap_or_default().into(),
+                                name: name.into(),
                                 args: String::new(),
+                                toolset,
                             },
                         );
                     }
@@ -673,7 +787,19 @@ fn mock(
             id: format!("mock_{n}"),
             name: "run".into(),
             args: json!({"code": code}).to_string(),
+            toolset: None,
         });
+    }
+    // {"computer": [{"name": "left_click", "input": {...}}, ...]}: Claude toolset calls.
+    if let Some(list) = step["computer"].as_array() {
+        for (i, c) in list.iter().enumerate() {
+            out.calls.push(ToolCall {
+                id: format!("mock_{n}_{i}"),
+                name: c["name"].as_str().unwrap_or("screenshot").into(),
+                args: c["input"].to_string(),
+                toolset: Some(c["toolset"].as_str().unwrap_or("computer").into()),
+            });
+        }
     }
     let chars: usize = req.system.iter().map(|s| s.len()).sum::<usize>()
         + req
@@ -714,11 +840,13 @@ mod tests {
                         id: "a".into(),
                         name: "run".into(),
                         args: "{}".into(),
+                        toolset: None,
                     },
                     ToolCall {
                         id: "b".into(),
                         name: "run".into(),
                         args: "{}".into(),
+                        toolset: None,
                     },
                 ],
                 replay: vec![],
@@ -727,11 +855,15 @@ mod tests {
                 id: "a".into(),
                 content: "1".into(),
                 images: vec![],
+                toolset: None,
+                error: false,
             },
             Msg::Tool {
                 id: "b".into(),
                 content: "2".into(),
                 images: vec![],
+                toolset: None,
+                error: false,
             },
         ];
         let req = Request {
@@ -743,6 +875,7 @@ mod tests {
             home: std::path::Path::new("/tmp"),
             cache_key: "k",
             effort: None,
+            computer: None,
         };
         let out = anthropic_messages(&req);
         assert_eq!(out.len(), 3);
@@ -760,6 +893,7 @@ mod tests {
                     id: "c1".into(),
                     name: "run".into(),
                     args: "{\"code\":\"1\"}".into(),
+                    toolset: None,
                 }],
                 replay: vec![
                     json!({"type": "reasoning", "encrypted_content": "xyz", "summary": []}),
@@ -769,6 +903,8 @@ mod tests {
                 id: "c1".into(),
                 content: "1".into(),
                 images: vec![],
+                toolset: None,
+                error: false,
             },
         ];
         let req = Request {
@@ -780,6 +916,7 @@ mod tests {
             home: std::path::Path::new("/tmp"),
             cache_key: "k",
             effort: None,
+            computer: None,
         };
         let items = responses_input(&req);
         let kinds: Vec<&str> = items.iter().map(|i| i["type"].as_str().unwrap()).collect();
@@ -798,6 +935,136 @@ mod tests {
     }
 
     #[test]
+    fn computer_tools_use_each_providers_own_format() {
+        let img = Image {
+            handle: "h".into(),
+            mime: "image/jpeg".into(),
+            data: "QUJD".into(),
+        };
+        let messages = vec![
+            Msg::User("open it".into()),
+            Msg::Assistant {
+                text: String::new(),
+                calls: vec![
+                    ToolCall {
+                        id: "t1".into(),
+                        name: "screenshot".into(),
+                        args: "{}".into(),
+                        toolset: Some("computer".into()),
+                    },
+                    ToolCall {
+                        id: "t2".into(),
+                        name: "left_click".into(),
+                        args: r#"{"coordinate":[5,6]}"#.into(),
+                        toolset: Some("computer".into()),
+                    },
+                ],
+                replay: vec![],
+            },
+            Msg::Tool {
+                id: "t1".into(),
+                content: String::new(),
+                images: vec![img.clone()],
+                toolset: Some("computer".into()),
+                error: false,
+            },
+            Msg::Tool {
+                id: "t2".into(),
+                content: "Error: covered".into(),
+                images: vec![],
+                toolset: Some("computer".into()),
+                error: true,
+            },
+        ];
+        let system = vec!["s".to_string()];
+        let tools = vec![ToolDef {
+            name: "run".into(),
+            description: "d".into(),
+            schema: json!({}),
+        }];
+        let mk = |computer: Option<ComputerTool>| Request {
+            system: &system,
+            messages: &messages,
+            tools: &tools,
+            model: "m",
+            max_tokens: 10,
+            home: std::path::Path::new("/tmp"),
+            cache_key: "k",
+            effort: None,
+            computer,
+        };
+        // Claude: one toolset entry, member calls echo toolset_name both ways.
+        let req = mk(Some(ComputerTool {
+            width: 1280,
+            height: 800,
+            version: "default".into(),
+        }));
+        let (defs, beta) = anthropic_tools(&req);
+        assert_eq!(defs[1], json!({"type": "computer_toolset_20260801"}));
+        assert!(beta.is_none());
+        let m = anthropic_messages(&req);
+        assert_eq!(m[1]["content"][0]["toolset_name"], "computer");
+        assert_eq!(m[1]["content"][1]["name"], "left_click");
+        let results = m[2]["content"].as_array().unwrap();
+        assert_eq!(results[0]["toolset_name"], "computer");
+        assert_eq!(
+            results[0]["content"][0]["type"], "image",
+            "no empty text block"
+        );
+        assert_eq!(results[1]["is_error"], true);
+        // The earlier tool, for models that only take it.
+        let legacy = mk(Some(ComputerTool {
+            width: 1024,
+            height: 768,
+            version: "computer_20251124".into(),
+        }));
+        let (defs, beta) = anthropic_tools(&legacy);
+        assert_eq!(defs[1]["display_width_px"], 1024);
+        assert_eq!(beta, Some("computer-use-2025-11-24"));
+
+        // OpenAI Responses: a computer_call and its screenshot output.
+        let openai = vec![
+            Msg::Assistant {
+                text: String::new(),
+                calls: vec![ToolCall {
+                    id: "c1".into(),
+                    name: "computer".into(),
+                    args: json!({"actions": [{"type": "click", "x": 1, "y": 2}], "pending_safety_checks": []}).to_string(),
+                    toolset: Some("openai".into()),
+                }],
+                replay: vec![],
+            },
+            Msg::Tool {
+                id: "c1".into(),
+                content: "✗ covered".into(),
+                images: vec![img],
+                toolset: Some("openai".into()),
+                error: true,
+            },
+        ];
+        let req = Request {
+            messages: &openai,
+            ..mk(Some(ComputerTool {
+                width: 1280,
+                height: 800,
+                version: "default".into(),
+            }))
+        };
+        let input = responses_input(&req);
+        assert_eq!(input[0]["type"], "computer_call");
+        assert_eq!(input[0]["actions"][0]["type"], "click");
+        assert_eq!(input[1]["type"], "computer_call_output");
+        assert_eq!(input[1]["output"]["type"], "computer_screenshot");
+        assert!(
+            input[1]["output"]["image_url"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/jpeg;base64,")
+        );
+        assert_eq!(input[2]["role"], "user", "a failure is explained in text");
+    }
+
+    #[test]
     fn screenshots_reach_every_adapter_without_breaking_tool_pairing() {
         let img = Image {
             handle: "h:1".into(),
@@ -813,11 +1080,13 @@ mod tests {
                         id: "a".into(),
                         name: "run".into(),
                         args: "{}".into(),
+                        toolset: None,
                     },
                     ToolCall {
                         id: "b".into(),
                         name: "run".into(),
                         args: "{}".into(),
+                        toolset: None,
                     },
                 ],
                 replay: vec![],
@@ -826,11 +1095,15 @@ mod tests {
                 id: "a".into(),
                 content: "shot".into(),
                 images: vec![img],
+                toolset: None,
+                error: false,
             },
             Msg::Tool {
                 id: "b".into(),
                 content: "2".into(),
                 images: vec![],
+                toolset: None,
+                error: false,
             },
         ];
         let req = Request {
@@ -842,6 +1115,7 @@ mod tests {
             home: std::path::Path::new("/tmp"),
             cache_key: "k",
             effort: None,
+            computer: None,
         };
         // Chat Completions: both tool messages first, then one user message with the image.
         let chat = openai_messages(&req);

@@ -2,6 +2,9 @@ import {
   noCapabilities,
   type AgentAttachment,
   type AgentComputer,
+  type ComputerLease,
+  type ComputerStatus,
+  type ComputerTicket,
   type AgentEvent,
   type AgentMessage,
   type AgentProfile,
@@ -83,22 +86,6 @@ function jobFrom(r: Routine) {
   };
 }
 
-const noComputer: AgentComputer = {
-  status: async () => ({
-    supported: false,
-    installed: false,
-    running: false,
-    missing: [],
-    blocker: 'Bridge Native computer use arrives in a later update.',
-    lease: { holder: 'agent', epoch: 0 },
-    profile_key: '',
-  }),
-  start: () => Promise.reject(new Error('Computer use is not available yet.')),
-  observe: () => Promise.reject(new Error('Computer use is not available yet.')),
-  takeOver: () => Promise.reject(new Error('Computer use is not available yet.')),
-  handBack: () => Promise.reject(new Error('Computer use is not available yet.')),
-};
-
 function callCode(call: NativeCall): string {
   try {
     const parsed = JSON.parse(call.args) as { code?: unknown };
@@ -123,6 +110,7 @@ function approvalFrom(sessionId: string, d: Record<string, unknown>): Approval {
     ...(typeof d.reason === 'string' && d.reason ? { reason: d.reason } : {}),
     ...(typeof d.preview === 'string' && d.preview ? { preview: d.preview } : {}),
     ...(typeof d.expires === 'number' ? { expiresAt: d.expires } : {}),
+    ...(typeof d.effect === 'string' ? { effect: d.effect } : {}),
   };
 }
 
@@ -200,6 +188,7 @@ export class BridgeNativeProvider implements AgentProvider {
     memory: true,
     mcp: true,
     tasks: true,
+    computer: true,
   };
 
   /** Memory today; skills, MCP and routines arrive in later Bridge Native releases. */
@@ -309,7 +298,31 @@ export class BridgeNativeProvider implements AgentProvider {
       return this.rpc.call<Record<string, unknown>>(methods[action], { agent: profile, ...params });
     },
   };
-  readonly computer = noComputer;
+  /** The agent's own screen (Linux virtual desktop): viewing tickets and Take Over / Hand Back. */
+  readonly computer: AgentComputer = {
+    status: (profile) => this.rpc.call<ComputerStatus>('display.status', { profile }),
+    start: (profile) => this.rpc.call<ComputerStatus>('display.start', { profile }, 120_000),
+    observe: (profile, viewerId) =>
+      this.rpc.call<ComputerTicket>('display.observe', {
+        profile,
+        ...(viewerId ? { viewer_id: viewerId } : {}),
+      }),
+    takeOver: async (profile, viewerId) =>
+      (
+        await this.rpc.call<{ lease: ComputerLease }>('display.lease.acquire', {
+          profile,
+          viewer_id: viewerId,
+          reason: 'Bridge user requested control',
+        })
+      ).lease,
+    handBack: async (profile, viewerId) =>
+      (
+        await this.rpc.call<{ lease: ComputerLease }>('display.lease.release', {
+          profile,
+          viewer_id: viewerId,
+        })
+      ).lease,
+  };
   private rpc = new RpcClient();
   private listeners = new Set<(event: AgentEvent) => void>();
   private lastSeq = 0;
@@ -420,6 +433,7 @@ export class BridgeNativeProvider implements AgentProvider {
             reason: a.reason,
             preview: a.preview,
             expires: a.expiresAt,
+            effect: a.effect,
           },
         });
         break;
@@ -436,6 +450,10 @@ export class BridgeNativeProvider implements AgentProvider {
         break;
       case 'user.message':
         this.emit({ type: 'sessions.changed', ...base, payload: {} });
+        break;
+      case 'display.lease':
+      case 'display.status':
+        this.emit({ type: e.kind, payload: e.data });
         break;
     }
   }

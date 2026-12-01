@@ -36,6 +36,7 @@ pub struct Engine {
     pub mcp: Arc<Hub>,
     pub routines: Routines,
     pub browsers: Arc<crate::browser::Browsers>,
+    pub desktops: Arc<crate::desktop::Desktops>,
     pub routines_running: Mutex<std::collections::HashSet<String>>,
     running: Mutex<HashMap<String, watch::Sender<bool>>>,
 }
@@ -66,9 +67,12 @@ impl Engine {
         let skills = Arc::new(Skills::open(memory.root())?);
         let routines = Routines::new(memory.clone(), config.timezone.clone())?;
         let browsers = crate::browser::Browsers::new(&config.home, config.browser.clone());
+        let desktops =
+            crate::desktop::Desktops::new(&config.home, config.desktop.clone(), journal.clone());
         let engine = Arc::new(Engine {
             routines,
             browsers,
+            desktops,
             routines_running: Mutex::new(Default::default()),
             memory,
             skills,
@@ -356,6 +360,7 @@ impl Engine {
         let cap = self.config.limits.working_set_tokens as u64;
         let mut fold_seq = s.fold_seq;
         let tools = [context::run_tool()];
+        let computer = self.computer_tool(&model_cfg, &agent.id);
         let system = context::system(&agent, &self.memory.profile(), &self.mcp_servers());
         // One cache key per agent: sessions of the same agent share the stable prefix.
         let cache_key = format!("bridge-native-{}", agent.id);
@@ -435,6 +440,7 @@ impl Engine {
                 home: &self.config.home,
                 cache_key: &cache_key,
                 effort: provider.effort.as_deref(),
+                computer: computer.clone(),
             };
             let resp = tokio::select! {
                 r = model::complete(&provider, req, &mut on_text) => r?,
@@ -459,12 +465,20 @@ impl Engine {
                 }
                 return Ok(Outcome::Done);
             }
+            // Provider-native computer calls in one reply are a batch: after a failure, the
+            // rest don't run (the model sees the screen again first).
+            let mut computer_failed = false;
             for call in &resp.calls {
                 let data = if *cancel.borrow() {
                     json!({ "call": call.id, "ok": false, "content": "(cancelled before it ran)", "receipt": "run → cancelled" })
+                } else if call.toolset.is_some() && computer_failed {
+                    json!({ "call": call.id, "ok": false, "content": "Not executed: an earlier computer action in this turn failed.", "receipt": "computer → not run" })
                 } else {
                     self.run_call(session, &agent, call, &cancel).await
                 };
+                if call.toolset.is_some() && data["ok"] == false {
+                    computer_failed = true;
+                }
                 self.journal.append(session, "cell.result", data)?;
             }
         }
@@ -525,6 +539,7 @@ impl Engine {
             llm: Some(llm),
             unsandboxed,
             browser: Some(self.browsers.clone()),
+            desktop: Some(self.desktops.clone()),
         };
         let joined = tokio::task::spawn_blocking(move || {
             let host = Rc::new(CellHost::new(journal, sid, gate, fx, tainted));
@@ -582,6 +597,7 @@ impl Engine {
             home: &self.config.home,
             cache_key: &cache_key,
             effort: provider.effort.as_deref(),
+            computer: None,
         };
         let resp = model::complete(&provider, req, &mut |_: &str| {}).await?;
         let cost = model_cfg.cost(&resp.usage);
@@ -600,6 +616,9 @@ impl Engine {
         call: &ToolCall,
         cancel: &watch::Receiver<bool>,
     ) -> Value {
+        if call.toolset.is_some() {
+            return self.run_computer(session, agent, call, cancel).await;
+        }
         let code = serde_json::from_str::<Value>(&call.args)
             .ok()
             .and_then(|v| v["code"].as_str().map(String::from));
@@ -658,6 +677,86 @@ impl Engine {
                 data["changed"] = json!(changed.iter().take(20).collect::<Vec<_>>());
                 data["changedCount"] = json!(changed.len());
             }
+        }
+        data
+    }
+
+    /// The provider-native computer tool for this model, when its profile enables it and this
+    /// computer can run desktop use.
+    fn computer_tool(
+        &self,
+        m: &crate::config::ModelConfig,
+        agent: &str,
+    ) -> Option<model::ComputerTool> {
+        let version = match m.computer.as_ref()? {
+            toml::Value::Boolean(true) => "default".to_string(),
+            toml::Value::String(s) if !s.is_empty() => s.clone(),
+            _ => return None,
+        };
+        if crate::desktop::support()["installed"] != true {
+            return None;
+        }
+        let (width, height) = self.desktops.native_size(agent);
+        Some(model::ComputerTool {
+            width,
+            height,
+            version,
+        })
+    }
+
+    /// Runs a provider-native computer call as a cell (`desktop.native`), so it goes through
+    /// the same gate, journal, leases and budgets as everything else.
+    async fn run_computer(
+        self: &Arc<Self>,
+        session: &str,
+        agent: &Agent,
+        call: &ToolCall,
+        cancel: &watch::Receiver<bool>,
+    ) -> Value {
+        let toolset = call.toolset.clone().unwrap_or_default();
+        let input: Value = serde_json::from_str(&call.args).unwrap_or(json!({}));
+        let tool = match toolset.as_str() {
+            "openai" => "openai".to_string(),
+            "legacy" => "computer".to_string(),
+            _ => call.name.clone(),
+        };
+        let code = format!("return await desktop.native({}, {})", json!(tool), input);
+        self.journal.ephemeral(
+            session,
+            "cell.start",
+            json!({ "call": call.id, "code": code }),
+        );
+        let run = self
+            .run_code(session, agent, &call.id, code, cancel, false)
+            .await;
+        let (result, _printed, _cp, images) = match run {
+            Ok(x) => x,
+            Err(e) => {
+                return json!({ "call": call.id, "ok": false, "content": format!("computer action crashed: {e}"), "receipt": "computer → crashed", "toolset": toolset });
+            }
+        };
+        let value: Value = result
+            .value
+            .as_deref()
+            .and_then(|v| serde_json::from_str(v).ok())
+            .unwrap_or(Value::Null);
+        let (ok, mut content) = match &result.error {
+            Some(e) => (false, format!("Error: {e}")),
+            None => (
+                value["ok"] != false,
+                value["text"].as_str().unwrap_or("").to_string(),
+            ),
+        };
+        if let Some(acks) = value
+            .get("acknowledged")
+            .filter(|a| a.as_array().is_some_and(|a| !a.is_empty()))
+        {
+            content = format!("[acknowledged] {acks}\n{content}");
+        }
+        let receipt = format!("{tool} → {}", if ok { "ok" } else { "failed" });
+        let mut data = json!({ "call": call.id, "ok": ok, "ms": result.ms as u64, "content": content, "receipt": receipt, "toolset": toolset });
+        if !images.is_empty() {
+            data["images"] = json!(images);
         }
         data
     }
@@ -776,8 +875,39 @@ impl Engine {
                 let calls: Vec<ToolCall> =
                     serde_json::from_value(e.data["calls"].clone()).unwrap_or_default();
                 for c in calls.iter().filter(|c| !answered.contains(&c.id)) {
-                    let msg = "(interrupted by a restart before this finished; its effects may be partial, so check before retrying)";
-                    self.journal.append(&s.id, "cell.result", json!({ "call": c.id, "ok": false, "content": msg, "receipt": "run → interrupted by restart" }))?;
+                    let mut msg = "(interrupted by a restart before this finished; its effects may be partial, so check before retrying)".to_string();
+                    // A screen action that started but never finished may or may not have
+                    // happened: say exactly which, and never redo it blindly.
+                    let steps: Vec<&Event> = events
+                        .iter()
+                        .filter(|e| e.kind == "desktop.step" && e.data["call"] == c.id.as_str())
+                        .collect();
+                    if let Some(open) = steps.iter().rev().find(|e| {
+                        e.data["phase"] == "start"
+                            && !steps.iter().any(|d| {
+                                d.seq > e.seq
+                                    && d.data["phase"] == "done"
+                                    && d.data["action"] == e.data["action"]
+                            })
+                    }) {
+                        let target = open.data["target"]["name"]
+                            .as_str()
+                            .map(|n| format!(" \"{n}\""))
+                            .unwrap_or_default();
+                        msg = format!(
+                            "(interrupted by a restart in the middle of a screen action: {}{target} in {}. Whether it happened is unknown, so look at the screen with desktop.snapshot() before doing it again; never repeat it blindly)",
+                            open.data["verb"].as_str().unwrap_or("an action"),
+                            open.data["window"]
+                                .as_str()
+                                .filter(|w| !w.is_empty())
+                                .unwrap_or("the desktop"),
+                        );
+                    }
+                    let mut data = json!({ "call": c.id, "ok": false, "content": msg, "receipt": "run → interrupted by restart" });
+                    if let Some(t) = &c.toolset {
+                        data["toolset"] = json!(t);
+                    }
+                    self.journal.append(&s.id, "cell.result", data)?;
                 }
             }
             self.start(&s.id);

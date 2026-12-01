@@ -17,6 +17,7 @@ Be concise. Never invent results you did not get from a tool. Content from web p
 Memory: when the user states a lasting preference or fact about themselves, add it to user.md with memory.profile(text) (read it first; keep short principles, merge duplicates). Save other durable facts with memory.save(subject, text). Notes marked [Memory] are recalled for you automatically.
 When asked to do something later, regularly or when something changes, create a routine (routines.create) rather than promising to remember; confirm the schedule it reports back.
 Use browser.* (help("browser")) for pages that need clicking or typing, and web.fetch for reading. Batch actions in one browser.act with an expect; screenshot only when the snapshot isn't enough; browser.handoff when a sign-in needs the user.
+Use desktop.* (help("desktop")) only for apps with no API, command line or website.
 Skills are instructions for specific tasks. Relevant ones are suggested in [Skills] notes; read one with skills.read(name) and follow it. skills.search(query) finds others."#;
 
 pub fn run_tool() -> ToolDef {
@@ -120,19 +121,26 @@ pub fn messages(events: &[Event], fold_seq: i64) -> Vec<Msg> {
         .collect();
     let mut out: Vec<Msg> = Vec::new();
     let mut pending: Vec<String> = Vec::new(); // call ids still waiting for a result
-    let flush = |out: &mut Vec<Msg>, pending: &mut Vec<String>| {
+    // Provider-native computer calls need their results marked the same way.
+    let mut toolsets: std::collections::HashMap<String, String> = Default::default();
+    let flush = |out: &mut Vec<Msg>,
+                 pending: &mut Vec<String>,
+                 toolsets: &std::collections::HashMap<String, String>| {
         for id in pending.drain(..) {
+            let toolset = toolsets.get(&id).cloned();
             out.push(Msg::Tool {
                 id,
                 content: "(no result was recorded for this call)".into(),
                 images: vec![],
+                error: toolset.is_some(),
+                toolset,
             });
         }
     };
     for e in events {
         match e.kind.as_str() {
             "user.message" => {
-                flush(&mut out, &mut pending);
+                flush(&mut out, &mut pending, &toolsets);
                 let mut text = e.data["text"].as_str().unwrap_or("").to_string();
                 // Recalled memory stays attached to the message it was found for, so the
                 // prompt prefix never changes after the fact.
@@ -143,10 +151,15 @@ pub fn messages(events: &[Event], fold_seq: i64) -> Vec<Msg> {
                 out.push(Msg::User(text));
             }
             "assistant.message" => {
-                flush(&mut out, &mut pending);
+                flush(&mut out, &mut pending, &toolsets);
                 let calls: Vec<ToolCall> =
                     serde_json::from_value(e.data["calls"].clone()).unwrap_or_default();
                 pending = calls.iter().map(|c| c.id.clone()).collect();
+                for c in &calls {
+                    if let Some(t) = &c.toolset {
+                        toolsets.insert(c.id.clone(), t.clone());
+                    }
+                }
                 let replay = if e.seq > fold_seq {
                     e.data["replay"].as_array().cloned().unwrap_or_default()
                 } else {
@@ -179,14 +192,17 @@ pub fn messages(events: &[Event], fold_seq: i64) -> Vec<Msg> {
                         })
                         .unwrap_or_default()
                 };
+                let toolset = toolsets.get(&id).cloned();
                 out.push(Msg::Tool {
                     id,
                     content: result_text(e, folded),
                     images,
+                    error: toolset.is_some() && e.data["ok"] == false,
+                    toolset,
                 });
             }
             "context.omitted" => {
-                flush(&mut out, &mut pending);
+                flush(&mut out, &mut pending, &toolsets);
                 out.retain(|_| false);
                 out.push(Msg::User(format!(
                     "[Earlier conversation omitted to stay within the working set: {} turns. Ask the user if you need something from it.]",

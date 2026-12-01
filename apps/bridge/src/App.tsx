@@ -119,6 +119,15 @@ export default function App() {
     };
   }, [palette, query, historyLimit, s.provider, s.profile]);
   const [inspector, setInspector] = useState(() => innerWidth >= 1100);
+  // "Open screen" on a handoff card shows the agent's screen panel.
+  useEffect(() => {
+    const open = () => {
+      setInspector(true);
+      useBridge.setState({ settings: false });
+    };
+    window.addEventListener('bridge:open-computer', open);
+    return () => window.removeEventListener('bridge:open-computer', open);
+  }, []);
   const latestActivity = useActivity((s) => s.items[0]);
   const [dismissedActivity, setDismissedActivity] = useState<string>();
   const [adding, setAdding] = useState(false);

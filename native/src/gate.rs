@@ -57,6 +57,7 @@ fn default_protected(home: &Path, runtime_home: &Path) -> Vec<PathBuf> {
         "policy.toml",
         "mcp.toml",
         "browser",
+        "desktop",
         "snapshots",
         "service.log",
     ] {

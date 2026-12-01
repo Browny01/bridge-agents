@@ -17,6 +17,8 @@ pub struct Config {
     /// The managed browser (Chromium over CDP).
     #[serde(default)]
     pub browser: crate::browser::BrowserConfig,
+    #[serde(default)]
+    pub desktop: crate::desktop::DesktopConfig,
     /// Time zone for routines, such as "Australia/Perth"; the system's when unset.
     #[serde(default)]
     pub timezone: Option<String>,
@@ -74,6 +76,11 @@ pub struct ModelConfig {
     /// Whether the model accepts images (screenshots from the browser's visual fallback).
     #[serde(default)]
     pub vision: Option<bool>,
+    /// Give the model its provider's own computer-use tool for the desktop: `true` (Claude's
+    /// computer toolset, OpenAI's `computer` tool), or a tool version such as
+    /// "computer_20251124" for models that only take the earlier Claude tool.
+    #[serde(default)]
+    pub computer: Option<toml::Value>,
 }
 
 #[derive(Deserialize, Clone, Debug)]

@@ -31,6 +31,9 @@ pub enum Effect {
     Tool,
     /// Creating, changing or deleting a routine (work that runs unattended).
     Routine,
+    /// Clicking and typing on a screen: the agent's own virtual desktop (target `desktop
+    /// <window>: click "Save"`) or your real display (target `screen <window>: …`).
+    Computer,
 }
 
 impl Effect {
@@ -45,6 +48,7 @@ impl Effect {
             Effect::Memory => "memory",
             Effect::Tool => "tool",
             Effect::Routine => "routine",
+            Effect::Computer => "computer",
         }
     }
 }
@@ -100,6 +104,10 @@ pub struct Defaults {
     pub tool: Decision,
     #[serde(default = "allow")]
     pub routine: Decision,
+    /// Actions on the agent's own virtual desktop. Your real screen always asks unless a rule
+    /// allows it.
+    #[serde(default = "allow")]
+    pub computer: Decision,
     /// How long a staged send waits before it leaves.
     #[serde(default = "undo_seconds")]
     pub undo_seconds: u64,
@@ -152,7 +160,9 @@ pub const TEMPLATE: &str = r#"# Bridge Native permissions. Edits apply immediate
 # Effects: read (local files), write (workspace files, undoable), exec (shell and Python in
 # the OS sandbox), fetch (network reads), send (anything that leaves your computer), secret
 # (using a stored secret), memory (saving to long-term memory), tool (MCP tool calls, target
-# "server.tool"), routine (creating or changing scheduled work).
+# "server.tool"), routine (creating or changing scheduled work), computer (clicking and typing
+# on a screen, target `desktop <window>: click "Save"`; your real screen, target `screen …`,
+# always asks unless a rule allows it).
 # Decisions: allow, undo (sends wait out an undo window first), ask (wait for you), deny.
 #
 # Whatever the policy says, once a conversation has read web content, sends, secret use,
@@ -169,6 +179,7 @@ secret = "allow"
 memory = "allow"
 tool = "allow"
 routine = "allow"
+computer = "allow"
 undo_seconds = 60
 approval_minutes = 30
 
@@ -332,6 +343,11 @@ impl Policy {
         if effect == Effect::Fetch && private_url(target) && d.fetch < Decision::Ask {
             return Decision::Ask;
         }
+        // Your own screen (macOS main display) is opt-in: the agent would share your mouse.
+        if effect == Effect::Computer && target.starts_with("screen ") && d.computer < Decision::Ask
+        {
+            return Decision::Ask;
+        }
         match effect {
             Effect::Read => d.read,
             Effect::Write => d.write,
@@ -342,6 +358,7 @@ impl Policy {
             Effect::Memory => d.memory,
             Effect::Tool => d.tool,
             Effect::Routine => d.routine,
+            Effect::Computer => d.computer,
         }
     }
 }

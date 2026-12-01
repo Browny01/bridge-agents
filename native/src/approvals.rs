@@ -41,6 +41,12 @@ impl Approvals {
     /// Journals a request and blocks until it is answered, times out or the turn is cancelled.
     /// Returns the chosen option (`cancelled` if the turn was stopped).
     pub fn wait(&self, w: Wait<'_>) -> Result<String> {
+        self.wait_or(w, &|| None)
+    }
+
+    /// Like `wait`, but `settle` can answer on the user's behalf (for example when they hand
+    /// the screen back instead of tapping a button).
+    pub fn wait_or(&self, w: Wait<'_>, settle: &dyn Fn() -> Option<String>) -> Result<String> {
         let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
         let (tx, rx) = channel();
         self.pending.lock().unwrap().insert(
@@ -62,6 +68,9 @@ impl Approvals {
             Ok(_) => loop {
                 if *w.cancel.borrow() {
                     break ("cancelled".to_string(), "cancel");
+                }
+                if let Some(c) = settle() {
+                    break (c, "you");
                 }
                 match rx.recv_timeout(Duration::from_millis(150)) {
                     Ok(c) => break (c, "you"),

@@ -30,6 +30,7 @@ import {
   ShieldCheck,
   Send,
   Hand,
+  Monitor,
   Undo2,
   Square,
   Users,
@@ -388,6 +389,14 @@ function ApprovalCard({ approval }: { approval: Approval }) {
       {approval.command && <pre>{approval.command}</pre>}
       {approval.preview && <pre className="approval-preview">{approval.preview}</pre>}
       <div>
+        {approval.kind === 'takeover' && approval.effect === 'desktop' && (
+          <Button
+            variant="secondary"
+            onClick={() => window.dispatchEvent(new CustomEvent('bridge:open-computer'))}
+          >
+            <Monitor size={15} /> Open screen
+          </Button>
+        )}
         {approval.choices.map((choice) => (
           <Button
             key={choice}
