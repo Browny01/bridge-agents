@@ -142,7 +142,7 @@ export async function openRuntimeSocket(
     });
     return socket;
   }
-  if (!token) throw new Error('Paste the pairing token from `bridge-native token`.');
+  if (!token) throw new Error('Paste the pairing token from `bridge token`.');
   const url = new URL(config.url);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
   url.searchParams.set('token', token);

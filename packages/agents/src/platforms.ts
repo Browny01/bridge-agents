@@ -34,8 +34,8 @@ export const platforms: Platform[] = [
     auth: 'required',
     authLabel: 'Pairing token',
     setup: [
-      'Run bridge-native serve on the computer that should host your agents.',
-      'Run bridge-native token there and paste the token here.',
+      'Run bridge serve on the computer that should host your agents.',
+      'Run bridge token there and paste the token here.',
       'For another computer, put it behind HTTPS (for example Tailscale Serve) and use that address.',
     ],
   },

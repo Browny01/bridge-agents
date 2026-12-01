@@ -4,7 +4,7 @@
 //! with `mcp.tools("name")` (compact signatures) and calls one with `use("name").tool({...})`.
 //! Connections start on first use and stay open. Both stdio servers and Streamable HTTP
 //! servers (JSON or SSE responses, `Mcp-Session-Id`) are supported, with bearer headers or
-//! OAuth (`bridge-native mcp login NAME`).
+//! OAuth (`bridge mcp login NAME`).
 //!
 //! Configuration lives in `<home>/mcp.toml` (owner-only, unreadable from cells) and is re-read
 //! on every use, so edits apply without a restart.
@@ -34,7 +34,7 @@ pub struct Server {
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, String>,
-    /// `oauth` to sign in with `bridge-native mcp login NAME`.
+    /// `oauth` to sign in with `bridge mcp login NAME`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<String>,
     #[serde(default = "yes")]
@@ -283,7 +283,7 @@ impl Client {
                 "MCP server `{name}` refused the request ({}). {}",
                 resp.status(),
                 if *oauth {
-                    format!("Sign in again with `bridge-native mcp login {name}`.")
+                    format!("Sign in again with `bridge mcp login {name}`.")
                 } else {
                     "Check its token in Bridge (Settings → MCP servers) or mcp.toml.".into()
                 }

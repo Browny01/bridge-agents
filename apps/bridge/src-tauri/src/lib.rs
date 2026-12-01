@@ -463,9 +463,7 @@ fn runtime_home() -> std::path::PathBuf {
 fn local_runtime() -> Result<(Url, String), String> {
     let home = runtime_home();
     let token = std::fs::read_to_string(home.join("token"))
-        .map_err(|_| {
-            "Bridge Native is not set up on this computer. Start it with `bridge-native serve`."
-        })?
+        .map_err(|_| "Bridge Native is not set up on this computer. Start it with `bridge serve`.")?
         .trim()
         .to_string();
     let config = std::fs::read_to_string(home.join("runtime.toml")).unwrap_or_default();
@@ -514,7 +512,7 @@ async fn open_runtime(
             }
         }
         if token.is_empty() {
-            return Err("Enter the Bridge Native pairing token (run `bridge-native token`)".into());
+            return Err("Enter the Bridge Native pairing token (run `bridge token`)".into());
         }
         url.set_scheme(if url.scheme() == "https" { "wss" } else { "ws" })
             .map_err(|_| "Invalid scheme")?;

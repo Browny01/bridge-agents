@@ -3,27 +3,27 @@ use bridge_native::{config::Config, engine::Engine, server};
 use std::io::Write;
 use std::path::PathBuf;
 
-const USAGE: &str = "bridge-native — local-first agent runtime for Bridge
+const USAGE: &str = "bridge — Bridge Native, the local-first agent runtime for Bridge
 
 USAGE:
-  bridge-native [--home DIR] serve                 Run the service (WebSocket on runtime.toml `listen`)
-  bridge-native [--home DIR] chat [--agent ID] [--new] MESSAGE
+  bridge [--home DIR] serve                 Run the service (WebSocket on runtime.toml `listen`)
+  bridge [--home DIR] chat [--agent ID] [--new] MESSAGE
                                                    Send a message and stream the reply in this terminal
-  bridge-native [--home DIR] token                 Print the pairing token for Bridge
-  bridge-native [--home DIR] service install      Run in the background at login (systemd / launchd)
-  bridge-native service uninstall                  Stop and remove the background service
-  bridge-native [--home DIR] login chatgpt         Sign in with your ChatGPT subscription (device code)
-  bridge-native [--home DIR] usage                 Show total tokens and cost
-  bridge-native [--home DIR] secret set NAME [--host HOST]… [--shell]
+  bridge [--home DIR] token                 Print the pairing token for Bridge
+  bridge [--home DIR] service install      Run in the background at login (systemd / launchd)
+  bridge service uninstall                  Stop and remove the background service
+  bridge [--home DIR] login chatgpt         Sign in with your ChatGPT subscription (device code)
+  bridge [--home DIR] usage                 Show total tokens and cost
+  bridge [--home DIR] secret set NAME [--host HOST]… [--shell]
                                                    Store a secret agents can use but never see
-  bridge-native [--home DIR] secret list|rm NAME   List or remove stored secrets
-  bridge-native [--home DIR] policy test           Check policy.toml and its examples
-  bridge-native [--home DIR] import hermes|openclaw [DIR]
+  bridge [--home DIR] secret list|rm NAME   List or remove stored secrets
+  bridge [--home DIR] policy test           Check policy.toml and its examples
+  bridge [--home DIR] import hermes|openclaw [DIR]
                                                    Bring in personas, memory, skills and MCP servers
-  bridge-native [--home DIR] skills list           Installed skills
-  bridge-native [--home DIR] mcp list|tools NAME|login NAME
+  bridge [--home DIR] skills list           Installed skills
+  bridge [--home DIR] mcp list|tools NAME|login NAME
                                                    MCP servers: list, show tools, sign in (OAuth)
-  bridge-native version";
+  bridge version";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -54,7 +54,7 @@ async fn run(mut args: Vec<String>) -> Result<()> {
         return Ok(());
     };
     if cmd == "version" || cmd == "--version" {
-        println!("bridge-native {}", env!("CARGO_PKG_VERSION"));
+        println!("bridge {} (Bridge Native)", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     let config = Config::load(&Config::home_dir(home.as_deref()))?;
@@ -85,7 +85,7 @@ async fn run(mut args: Vec<String>) -> Result<()> {
             let report = match args.get(1).map(String::as_str) {
                 Some("hermes") => bridge_native::import::hermes(&engine, dir)?,
                 Some("openclaw") => bridge_native::import::openclaw(&engine, dir)?,
-                _ => bail!("usage: bridge-native import hermes|openclaw [DIR]"),
+                _ => bail!("usage: bridge import hermes|openclaw [DIR]"),
             };
             print!("{report}");
             println!("Undo the memory and skills part from Bridge: Settings → Memory → History.");
@@ -144,7 +144,7 @@ async fn run(mut args: Vec<String>) -> Result<()> {
                     })
                     .await?
                 }
-                _ => bail!("usage: bridge-native mcp list | tools NAME | login NAME"),
+                _ => bail!("usage: bridge mcp list | tools NAME | login NAME"),
             }
         }
         "policy" => match args.get(1).map(String::as_str) {
@@ -163,16 +163,16 @@ async fn run(mut args: Vec<String>) -> Result<()> {
                 );
                 Ok(())
             }
-            _ => bail!("usage: bridge-native policy test"),
+            _ => bail!("usage: bridge policy test"),
         },
         "service" => match args.get(1).map(String::as_str) {
             Some("install") => bridge_native::service::install(&config.home),
             Some("uninstall") => bridge_native::service::uninstall(),
-            _ => bail!("usage: bridge-native service install|uninstall"),
+            _ => bail!("usage: bridge service install|uninstall"),
         },
         "login" => match args.get(1).map(String::as_str) {
             Some("chatgpt") => bridge_native::auth::login_chatgpt(&config.home).await,
-            _ => bail!("usage: bridge-native login chatgpt"),
+            _ => bail!("usage: bridge login chatgpt"),
         },
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
@@ -201,7 +201,7 @@ async fn chat(config: Config, args: &[String]) -> Result<()> {
     }
     let text = words.join(" ");
     if text.trim().is_empty() {
-        bail!("give a message, for example: bridge-native chat \"what's in my workspace?\"");
+        bail!("give a message, for example: bridge chat \"what's in my workspace?\"");
     }
     let engine = Engine::open(config)?;
     engine.resume_interrupted()?;

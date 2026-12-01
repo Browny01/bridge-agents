@@ -35,7 +35,7 @@ fn setup(home: &Path, ws: &Path, port: u16, script: Value) {
 }
 
 fn start(home: &Path) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_bridge-native"))
+    Command::new(env!("CARGO_BIN_EXE_bridge"))
         .args(["--home", home.to_str().unwrap(), "serve"])
         .spawn()
         .expect("start server")

@@ -108,13 +108,13 @@ fn absorb(s: &mut Saved, v: &Value) -> Result<()> {
 pub fn token(home: &Path, name: &str, _url: &str) -> Result<String> {
     let Ok(bytes) = std::fs::read(path(home, name)) else {
         bail!(
-            "not signed in to the MCP server `{name}`; run `bridge-native mcp login {name}` on this computer"
+            "not signed in to the MCP server `{name}`; run `bridge mcp login {name}` on this computer"
         );
     };
     let mut s: Saved = serde_json::from_slice(&bytes)?;
     if s.expires_at > 0 && s.expires_at - crate::journal::now() < 60_000 {
         let Some(refresh) = s.refresh_token.clone() else {
-            bail!("the sign-in for `{name}` expired; run `bridge-native mcp login {name}`");
+            bail!("the sign-in for `{name}` expired; run `bridge mcp login {name}`");
         };
         let v = token_request(
             &s,
@@ -124,7 +124,7 @@ pub fn token(home: &Path, name: &str, _url: &str) -> Result<String> {
                 ("resource", &s.resource.clone()),
             ],
         )
-        .with_context(|| format!("refresh the sign-in for `{name}` (run `bridge-native mcp login {name}` if this keeps failing)"))?;
+        .with_context(|| format!("refresh the sign-in for `{name}` (run `bridge mcp login {name}` if this keeps failing)"))?;
         absorb(&mut s, &v)?;
         store(home, name, &s)?;
     }
@@ -147,13 +147,25 @@ fn get_json(url: &str) -> Option<Value> {
     r.json().ok()
 }
 
-/// Finds the authorization server's metadata for an MCP endpoint.
-fn discover(url: &str) -> Result<Value> {
+/// A quoted parameter from a `WWW-Authenticate` header.
+fn auth_param(header: &str, key: &str) -> Option<String> {
+    let i = header.find(&format!("{key}=\""))?;
+    let rest = &header[i + key.len() + 2..];
+    rest.find('"').map(|end| rest[..end].to_string())
+}
+
+/// Finds the authorization server's metadata for an MCP endpoint, and the scopes to ask for.
+///
+/// Scopes follow the MCP spec: the ones the server's 401 names, else the protected resource's
+/// `scopes_supported`, never the authorization server's full list (asking for everything can be
+/// refused). `offline_access` is added when supported, so the sign-in can refresh.
+fn discover(url: &str) -> Result<(Value, Vec<String>)> {
     let u = reqwest::Url::parse(url)?;
     let origin = format!("{}://{}", u.scheme(), u.host_str().unwrap_or(""))
         + &u.port().map(|p| format!(":{p}")).unwrap_or_default();
     // 1. The resource tells us where its metadata is (WWW-Authenticate), or we guess.
     let mut candidates = Vec::new();
+    let mut scopes: Vec<String> = Vec::new();
     if let Ok(r) = http()
         .post(url)
         .header("content-type", "application/json")
@@ -164,11 +176,12 @@ fn discover(url: &str) -> Result<Value> {
             .headers()
             .get("www-authenticate")
             .and_then(|v| v.to_str().ok())
-        && let Some(i) = h.find("resource_metadata=\"")
     {
-        let rest = &h[i + 19..];
-        if let Some(end) = rest.find('"') {
-            candidates.push(rest[..end].to_string());
+        if let Some(m) = auth_param(h, "resource_metadata") {
+            candidates.push(m);
+        }
+        if let Some(sc) = auth_param(h, "scope") {
+            scopes = sc.split_whitespace().map(String::from).collect();
         }
     }
     let path = u.path().trim_end_matches('/');
@@ -176,9 +189,19 @@ fn discover(url: &str) -> Result<Value> {
         "{origin}/.well-known/oauth-protected-resource{path}"
     ));
     candidates.push(format!("{origin}/.well-known/oauth-protected-resource"));
-    let issuer = candidates
-        .iter()
-        .find_map(|c| get_json(c))
+    let resource = candidates.iter().find_map(|c| get_json(c));
+    if scopes.is_empty()
+        && let Some(list) = resource
+            .as_ref()
+            .and_then(|m| m["scopes_supported"].as_array())
+    {
+        scopes = list
+            .iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect();
+    }
+    let issuer = resource
+        .as_ref()
         .and_then(|m| m["authorization_servers"][0].as_str().map(String::from))
         .unwrap_or(origin);
     // 2. Authorization-server metadata (RFC 8414 path insertion, then OpenID).
@@ -198,7 +221,13 @@ fn discover(url: &str) -> Result<Value> {
         if let Some(m) = get_json(&c)
             && m["authorization_endpoint"].is_string()
         {
-            return Ok(m);
+            let offline = m["scopes_supported"]
+                .as_array()
+                .is_some_and(|l| l.iter().any(|v| v == "offline_access"));
+            if offline && !scopes.is_empty() && !scopes.iter().any(|s| s == "offline_access") {
+                scopes.push("offline_access".into());
+            }
+            return Ok((m, scopes));
         }
     }
     bail!("couldn't find the sign-in server for {url}")
@@ -214,7 +243,7 @@ fn random() -> String {
 
 /// Interactive sign-in: prints a URL to open in a browser on this computer.
 pub fn login(home: &Path, name: &str, url: &str, port: Option<u16>) -> Result<()> {
-    let meta = discover(url)?;
+    let (meta, scopes) = discover(url)?;
     let listener = TcpListener::bind(("127.0.0.1", port.unwrap_or(0)))
         .context("open a local port for the sign-in redirect")?;
     let port = listener.local_addr()?.port();
@@ -268,11 +297,8 @@ pub fn login(home: &Path, name: &str, url: &str, port: Option<u16>) -> Result<()
             .append_pair("code_challenge_method", "S256")
             .append_pair("state", &state)
             .append_pair("resource", url);
-        if let Some(scopes) = meta["scopes_supported"].as_array() {
-            let s: Vec<&str> = scopes.iter().filter_map(|v| v.as_str()).collect();
-            if !s.is_empty() && s.len() <= 12 {
-                q.append_pair("scope", &s.join(" "));
-            }
+        if !scopes.is_empty() {
+            q.append_pair("scope", &scopes.join(" "));
         }
     }
     println!("Open this link in a browser on this computer to sign in to {name}:\n\n  {auth}\n");
@@ -343,4 +369,23 @@ pub fn login(home: &Path, name: &str, url: &str, port: Option<u16>) -> Result<()
     store(home, name, &saved)?;
     println!("Signed in to {name}.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_www_authenticate_parameters() {
+        let h = r#"Bearer error="invalid_token", resource_metadata="https://x.dev/.well-known/oauth-protected-resource", scope="files:read files:write""#;
+        assert_eq!(
+            auth_param(h, "resource_metadata").as_deref(),
+            Some("https://x.dev/.well-known/oauth-protected-resource")
+        );
+        assert_eq!(
+            auth_param(h, "scope").as_deref(),
+            Some("files:read files:write")
+        );
+        assert_eq!(auth_param(h, "realm"), None);
+    }
 }

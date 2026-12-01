@@ -107,7 +107,7 @@ pub fn install(home: &Path) -> Result<()> {
         println!("To keep it running while logged out: loginctl enable-linger $USER");
     } else {
         bail!(
-            "background service install is supported on Linux and macOS; on Windows run `bridge-native serve` from Task Scheduler"
+            "background service install is supported on Linux and macOS; on Windows run `bridge serve` from Task Scheduler"
         );
     }
     println!(

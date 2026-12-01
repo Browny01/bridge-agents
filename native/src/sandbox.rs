@@ -1,6 +1,6 @@
 //! The OS sandbox for shell commands and Python.
 //!
-//! - Linux: Landlock. The runtime re-runs itself as `bridge-native __sandbox SPEC -- PROGRAM…`,
+//! - Linux: Landlock. The runtime re-runs itself as `bridge __sandbox SPEC -- PROGRAM…`,
 //!   which restricts itself and then `exec`s the program, so the rules apply to everything the
 //!   command starts. Reads are allowed everywhere except protected paths; writes only in the
 //!   workspace, temp and caches; TCP connections can be blocked (kernel 6.7+).
@@ -236,7 +236,7 @@ fn readable(deny: &[PathBuf]) -> Vec<PathBuf> {
     out
 }
 
-/// Entry point of `bridge-native __sandbox SPEC -- PROGRAM ARGS…` (Linux).
+/// Entry point of `bridge __sandbox SPEC -- PROGRAM ARGS…` (Linux).
 #[cfg(target_os = "linux")]
 pub fn enter(args: &[String]) -> Result<std::convert::Infallible> {
     use landlock::{
@@ -247,7 +247,7 @@ pub fn enter(args: &[String]) -> Result<std::convert::Infallible> {
     let (Some(spec), Some("--"), Some(program)) =
         (args.first(), args.get(1).map(String::as_str), args.get(2))
     else {
-        bail!("usage: bridge-native __sandbox SPEC -- PROGRAM [ARGS…]");
+        bail!("usage: bridge __sandbox SPEC -- PROGRAM [ARGS…]");
     };
     let spec: Spec = serde_json::from_str(spec)?;
     let abi = ABI::V5;

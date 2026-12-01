@@ -12,7 +12,7 @@ Last updated 2026-11-30, after day 6 of 14.
 
 ### Runtime
 
-- ✅ **Background service.** `bridge-native service install` sets up a systemd user unit (Linux) or launchd agent (macOS) that starts at login. API keys go in `~/.bridge-native/env`.
+- ✅ **Background service.** `bridge service install` sets up a systemd user unit (Linux) or launchd agent (macOS) that starts at login. API keys go in `~/.bridge-native/env`.
 - ✅ **Crash-safe journal.** Every step is written to SQLite before it is shown. After a `kill -9`, unfinished turns resume, and a half-finished action is never run twice.
 - ✅ **Code-cell actions.** The agent writes small JavaScript programs instead of making one tool call at a time. Available inside a cell:
   - files: read, write, edit, list, find, grep
@@ -30,8 +30,8 @@ Last updated 2026-11-30, after day 6 of 14.
   - OpenAI (Chat Completions and Responses)
   - Anthropic, with prompt caching
   - Gemini, OpenRouter, and any OpenAI-compatible server (Ollama, LM Studio, llama.cpp)
-  - ChatGPT subscription sign-in: `bridge-native login chatgpt`
-- ✅ **Cost accounting.** Tokens and dollars are tracked per call, conversation and day (`bridge-native usage`).
+  - ChatGPT subscription sign-in: `bridge login chatgpt`
+- ✅ **Cost accounting.** Tokens and dollars are tracked per call, conversation and day (`bridge usage`).
 - ✅ **Hard budgets.**
   - Daily and per-task dollar caps, checked against the worst case before each call.
   - A per-task token cap that stops runaway loops.
@@ -53,14 +53,14 @@ Last updated 2026-11-30, after day 6 of 14.
 - ✅ **Skills** in the common `SKILL.md` format.
   - The runtime suggests the one or two that fit a message, so the prompt never lists them all.
   - The agent reads a skill when it needs it, and runs its scripts in the sandbox.
-- ✅ **MCP servers**, local (stdio) or remote (HTTP, with a token or OAuth via `bridge-native mcp login NAME`).
+- ✅ **MCP servers**, local (stdio) or remote (HTTP, with a token or OAuth via `bridge mcp login NAME`).
   - Only server names are in the prompt; tool definitions load when a cell asks for them.
   - Results from untrusted servers count as untrusted content, the same as web pages.
 - ✅ **Python packages on demand:** `py(code, {deps: ["pandas"]})` installs them with uv, inside the sandbox.
-- ✅ **Import from Hermes and OpenClaw:** `bridge-native import hermes` or `bridge-native import openclaw`.
+- ✅ **Import from Hermes and OpenClaw:** `bridge import hermes` or `bridge import openclaw`.
   - Brings in personas (each profile becomes an agent), memory, skills and MCP servers.
   - Nothing is overwritten, and the memory and skills part can be undone.
-- ✅ **Secrets the agent can use but never see.** `bridge-native secret set github --host api.github.com` stores a value; cells use `secret("github")` and only ever see a placeholder.
+- ✅ **Secrets the agent can use but never see.** `bridge secret set github --host api.github.com` stores a value; cells use `secret("github")` and only ever see a placeholder.
 
 ### In Bridge
 

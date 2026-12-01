@@ -745,7 +745,7 @@ impl CellHost {
                 let name = s(0)?;
                 if !self.vault()?.contains_key(&name) {
                     bail!(
-                        "no secret named `{name}`; the user can add it with `bridge-native secret set {name}`"
+                        "no secret named `{name}`; the user can add it with `bridge secret set {name}`"
                     );
                 }
                 Ok(json!(secrets::placeholder(&name)))

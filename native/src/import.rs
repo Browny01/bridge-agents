@@ -298,7 +298,7 @@ impl<'a> Importer<'a> {
         }
         if s.auth.as_deref() == Some("oauth") {
             self.report.notes.push(format!(
-                "Sign in to `{name}` once with `bridge-native mcp login {name}`."
+                "Sign in to `{name}` once with `bridge mcp login {name}`."
             ));
         }
         config.servers.insert(name.to_string(), s);

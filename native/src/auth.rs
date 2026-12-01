@@ -101,7 +101,7 @@ async fn refresh(home: &Path, tokens: &Tokens) -> Result<Tokens> {
         .await?;
     if !resp.status().is_success() {
         bail!(
-            "ChatGPT sign-in expired ({}). Run `bridge-native login chatgpt` again.",
+            "ChatGPT sign-in expired ({}). Run `bridge login chatgpt` again.",
             resp.status()
         );
     }
@@ -137,13 +137,13 @@ pub async fn chatgpt(home: &Path) -> Result<Credential> {
     let codex: Value = std::fs::read(codex_path())
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
-        .ok_or_else(|| anyhow!("Not signed in to ChatGPT. Run `bridge-native login chatgpt`."))?;
+        .ok_or_else(|| anyhow!("Not signed in to ChatGPT. Run `bridge login chatgpt`."))?;
     let access = codex["tokens"]["access_token"]
         .as_str()
-        .ok_or_else(|| anyhow!("Not signed in to ChatGPT. Run `bridge-native login chatgpt`."))?;
+        .ok_or_else(|| anyhow!("Not signed in to ChatGPT. Run `bridge login chatgpt`."))?;
     if expires_soon(access) {
         bail!(
-            "The borrowed Codex CLI token has expired. Run `bridge-native login chatgpt` to give Bridge Native its own sign-in."
+            "The borrowed Codex CLI token has expired. Run `bridge login chatgpt` to give Bridge Native its own sign-in."
         );
     }
     let account = codex["tokens"]["account_id"]

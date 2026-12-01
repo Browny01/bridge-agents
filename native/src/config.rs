@@ -151,7 +151,7 @@ kind = "openai"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
 
-# Your ChatGPT subscription (run `bridge-native login chatgpt` once):
+# Your ChatGPT subscription (run `bridge login chatgpt` once):
 # [[providers]]
 # id = "chatgpt"
 # kind = "responses"

@@ -80,7 +80,7 @@ async fn turn(
     answer: impl Fn(&Value) -> Option<&'static str>,
 ) -> Run {
     // Shell commands re-run this binary as the sandbox helper.
-    unsafe { std::env::set_var("BRIDGE_NATIVE_EXE", env!("CARGO_BIN_EXE_bridge-native")) };
+    unsafe { std::env::set_var("BRIDGE_NATIVE_EXE", env!("CARGO_BIN_EXE_bridge")) };
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let ws = dir.path().join("ws");

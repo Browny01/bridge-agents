@@ -3,6 +3,11 @@ name = "bridge-native"
 version = "0.1.0"
 edition = "2024"
 
+# The command is `bridge`; the crate and library keep the name `bridge-native`.
+[[bin]]
+name = "bridge"
+path = "src/main.rs"
+
 [dependencies]
 anyhow = "1.0.105"
 base64 = "0.23.1"

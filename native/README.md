@@ -6,16 +6,16 @@ Bridge's own agent runtime: one local-first service that Bridge Desktop, Bridge 
 
 ```sh
 cargo build --release
-./target/release/bridge-native service install   # run in the background at login (systemd / launchd)
-./target/release/bridge-native chat "what is in my workspace?"
-./target/release/bridge-native token             # pairing token for Bridge
+./target/release/bridge service install   # run in the background at login (systemd / launchd)
+./target/release/bridge chat "what is in my workspace?"
+./target/release/bridge token             # pairing token for Bridge
 ```
 
-`~/.bridge-native/runtime.toml` holds providers, agents and hard budgets (`[limits]`). API keys go in `~/.bridge-native/env` as `KEY=value` lines; each provider names its key in `api_key_env`. For a ChatGPT subscription, run `bridge-native login chatgpt`.
+`~/.bridge-native/runtime.toml` holds providers, agents and hard budgets (`[limits]`). API keys go in `~/.bridge-native/env` as `KEY=value` lines; each provider names its key in `api_key_env`. For a ChatGPT subscription, run `bridge login chatgpt`.
 
 ## Permissions
 
-Every action a cell takes is checked against `~/.bridge-native/policy.toml`. Edits apply immediately. `bridge-native policy test` checks the file and its examples.
+Every action a cell takes is checked against `~/.bridge-native/policy.toml`. Edits apply immediately. `bridge policy test` checks the file and its examples.
 
 | Effect   | What it covers                                                | Default                       |
 | -------- | ------------------------------------------------------------- | ----------------------------- |
@@ -45,7 +45,7 @@ Every action a cell takes is checked against `~/.bridge-native/policy.toml`. Edi
 - They can write only to the workspace, temp folders and package caches. Add more with `[sandbox] writable` in `policy.toml`.
 - They never see the runtime's environment, so model API keys stay out of reach.
 
-**Secrets.** `bridge-native secret set github --host api.github.com` stores a value that cells use as `secret("github")`.
+**Secrets.** `bridge secret set github --host api.github.com` stores a value that cells use as `secret("github")`.
 
 - The cell only ever sees a placeholder.
 - The real value is inserted into requests to the hosts you named, and into shell environments only with `--shell`.
@@ -88,14 +88,14 @@ trusted = true                       # its results don't count as untrusted cont
 
 [servers.vercel]                     # a remote (Streamable HTTP) server
 url = "https://mcp.vercel.com"
-auth = "oauth"                       # then: bridge-native mcp login vercel
+auth = "oauth"                       # then: bridge mcp login vercel
 ```
 
 - The prompt names each enabled server in one line. Tool definitions stay out of the prompt until a cell asks for them.
 - A cell lists a server's tools with `mcp.tools(server)`, as compact signatures such as `{query: string, limit?: number}`.
 - A cell calls a tool with `use(server).tool_name({...})` or `mcp.call(server, tool, args)`.
 - Connections start on first use and stay open.
-- HTTP servers can use a bearer token (`headers`) or OAuth. `bridge-native mcp login NAME` opens a browser sign-in on this computer, and tokens refresh on their own.
+- HTTP servers can use a bearer token (`headers`) or OAuth. `bridge mcp login NAME` opens a browser sign-in on this computer, and tokens refresh on their own.
 - Tool calls are the `tool` effect class (`server.tool` targets in `policy.toml`).
 - Results from servers that aren't `trusted` count as untrusted content, so later sends and tool calls in that conversation need your approval.
 - Bridge's Settings → MCP servers screen adds, removes, turns on or off, re-keys and tests servers.
@@ -105,8 +105,8 @@ auth = "oauth"                       # then: bridge-native mcp login vercel
 ## Importing Hermes and OpenClaw
 
 ```sh
-bridge-native import hermes      # ~/.hermes (or $HERMES_HOME, or a folder you name)
-bridge-native import openclaw    # ~/.openclaw
+bridge import hermes      # ~/.hermes (or $HERMES_HOME, or a folder you name)
+bridge import openclaw    # ~/.openclaw
 ```
 
 | From Hermes                    | Becomes                                         |

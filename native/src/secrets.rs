@@ -81,7 +81,7 @@ pub fn substitute(text: &str, vault: &Vault) -> Result<String> {
     let mut out = text.to_string();
     for name in referenced(text) {
         let Some(s) = vault.get(&name) else {
-            bail!("no secret named `{name}`; add it with `bridge-native secret set {name}`");
+            bail!("no secret named `{name}`; add it with `bridge secret set {name}`");
         };
         out = out.replace(&placeholder(&name), &s.value);
     }
@@ -99,14 +99,14 @@ pub fn scrub(text: &str, vault: &Vault) -> String {
     out
 }
 
-/// `bridge-native secret set|list|rm`.
+/// `bridge secret set|list|rm`.
 pub fn cli(home: &Path, args: &[String]) -> Result<()> {
     let mut vault = load(home)?;
     match args.first().map(String::as_str) {
         Some("set") => {
             let name = args
                 .get(1)
-                .context("usage: bridge-native secret set NAME [--host HOST]… [--shell]")?;
+                .context("usage: bridge secret set NAME [--host HOST]… [--shell]")?;
             if !name
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
@@ -149,7 +149,7 @@ pub fn cli(home: &Path, args: &[String]) -> Result<()> {
             }
         }
         Some("rm") => {
-            let name = args.get(1).context("usage: bridge-native secret rm NAME")?;
+            let name = args.get(1).context("usage: bridge secret rm NAME")?;
             if vault.remove(name).is_none() {
                 bail!("no secret named `{name}`");
             }
@@ -157,7 +157,7 @@ pub fn cli(home: &Path, args: &[String]) -> Result<()> {
             println!("Removed {name}.");
         }
         _ => {
-            bail!("usage: bridge-native secret set NAME [--host HOST]… [--shell] | list | rm NAME")
+            bail!("usage: bridge secret set NAME [--host HOST]… [--shell] | list | rm NAME")
         }
     }
     Ok(())
