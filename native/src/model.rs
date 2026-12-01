@@ -428,7 +428,9 @@ async fn responses(
             .iter()
             .map(|t| json!({"type": "function", "name": t.name, "description": t.description, "parameters": t.schema, "strict": false}))
             .collect();
-        if req.computer.is_some() {
+        // The ChatGPT subscription backend refuses the computer tool ("Unsupported tool type"),
+        // so there the model uses desktop.* through `run` instead.
+        if req.computer.is_some() && !chatgpt {
             tools.push(json!({"type": "computer"}));
         }
         body["tools"] = json!(tools);
