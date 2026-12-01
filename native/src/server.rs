@@ -93,8 +93,71 @@ fn authorized(req: &Request, token: &str) -> (bool, bool) {
     )
 }
 
+/// `POST /hooks/<routine>?key=…` on the same port: runs a webhook routine with the body.
+async fn webhook(engine: Arc<Engine>, mut stream: TcpStream) -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let header_end = loop {
+        let n = tokio::time::timeout(std::time::Duration::from_secs(10), stream.read(&mut chunk))
+            .await??;
+        if n == 0 {
+            bail!("closed");
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i + 4;
+        }
+        if buf.len() > 64 * 1024 {
+            bail!("headers too large");
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+    let len: usize = head
+        .lines()
+        .find_map(|l| {
+            l.to_ascii_lowercase()
+                .strip_prefix("content-length:")
+                .map(|v| v.trim().parse().unwrap_or(0))
+        })
+        .unwrap_or(0)
+        .min(1024 * 1024);
+    while buf.len() < header_end + len {
+        let n = tokio::time::timeout(std::time::Duration::from_secs(10), stream.read(&mut chunk))
+            .await??;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    let body =
+        String::from_utf8_lossy(&buf[header_end..(header_end + len).min(buf.len())]).to_string();
+    let target = head.split_whitespace().nth(1).unwrap_or("");
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let id = path.trim_start_matches("/hooks/").trim_end_matches('/');
+    let key = query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("key="))
+        .unwrap_or("");
+    let (status, text) = match engine.webhook(id, key, &body) {
+        Ok(()) => ("202 Accepted", "started"),
+        Err(_) => ("404 Not Found", "unknown routine or wrong key"),
+    };
+    stream
+        .write_all(format!("HTTP/1.1 {status}\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}", text.len()).as_bytes())
+        .await?;
+    Ok(())
+}
+
 #[allow(clippy::result_large_err)]
 async fn connection(engine: Arc<Engine>, stream: TcpStream, token: String) -> Result<()> {
+    let mut peek = [0u8; 12];
+    if let Ok(Ok(n)) =
+        tokio::time::timeout(std::time::Duration::from_secs(5), stream.peek(&mut peek)).await
+        && peek[..n].starts_with(b"POST /hooks/")
+    {
+        return webhook(engine, stream).await;
+    }
     let ws = tokio_tungstenite::accept_hdr_async(stream, |req: &Request, mut resp: Response| {
         let (ok, wants_protocol) = authorized(req, &token);
         if !ok {
@@ -541,6 +604,47 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
             }
             result
         }
+        "routines.list" => json!(engine.routine_rows(p["agent"].as_str())?),
+        "routines.get" => engine.routine_row(&engine.routines.get(str_param(p, "id")?)?)?,
+        "routines.save" => {
+            let base = match p["id"].as_str().filter(|s| !s.is_empty()) {
+                Some(id) => engine.routines.get(id)?,
+                None => crate::routines::Routine {
+                    agent: p["agent"].as_str().unwrap_or("default").to_string(),
+                    enabled: true,
+                    ..Default::default()
+                },
+            };
+            let r = crate::routines::merge(base, p, true)?;
+            engine
+                .journal
+                .agent(&r.agent)
+                .map_err(|_| anyhow!("no agent `{}`", r.agent))?;
+            let saved = engine.routines.save(r, "edited in Bridge")?;
+            engine.routine_row(&saved)?
+        }
+        "routines.delete" => {
+            engine
+                .routines
+                .delete(str_param(p, "id")?, "removed in Bridge")?;
+            json!({ "ok": true })
+        }
+        "routines.trigger" => {
+            let id = str_param(p, "id")?;
+            engine.routines.get(id)?;
+            engine.trigger(id, json!({ "kind": "manual" }));
+            json!({ "ok": true })
+        }
+        "routines.cancel" => {
+            let st = engine.routine_state(str_param(p, "id")?);
+            json!({ "cancelled": st.session.map(|s| engine.cancel(&s)).unwrap_or(false) })
+        }
+        "routines.runs" => json!(engine.journal.runs(
+            str_param(p, "id")?,
+            p["limit"].as_i64().unwrap_or(30).min(200)
+        )?),
+        "routines.preview" => engine.preview(str_param(p, "when")?, p["timezone"].as_str())?,
+        "routines.compile" => engine.routine_row(&engine.compile_routine(str_param(p, "id")?)?)?,
         "blobs.read" => {
             let bytes = j.get_blob(str_param(p, "handle")?)?;
             json!({ "text": String::from_utf8_lossy(&bytes) })

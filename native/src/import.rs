@@ -20,6 +20,7 @@ pub struct Report {
     pub beliefs: usize,
     pub profile_lines: usize,
     pub mcp: Vec<String>,
+    pub routines: Vec<String>,
     pub notes: Vec<String>,
 }
 
@@ -47,6 +48,15 @@ impl std::fmt::Display for Report {
                 "none new".into()
             } else {
                 self.mcp.join(", ")
+            }
+        )?;
+        writeln!(
+            f,
+            "Routines: {}",
+            if self.routines.is_empty() {
+                "none new".into()
+            } else {
+                self.routines.join(", ")
             }
         )?;
         for n in &self.notes {
@@ -442,12 +452,210 @@ pub fn hermes(engine: &Engine, root: Option<PathBuf>) -> Result<Report> {
             }
         }
     }
-    if root.join("cron").exists() {
-        im.report
-            .notes
-            .push("Scheduled jobs import with routines in a later update.".into());
+    let running = hermes_running(&root);
+    let default_agent = if engine
+        .agent("default")
+        .map(|a| a.persona.contains(read(&root.join("SOUL.md")).trim()))
+        .unwrap_or(false)
+    {
+        "default".to_string()
+    } else if engine.journal.agent("hermes").is_ok() {
+        "hermes".to_string()
+    } else {
+        "default".to_string()
+    };
+    let tz = yaml_str(&config, "timezone");
+    let mut jobs = vec![(default_agent, root.join("cron/jobs.json"))];
+    if let Ok(entries) = std::fs::read_dir(root.join("profiles")) {
+        for e in entries.flatten() {
+            let id = e.file_name().to_string_lossy().to_string();
+            if !id.starts_with('.') {
+                jobs.push((slug(&id), e.path().join("cron/jobs.json")));
+            }
+        }
+    }
+    for (agent, path) in jobs {
+        hermes_jobs(&mut im, &root, &agent, &path, tz.as_deref(), running)?;
+    }
+    if running && !im.report.routines.is_empty() {
+        im.report.notes.push("Hermes is still running, so its scheduled jobs were imported paused to avoid running twice. Turn them on in Bridge (Settings → Routines & tasks) once Hermes is off.".into());
     }
     im.finish()
+}
+
+fn hermes_running(root: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(root.join("gateway.pid")) else {
+        return false;
+    };
+    let pid = serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|v| v["pid"].as_u64())
+        .or_else(|| text.trim().parse().ok());
+    pid.is_some_and(|p| Path::new(&format!("/proc/{p}")).exists())
+}
+
+/// JavaScript that runs a Hermes job script and returns its output (empty output stays quiet).
+fn script_runner(root: &Path, script: &str) -> String {
+    let path = if Path::new(script).is_absolute() {
+        PathBuf::from(script)
+    } else if let Some(rest) = script.strip_prefix("~/") {
+        dirs::home_dir().unwrap_or_default().join(rest)
+    } else {
+        root.join("scripts").join(script)
+    };
+    let p = path.display().to_string().replace('\'', "'\\''");
+    let cmd = match path.extension().and_then(|x| x.to_str()) {
+        Some("py") => format!("python3 '{p}'"),
+        Some("sh") | Some("bash") => format!("bash '{p}'"),
+        Some("js") | Some("mjs") => format!("node '{p}'"),
+        _ => format!("'{p}'"),
+    };
+    format!(
+        "// Imported from Hermes: runs {} and reports its output.\nconst r = sh({}, {{ timeout: 600 }});\nif (r.code !== 0) throw new Error((r.err || r.out).trim() || `exit ${{r.code}}`);\nreturn r.out.trim();\n",
+        path.display(),
+        serde_json::to_string(&cmd).unwrap()
+    )
+}
+
+fn hermes_jobs(
+    im: &mut Importer,
+    root: &Path,
+    agent: &str,
+    path: &Path,
+    tz: Option<&str>,
+    hermes_running: bool,
+) -> Result<()> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Ok(());
+    };
+    let doc: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let jobs = doc["jobs"]
+        .as_array()
+        .or(doc.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let engine = im.engine;
+    let agent = if engine.journal.agent(agent).is_ok() {
+        agent.to_string()
+    } else {
+        "default".to_string()
+    };
+    for j in jobs {
+        let name = j["name"].as_str().unwrap_or("Hermes job").to_string();
+        if engine
+            .routines
+            .list()
+            .iter()
+            .any(|r| r.name == name && r.agent == agent)
+        {
+            continue;
+        }
+        let sched = &j["schedule"];
+        let when = match sched["kind"].as_str() {
+            Some("interval") => {
+                format!("every {} minutes", sched["minutes"].as_u64().unwrap_or(60))
+            }
+            Some("cron") => sched["expr"].as_str().unwrap_or("").to_string(),
+            Some("once") => {
+                let at = sched["run_at"].as_str().unwrap_or("");
+                match at.parse::<jiff::Timestamp>() {
+                    Ok(t) if t.as_millisecond() > crate::journal::now() => {
+                        let z = t.to_zoned_datetime(crate::schedule::zone(
+                            j["timezone"].as_str().or(tz),
+                        ));
+                        format!(
+                            "{} {:02}:{:02}",
+                            z.date(),
+                            z.datetime().hour(),
+                            z.datetime().minute()
+                        )
+                    }
+                    _ => continue, // already happened
+                }
+            }
+            _ => {
+                im.report.notes.push(format!(
+                    "Skipped the Hermes job \"{name}\": unknown schedule."
+                ));
+                continue;
+            }
+        };
+        let mut prompt = j["prompt"].as_str().unwrap_or("").trim().to_string();
+        let skills: Vec<String> = j["skills"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !skills.is_empty() && !prompt.is_empty() {
+            prompt = format!(
+                "Use the skill{} {} (skills.read).\n\n{prompt}",
+                if skills.len() > 1 { "s" } else { "" },
+                skills.join(", ")
+            );
+        }
+        let script = j["script"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(|s| script_runner(root, s));
+        let no_agent = j["no_agent"].as_bool().unwrap_or(false);
+        let mut watch = None;
+        let mut routine_script = String::new();
+        match (script, no_agent) {
+            (Some(s), true) => routine_script = s,
+            (Some(s), false) => {
+                watch = Some(crate::routines::Watch {
+                    check: Some(s),
+                    ..Default::default()
+                })
+            }
+            (None, _) => {}
+        }
+        if let Some(url) = j["monitor_url"].as_str() {
+            watch = Some(crate::routines::Watch {
+                url: Some(url.to_string()),
+                ..Default::default()
+            });
+        }
+        if prompt.is_empty() && routine_script.is_empty() {
+            im.report
+                .notes
+                .push(format!("Skipped the Hermes job \"{name}\": nothing to do."));
+            continue;
+        }
+        let r = crate::routines::Routine {
+            id: String::new(),
+            name: name.clone(),
+            agent: agent.clone(),
+            when,
+            timezone: j["timezone"]
+                .as_str()
+                .map(String::from)
+                .or(tz.map(String::from)),
+            prompt,
+            script: routine_script,
+            watch,
+            enabled: j["enabled"].as_bool().unwrap_or(true) && !hermes_running,
+            // Hermes ran your scripts as you; keep them working (sudo, docker…).
+            trusted: j["script"].as_str().is_some_and(|s| !s.is_empty()),
+        };
+        match engine.routines.save(r, "imported from Hermes") {
+            Ok(_) => im.report.routines.push(name.clone()),
+            Err(e) => im
+                .report
+                .notes
+                .push(format!("Skipped the Hermes job \"{name}\": {e:#}")),
+        }
+        if j["deliver"]
+            .as_str()
+            .is_some_and(|d| d.starts_with("telegram"))
+        {
+            im.report.notes.push(format!("\"{name}\" delivered to Telegram in Hermes; in Bridge Native its results go to its conversation in Bridge."));
+        }
+    }
+    Ok(())
 }
 
 pub fn openclaw(engine: &Engine, root: Option<PathBuf>) -> Result<Report> {

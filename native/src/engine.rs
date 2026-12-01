@@ -15,6 +15,7 @@ use crate::journal::{Agent, Event, Journal};
 use crate::mcp::Hub;
 use crate::memory::Memory;
 use crate::model::{self, Request, ToolCall};
+use crate::routines::Routines;
 use crate::skills::Skills;
 use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
@@ -33,6 +34,8 @@ pub struct Engine {
     pub memory: Arc<Memory>,
     pub skills: Arc<Skills>,
     pub mcp: Arc<Hub>,
+    pub routines: Routines,
+    pub routines_running: Mutex<std::collections::HashSet<String>>,
     running: Mutex<HashMap<String, watch::Sender<bool>>>,
 }
 
@@ -55,7 +58,10 @@ impl Engine {
         let journal = Arc::new(Journal::open(&config.home)?);
         let memory = Arc::new(Memory::open(&config.home)?);
         let skills = Arc::new(Skills::open(memory.root())?);
+        let routines = Routines::new(memory.clone(), config.timezone.clone())?;
         let engine = Arc::new(Engine {
+            routines,
+            routines_running: Mutex::new(Default::default()),
             memory,
             skills,
             mcp: Arc::new(Hub::default()),
@@ -324,6 +330,10 @@ impl Engine {
             if self.recall(session, &agent.id, &events)? {
                 events = self.journal.session_events(session)?;
             }
+            // A routine run is a capsule: it sees only this run, not earlier ones.
+            if let Some(i) = events.iter().rposition(|e| e.kind == "routine.run") {
+                events.drain(..i);
+            }
             if let Some(seq) = context::plan_fold(&events, fold_seq, &FoldPrices { r, w }, cap) {
                 fold_seq = seq;
                 self.journal.set_fold(session, seq)?;
@@ -417,8 +427,125 @@ impl Engine {
         ))
     }
 
-    async fn run_call(
+    /// Runs JavaScript as a cell for an agent: the same sandbox, gate and approvals as the
+    /// agent's own steps. Returns the result, what it printed, and its checkpoint, if any.
+    pub async fn run_code(
+        self: &Arc<Self>,
+        session: &str,
+        agent: &Agent,
+        call_id: &str,
+        code: String,
+        cancel: &watch::Receiver<bool>,
+        unsandboxed: bool,
+    ) -> Result<(cells::CellResult, String, Option<String>)> {
+        let journal = self.journal.clone();
+        let sid = session.to_string();
+        let gate = {
+            let mut g = Gate::new(PathBuf::from(&agent.workspace), &self.config.home);
+            if let Some(home) = dirs::home_dir() {
+                g.read_roots.push(home);
+            }
+            g
+        };
+        std::fs::create_dir_all(&agent.workspace).ok();
+        let timeout = Duration::from_secs(self.config.limits.cell_timeout_seconds);
+        let tainted = self
+            .journal
+            .session_events(session)
+            .map(|ev| ev.iter().any(|e| e.kind == "session.tainted"))
+            .unwrap_or(false);
+        let paused = Arc::new(AtomicU64::new(0));
+        let llm: crate::host::LlmFn = {
+            let (engine, agent, sid) = (self.clone(), agent.clone(), session.to_string());
+            let handle = tokio::runtime::Handle::current();
+            Arc::new(move |prompt: &str, max: u32| {
+                handle
+                    .block_on(engine.llm_once(&agent, &sid, prompt, max))
+                    .map_err(|e| format!("{e:#}"))
+            })
+        };
+        let fx = Effects {
+            home: self.config.home.clone(),
+            agent: agent.id.clone(),
+            call: call_id.to_string(),
+            approvals: self.approvals.clone(),
+            cancel: cancel.clone(),
+            paused: paused.clone(),
+            memory: self.memory.clone(),
+            skills: self.skills.clone(),
+            mcp: self.mcp.clone(),
+            routines: Some(self.clone()),
+            llm: Some(llm),
+            unsandboxed,
+        };
+        let joined = tokio::task::spawn_blocking(move || {
+            let host = Rc::new(CellHost::new(journal, sid, gate, fx, tainted));
+            let h = host.clone();
+            let f: cells::Host = Rc::new(move |n: &str, a: &str| h.call(n, a));
+            let result = cells::run(&code, f, timeout, paused);
+            let printed = host.printed.borrow().clone();
+            let checkpoint = host.checkpoint.borrow().clone().filter(|c| !c.is_empty());
+            (result, printed, checkpoint)
+        })
+        .await?;
+        Ok(joined)
+    }
+
+    /// One model call with no tools, for `llm()` inside scripts. Counts toward budgets.
+    pub async fn llm_once(
         &self,
+        agent: &Agent,
+        session: &str,
+        prompt: &str,
+        max_tokens: u32,
+    ) -> Result<String> {
+        let (provider, model_cfg) = self.config.resolve(&agent.model)?;
+        let max_tokens = max_tokens.clamp(16, model_cfg.max_output);
+        if let Some(cap) = self.config.limits.daily_usd {
+            let today = crate::journal::now() / 86_400_000 * 86_400_000;
+            let worst = model_cfg.cost(&model::Usage {
+                input: context::tokens(prompt) + 60,
+                output: max_tokens as u64,
+                ..Default::default()
+            });
+            if self.journal.spent_since(today)? + worst > cap {
+                return Err(anyhow!("daily budget reached (limits.daily_usd)"));
+            }
+        }
+        let system = vec![
+            "You answer one request made by a script. Reply with only the answer, no preamble."
+                .to_string(),
+        ];
+        let messages = vec![model::Msg::User(prompt.to_string())];
+        let model_id = agent
+            .model
+            .split_once('/')
+            .map(|x| x.1)
+            .unwrap_or(&agent.model)
+            .to_string();
+        let cache_key = format!("bridge-native-llm-{}", agent.id);
+        let req = Request {
+            system: &system,
+            messages: &messages,
+            tools: &[],
+            model: &model_id,
+            max_tokens,
+            home: &self.config.home,
+            cache_key: &cache_key,
+            effort: provider.effort.as_deref(),
+        };
+        let resp = model::complete(&provider, req, &mut |_: &str| {}).await?;
+        let cost = model_cfg.cost(&resp.usage);
+        self.journal.append(
+            session,
+            "llm.call",
+            json!({ "usage": resp.usage, "cost": cost, "model": agent.model }),
+        )?;
+        Ok(resp.text)
+    }
+
+    async fn run_call(
+        self: &Arc<Self>,
         session: &str,
         agent: &Agent,
         call: &ToolCall,
@@ -439,44 +566,10 @@ impl Engine {
             "cell.start",
             json!({ "call": call.id, "code": code }),
         );
-        let journal = self.journal.clone();
-        let sid = session.to_string();
-        let gate = {
-            let mut g = Gate::new(PathBuf::from(&agent.workspace), &self.config.home);
-            if let Some(home) = dirs::home_dir() {
-                g.read_roots.push(home);
-            }
-            g
-        };
-        let timeout = Duration::from_secs(self.config.limits.cell_timeout_seconds);
-        let tainted = self
-            .journal
-            .session_events(session)
-            .map(|ev| ev.iter().any(|e| e.kind == "session.tainted"))
-            .unwrap_or(false);
-        let paused = Arc::new(AtomicU64::new(0));
-        let fx = Effects {
-            home: self.config.home.clone(),
-            agent: agent.id.clone(),
-            call: call.id.clone(),
-            approvals: self.approvals.clone(),
-            cancel: cancel.clone(),
-            paused: paused.clone(),
-            memory: self.memory.clone(),
-            skills: self.skills.clone(),
-            mcp: self.mcp.clone(),
-        };
-        let joined = tokio::task::spawn_blocking(move || {
-            let host = Rc::new(CellHost::new(journal, sid, gate, fx, tainted));
-            let h = host.clone();
-            let f: cells::Host = Rc::new(move |n: &str, a: &str| h.call(n, a));
-            let result = cells::run(&code, f, timeout, paused);
-            let printed = host.printed.borrow().clone();
-            let checkpoint = host.checkpoint.borrow().clone().filter(|c| !c.is_empty());
-            (result, printed, checkpoint)
-        })
-        .await;
-        let (result, printed, checkpoint) = match joined {
+        let (result, printed, checkpoint) = match self
+            .run_code(session, agent, &call.id, code, cancel, false)
+            .await
+        {
             Ok(x) => x,
             Err(e) => {
                 return json!({ "call": call.id, "ok": false, "content": format!("cell crashed: {e}"), "receipt": "run → crashed" });

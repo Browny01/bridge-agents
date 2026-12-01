@@ -95,7 +95,40 @@ CREATE TABLE IF NOT EXISTS kv (
   value TEXT NOT NULL,
   PRIMARY KEY (session, key)
 );
+CREATE TABLE IF NOT EXISTS routine_runs (
+  run INTEGER PRIMARY KEY AUTOINCREMENT,
+  routine TEXT NOT NULL,
+  started INTEGER NOT NULL,
+  finished INTEGER,
+  status TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  trigger TEXT NOT NULL DEFAULT '',
+  summary TEXT NOT NULL DEFAULT '',
+  tokens INTEGER NOT NULL DEFAULT 0,
+  cost REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS routine_runs_by ON routine_runs(routine, run);
 "#;
+
+/// One routine run, for history in Bridge.
+#[derive(Serialize, Clone, Debug)]
+pub struct Run {
+    pub run: i64,
+    pub routine: String,
+    pub started: i64,
+    pub finished: Option<i64>,
+    /// `running`, `ok`, `quiet`, `failed`.
+    pub status: String,
+    /// `agent`, `script`, or `script → agent`.
+    pub mode: String,
+    pub trigger: String,
+    pub summary: String,
+    pub tokens: i64,
+    pub cost: f64,
+}
+
+/// Event kinds that carry model spend.
+const SPEND: &str = "kind IN ('assistant.message', 'llm.call')";
 
 impl Journal {
     pub fn open(home: &Path) -> Result<Journal> {
@@ -210,8 +243,10 @@ impl Journal {
     /// Dollars spent on model calls since `since_ms`.
     pub fn spent_since(&self, since_ms: i64) -> Result<f64> {
         Ok(self.db().query_row(
-            "SELECT COALESCE(SUM(json_extract(data, '$.cost')), 0.0) FROM events
-             WHERE kind = 'assistant.message' AND at >= ?1",
+            &format!(
+                "SELECT COALESCE(SUM(json_extract(data, '$.cost')), 0.0) FROM events
+             WHERE {SPEND} AND at >= ?1"
+            ),
             [since_ms],
             |r| r.get(0),
         )?)
@@ -220,14 +255,74 @@ impl Journal {
     /// Prompt plus output tokens of every model call since a time.
     pub fn tokens_since(&self, since_ms: i64) -> Result<u64> {
         let n: i64 = self.db().query_row(
-            "SELECT COALESCE(SUM(
+            &format!("SELECT COALESCE(SUM(
                COALESCE(json_extract(data, '$.usage.input'), 0) + COALESCE(json_extract(data, '$.usage.output'), 0)
              + COALESCE(json_extract(data, '$.usage.cache_read'), 0) + COALESCE(json_extract(data, '$.usage.cache_write'), 0)), 0)
-             FROM events WHERE kind = 'assistant.message' AND at >= ?1",
+             FROM events WHERE {SPEND} AND at >= ?1"),
             [since_ms],
             |r| r.get(0),
         )?;
         Ok(n.max(0) as u64)
+    }
+
+    pub fn run_start(&self, routine: &str, mode: &str, trigger: &str) -> Result<i64> {
+        let db = self.db();
+        db.execute(
+            "INSERT INTO routine_runs (routine, started, status, mode, trigger) VALUES (?1, ?2, 'running', ?3, ?4)",
+            params![routine, now(), mode, trigger],
+        )?;
+        Ok(db.last_insert_rowid())
+    }
+
+    pub fn run_finish(
+        &self,
+        run: i64,
+        status: &str,
+        mode: &str,
+        summary: &str,
+        tokens: i64,
+        cost: f64,
+    ) -> Result<()> {
+        self.db().execute(
+            "UPDATE routine_runs SET finished = ?2, status = ?3, mode = ?4, summary = ?5, tokens = ?6, cost = ?7 WHERE run = ?1",
+            params![run, now(), status, mode, summary, tokens, cost],
+        )?;
+        Ok(())
+    }
+
+    /// Newest first.
+    pub fn runs(&self, routine: &str, limit: i64) -> Result<Vec<Run>> {
+        let db = self.db();
+        let mut stmt = db.prepare(
+            "SELECT run, routine, started, finished, status, mode, trigger, summary, tokens, cost
+             FROM routine_runs WHERE routine = ?1 ORDER BY run DESC LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![routine, limit], |r| {
+                Ok(Run {
+                    run: r.get(0)?,
+                    routine: r.get(1)?,
+                    started: r.get(2)?,
+                    finished: r.get(3)?,
+                    status: r.get(4)?,
+                    mode: r.get(5)?,
+                    trigger: r.get(6)?,
+                    summary: r.get(7)?,
+                    tokens: r.get(8)?,
+                    cost: r.get(9)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// Runs left `running` by a restart are marked failed.
+    pub fn close_stale_runs(&self) -> Result<()> {
+        self.db().execute(
+            "UPDATE routine_runs SET status = 'failed', finished = ?1, summary = 'Interrupted by a restart' WHERE status = 'running'",
+            [now()],
+        )?;
+        Ok(())
     }
 
     pub fn last_seq(&self) -> Result<i64> {

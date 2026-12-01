@@ -158,6 +158,7 @@ export function Management({
       )}
       {(editingRoutine || creatingRoutine) && (
         <RoutineEditor
+          advanced={data.native === true}
           id={editingRoutine}
           onClose={() => {
             setEditingRoutine(undefined);
@@ -521,7 +522,7 @@ export function Management({
                 <Button
                   disabled={busy}
                   onClick={() => {
-                    if (confirm('Run this routine now on Hermes?'))
+                    if (confirm('Run this routine now?'))
                       void act('tasks.trigger', { id: r.job_id ?? r.id });
                   }}
                 >
@@ -554,7 +555,7 @@ export function Management({
                 <Button
                   disabled={busy}
                   onClick={() => {
-                    if (confirm('Delete this routine from Hermes?'))
+                    if (confirm('Delete this routine?'))
                       void act('tasks.delete', { id: r.job_id ?? r.id });
                   }}
                 >
@@ -563,7 +564,12 @@ export function Management({
               </div>
             </div>
           ))}
-          {!rows(data.jobs).length && !busy && <p>No routines scheduled for this bot.</p>}
+          {!rows(data.jobs).length && !busy && (
+            <p>
+              No routines yet. Create one here, or just ask your agent in chat, for example “every
+              weekday at 8am, summarise my inbox”.
+            </p>
+          )}
           {runs.length > 0 && (
             <section>
               <h3>Execution history</h3>

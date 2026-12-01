@@ -51,6 +51,38 @@ interface NativeCall {
 
 const EPOCH = 'bridge-native';
 
+interface RoutineRun {
+  run: number;
+  started: number;
+  status: string;
+  mode: string;
+  summary: string;
+  tokens: number;
+}
+interface Routine {
+  id: string;
+  name: string;
+  when: string;
+  description: string;
+  enabled: boolean;
+  running: boolean;
+  nextLocal?: string | null;
+  last?: RoutineRun | null;
+}
+
+/** A routine in the shape Bridge's Routines & tasks screen shows. */
+function jobFrom(r: Routine) {
+  return {
+    id: r.id,
+    name: r.name,
+    schedule: r.description,
+    enabled: r.enabled,
+    state: r.running ? 'Running' : r.enabled ? 'Scheduled' : 'Paused',
+    next_run_at: r.enabled ? (r.nextLocal ?? null) : null,
+    last_error: r.last?.status === 'failed' ? r.last.summary : null,
+  };
+}
+
 const noComputer: AgentComputer = {
   status: async () => ({
     supported: false,
@@ -132,6 +164,8 @@ export function snapshotFromEvents(
           ...(e.data.checkpoint ? { undoFiles: Number(e.data.changedCount ?? 0) } : {}),
         };
       }
+    } else if (e.kind === 'routine.output') {
+      messages.push({ id: `r-${e.seq}`, role: 'assistant', content: String(e.data.text ?? '') });
     } else if (e.kind === 'approval.request') {
       pending.set(String(e.data.id), approvalFrom(id, e.data));
     } else if (e.kind === 'approval.settled') {
@@ -164,6 +198,7 @@ export class BridgeNativeProvider implements AgentProvider {
     approvals: true,
     memory: true,
     mcp: true,
+    tasks: true,
   };
 
   /** Memory today; skills, MCP and routines arrive in later Bridge Native releases. */
@@ -193,6 +228,32 @@ export class BridgeNativeProvider implements AgentProvider {
         };
       }
       if (section === 'mcp') return { servers: await this.rpc.call<unknown[]>('mcp.list') };
+      if (section === 'tasks') {
+        const rows = await this.rpc.call<Routine[]>('routines.list', { agent: profile });
+        return { native: true, jobs: rows.map(jobFrom) };
+      }
+      if (section === 'task') {
+        const r = await this.rpc.call<Routine>('routines.get', params);
+        return { native: true, job: { ...r, schedule: r.when } };
+      }
+      if (section === 'runs') {
+        const runs = await this.rpc.call<RoutineRun[]>('routines.runs', params);
+        return {
+          runs: runs.map((r) => ({
+            status: r.status,
+            started_at: new Date(r.started).toLocaleString(),
+            summary: [
+              r.mode,
+              r.tokens ? `${r.tokens.toLocaleString()} tokens` : 'no tokens',
+              r.summary,
+            ]
+              .filter(Boolean)
+              .join(' · '),
+          })),
+        };
+      }
+      if (section === 'schedule.preview')
+        return this.rpc.call<Record<string, unknown>>('routines.preview', params);
       throw new Error('Bridge Native manages this from runtime files for now (see ROADMAP.md).');
     },
     write: async (action, profile, params) => {
@@ -205,6 +266,26 @@ export class BridgeNativeProvider implements AgentProvider {
             names: params.enabled_mcp_servers,
           });
         return { ok: true };
+      }
+      const routines: Record<string, string> = {
+        'tasks.trigger': 'routines.trigger',
+        'tasks.cancel': 'routines.cancel',
+        'tasks.delete': 'routines.delete',
+        'tasks.compile': 'routines.compile',
+      };
+      if (routines[action]) return this.rpc.call<Record<string, unknown>>(routines[action], params);
+      if (action === 'tasks.pause' || action === 'tasks.resume')
+        return this.rpc.call<Record<string, unknown>>('routines.save', {
+          id: params.id,
+          enabled: action === 'tasks.resume',
+        });
+      if (action === 'tasks.create' || action === 'tasks.update') {
+        const { schedule, ...rest } = params;
+        return this.rpc.call<Record<string, unknown>>('routines.save', {
+          ...rest,
+          when: schedule,
+          agent: profile,
+        });
       }
       const mcp: Record<string, string> = {
         'mcp.add': 'add',
@@ -341,6 +422,13 @@ export class BridgeNativeProvider implements AgentProvider {
         });
         break;
       }
+      case 'routine.output':
+        this.emit({
+          type: 'message.complete',
+          ...base,
+          payload: { text: String(e.data.text ?? '') },
+        });
+        break;
       case 'approval.settled':
         this.emit({ type: 'approval.settled', ...base, payload: { prompt_id: e.data.id } });
         break;

@@ -20,6 +20,9 @@ USAGE:
   bridge [--home DIR] policy test           Check policy.toml and its examples
   bridge [--home DIR] import hermes|openclaw [DIR]
                                                    Bring in personas, memory, skills and MCP servers
+  bridge [--home DIR] routines [list]       Scheduled routines and when they run next
+  bridge [--home DIR] routines run ID       Run a routine now and print the result
+  bridge [--home DIR] routines when TEXT    Check a schedule, such as 'every weekday at 9am'
   bridge [--home DIR] skills list           Installed skills
   bridge [--home DIR] mcp list|tools NAME|login NAME
                                                    MCP servers: list, show tools, sign in (OAuth)
@@ -62,6 +65,7 @@ async fn run(mut args: Vec<String>) -> Result<()> {
     match cmd.as_str() {
         "serve" => {
             let engine = Engine::open(config)?;
+            engine.spawn_scheduler();
             let resumed = engine.resume_interrupted()?;
             if resumed > 0 {
                 eprintln!("resumed {resumed} interrupted turn(s)");
@@ -90,6 +94,52 @@ async fn run(mut args: Vec<String>) -> Result<()> {
             print!("{report}");
             println!("Undo the memory and skills part from Bridge: Settings → Memory → History.");
             Ok(())
+        }
+        "routines" => {
+            let engine = Engine::open(config)?;
+            match args.get(1).map(String::as_str) {
+                Some("list") | None => {
+                    for r in engine.routine_rows(None)? {
+                        println!(
+                            "{}\t{}{}\tnext: {}",
+                            r["id"].as_str().unwrap_or(""),
+                            r["description"].as_str().unwrap_or(""),
+                            if r["enabled"] == false {
+                                " (paused)"
+                            } else {
+                                ""
+                            },
+                            r["nextLocal"].as_str().unwrap_or("-")
+                        );
+                    }
+                    Ok(())
+                }
+                Some("run") => {
+                    let id = args.get(2).cloned().unwrap_or_default();
+                    let run = engine
+                        .fire(&id, serde_json::json!({ "kind": "manual" }))
+                        .await?;
+                    let r = engine.journal.runs(&id, 1)?.into_iter().next();
+                    match r.filter(|r| r.run == run) {
+                        Some(r) => println!(
+                            "{} ({}, {} tokens): {}",
+                            r.status, r.mode, r.tokens, r.summary
+                        ),
+                        None => println!("nothing to do"),
+                    }
+                    Ok(())
+                }
+                Some("when") => {
+                    let text = args[2..].join(" ");
+                    let p = engine.preview(&text, None)?;
+                    println!("{}", p["description"].as_str().unwrap_or(""));
+                    for n in p["next"].as_array().into_iter().flatten() {
+                        println!("  {}", n.as_str().unwrap_or(""));
+                    }
+                    Ok(())
+                }
+                _ => bail!("usage: bridge routines list | run ID | when TEXT"),
+            }
         }
         "skills" => {
             let engine = Engine::open(config)?;

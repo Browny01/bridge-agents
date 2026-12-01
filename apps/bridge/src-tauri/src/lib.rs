@@ -599,6 +599,15 @@ fn permitted_runtime_frame(text: &str) -> bool {
                 | "skills.configure"
                 | "mcp.list"
                 | "mcp.configure"
+                | "routines.list"
+                | "routines.get"
+                | "routines.save"
+                | "routines.delete"
+                | "routines.trigger"
+                | "routines.cancel"
+                | "routines.runs"
+                | "routines.preview"
+                | "routines.compile"
         )
     )
 }

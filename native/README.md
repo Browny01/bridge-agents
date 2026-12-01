@@ -102,6 +102,47 @@ auth = "oauth"                       # then: bridge mcp login vercel
 
 **Python packages.** `py(code, {deps: ["pandas"]})` runs inside the sandbox with those packages installed by [uv](https://docs.astral.sh/uv/).
 
+## Routines
+
+The simplest way to set one up is to ask your agent: "every weekday at 8am, summarise my inbox". You can also create one in Bridge (Settings → Routines & tasks), or write `~/.bridge-native/memory/routines/<id>.toml`. Each routine has three parts.
+
+**When.** Plain English or cron, in your time zone (`timezone` in `runtime.toml`, else this computer's). Local times hold across daylight-saving changes.
+
+```text
+every 30 minutes               every day at 9am and 5pm       every mon, wed and fri at 6pm
+every 15 minutes from 9am to 5pm on weekdays                  every month on the 1st at 9am
+tomorrow at 3pm                in 2 hours                     30 7 * * *
+```
+
+`bridge routines when "every weekday at 9am"` reads a schedule back with its next three times.
+
+**Only when** (optional). These checks run on the schedule without the model, so an idle routine spends nothing:
+
+| Watch            | Fires when                                                            |
+| ---------------- | --------------------------------------------------------------------- |
+| `url`            | the page's text changes; the agent gets the added and removed lines   |
+| `file`           | a file, or anything in a folder, changes                              |
+| `check = "…"`    | a JavaScript check returns something; the agent gets what it returned |
+| `webhook = true` | something POSTs to `http://127.0.0.1:9150/hooks/<id>?key=…`           |
+
+**Do.**
+
+| What you give | What happens                                                                                                                                                |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prompt`      | The agent does it in a fresh capsule turn that sees only this run, with full tools, skills and MCP. A reply of "Nothing to report" is quiet.                |
+| `script`      | Code runs with no model calls. Non-empty output is the result; empty output is quiet. `llm(prompt)` makes one model call when the script needs a judgement. |
+| both          | The script runs first; if it fails, the agent takes over with the error.                                                                                    |
+
+**Results.** Each routine has one conversation in Bridge ("⏰ Name"). Every run that produces something appears there, and you can reply to follow up. Run history, with tokens and cost, is under Settings → Routines & tasks.
+
+**Recorded steps.** After a successful agent run, "Use the steps from the last successful run" turns what the agent did into the routine's script (`routines.compile`). Later runs replay it without the model, and the agent takes over only if the steps fail.
+
+**Background approvals.** If a run needs your approval, the card waits in the routine's conversation and expires per `policy.toml` (30 minutes by default). The run then stops safely.
+
+**Trusted scripts.** A script you wrote can be marked `trusted = true` (in Bridge or the file) so its shell commands run outside the OS sandbox, for example for `sudo` or `docker`. Agents can't set this, and can't change a trusted script.
+
+Missed runs (the computer was off) are made up if they were due within the last 12 hours.
+
 ## Importing Hermes and OpenClaw
 
 ```sh
@@ -124,7 +165,13 @@ OpenClaw maps the same way:
 - its skills and plugin skills
 - `mcp.servers` from `openclaw.json`
 
-Nothing existing is overwritten, and running an import again adds nothing new. Memory and skills land in one commit, so an import can be undone from Settings → Memory → History. Hermes and OpenClaw files are only read. Scheduled jobs come with routines.
+- Nothing existing is overwritten, and running an import again adds nothing new.
+- Memory and skills land in one commit, so an import can be undone from Settings → Memory → History.
+- Hermes and OpenClaw files are only read.
+- Hermes scheduled jobs:
+  - Script-only jobs become trusted script routines.
+  - Script-plus-agent jobs become check watchers.
+  - Jobs that delivered to Telegram now deliver to their conversation in Bridge.
 
 ## Layout
 
@@ -147,6 +194,9 @@ Nothing existing is overwritten, and running an import again adds nothing new. M
 | `mcp`        | MCP client (stdio and Streamable HTTP) and the connection hub               |
 | `mcp_auth`   | OAuth for HTTP MCP servers (discovery, registration, PKCE, refresh)         |
 | `import`     | Import from Hermes and OpenClaw                                             |
+| `schedule`   | Plain-English and cron schedules, time zones                                |
+| `routines`   | Routine files, watches, capsules                                            |
+| `scheduler`  | The timer loop, watch checks, script and agent runs, recordings, webhooks   |
 | `server`     | Bridge Native Protocol: JSON-RPC over WebSocket with replay                 |
 
 ## Test

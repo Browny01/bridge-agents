@@ -29,6 +29,8 @@ pub enum Effect {
     Memory,
     /// Calling a tool on an MCP server (target `server.tool`).
     Tool,
+    /// Creating, changing or deleting a routine (work that runs unattended).
+    Routine,
 }
 
 impl Effect {
@@ -42,6 +44,7 @@ impl Effect {
             Effect::Secret => "secret",
             Effect::Memory => "memory",
             Effect::Tool => "tool",
+            Effect::Routine => "routine",
         }
     }
 }
@@ -95,6 +98,8 @@ pub struct Defaults {
     pub memory: Decision,
     #[serde(default = "allow")]
     pub tool: Decision,
+    #[serde(default = "allow")]
+    pub routine: Decision,
     /// How long a staged send waits before it leaves.
     #[serde(default = "undo_seconds")]
     pub undo_seconds: u64,
@@ -147,7 +152,7 @@ pub const TEMPLATE: &str = r#"# Bridge Native permissions. Edits apply immediate
 # Effects: read (local files), write (workspace files, undoable), exec (shell and Python in
 # the OS sandbox), fetch (network reads), send (anything that leaves your computer), secret
 # (using a stored secret), memory (saving to long-term memory), tool (MCP tool calls, target
-# "server.tool").
+# "server.tool"), routine (creating or changing scheduled work).
 # Decisions: allow, undo (sends wait out an undo window first), ask (wait for you), deny.
 #
 # Whatever the policy says, once a conversation has read web content, sends, secret use,
@@ -163,6 +168,7 @@ send = "undo"
 secret = "allow"
 memory = "allow"
 tool = "allow"
+routine = "allow"
 undo_seconds = 60
 approval_minutes = 30
 
@@ -297,6 +303,7 @@ impl Policy {
             Effect::Secret => d.secret,
             Effect::Memory => d.memory,
             Effect::Tool => d.tool,
+            Effect::Routine => d.routine,
         }
     }
 }

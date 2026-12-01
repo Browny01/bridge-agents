@@ -38,7 +38,15 @@ pub struct Effects {
     pub memory: Arc<Memory>,
     pub skills: Arc<Skills>,
     pub mcp: Arc<Hub>,
+    /// Routines are managed through the engine (scheduling lives there).
+    pub routines: Option<Arc<crate::engine::Engine>>,
+    pub llm: Option<LlmFn>,
+    /// A trusted routine script of yours: shell commands skip the OS sandbox.
+    pub unsandboxed: bool,
 }
+
+/// One model call from inside a cell: `(prompt, max_tokens) -> text`.
+pub type LlmFn = Arc<dyn Fn(&str, u32) -> Result<String, String> + Send + Sync>;
 
 pub struct CellHost {
     pub journal: Arc<Journal>,
@@ -64,6 +72,9 @@ memory.save(subject, text, {shared?}) (replaces that subject)   memory.profile()
 skills.search(query) → {name,description}[]   skills.read(name) → {dir, instructions, files} (run its scripts from dir)
 mcp.tools(server) → {name,params,description}[]   then call one: use("github").create_issue({title: "x"}) or mcp.call(server, tool, args)
 py(code, {deps?}) installs deps with uv when given
+routines.create({name, when, prompt?, script?, watch?}) runs work later or on change ("every weekday at 9am", "every 30 minutes", "tomorrow at 3pm", cron); watch: {url} | {file} | {check: "js returning something to fire"} | {webhook: true}
+routines.list() · routines.update(id, fields) · routines.delete(id) · routines.run(id) · routines.preview(when)
+llm(prompt, {maxTokens?}) → string: one model call, for judgement inside routine scripts
 expand(handle, {from?, lines?}) → string            store(key, value) / load(key)  (kept for this conversation)
 help(name?) → string        print(...values)
 Writes are checkpointed (the user can undo them). POST/PUT/DELETE requests may wait for the user's approval or an undo window."#;
@@ -136,7 +147,7 @@ impl CellHost {
         if tainted
             && matches!(
                 effect,
-                Effect::Send | Effect::Secret | Effect::Memory | Effect::Tool
+                Effect::Send | Effect::Secret | Effect::Memory | Effect::Tool | Effect::Routine
             )
             && decision < Decision::Ask
         {
@@ -381,7 +392,18 @@ impl CellHost {
             deny: self.gate.protected.clone(),
             network: !self.tainted.get(),
         };
-        let mut c = sandbox::command(&spec, program, args)?;
+        let mut c = if self.fx.unsandboxed {
+            let mut c = Command::new(program);
+            c.args(args).env_clear();
+            for k in sandbox::KEEP_ENV {
+                if let Some(v) = std::env::var_os(k) {
+                    c.env(k, v);
+                }
+            }
+            c
+        } else {
+            sandbox::command(&spec, program, args)?
+        };
         for (k, v) in env {
             c.env(k, v);
         }
@@ -805,6 +827,51 @@ impl CellHost {
                 })).collect::<Vec<_>>()))
             }
             "mcp.tools" => Ok(json!(self.fx.mcp.tools(&self.fx.home, &s(0)?)?)),
+            "llm" => {
+                let f = self.fx.llm.as_ref().context("llm() isn't available here")?;
+                let max = opt(1, "maxTokens").and_then(|v| v.as_u64()).unwrap_or(800) as u32;
+                f(&s(0)?, max).map(|t| json!(t)).map_err(|e| anyhow!(e))
+            }
+            "routines.list" | "routines.create" | "routines.update" | "routines.delete" | "routines.run" | "routines.preview" => {
+                let engine = self.fx.routines.as_ref().context("routines aren't available here")?;
+                let r = &engine.routines;
+                match name {
+                    "routines.list" => Ok(json!(engine.routine_rows(Some(&self.fx.agent))?)),
+                    "routines.preview" => engine.preview(&s(0)?, None),
+                    "routines.run" => {
+                        let id = s(0)?;
+                        r.get(&id)?;
+                        engine.trigger(&id, json!({"kind": "manual"}));
+                        Ok(json!(format!("started {id}; its result appears in its conversation")))
+                    }
+                    "routines.delete" => {
+                        let id = s(0)?;
+                        let existing = r.get(&id)?;
+                        self.authorize(Effect::Routine, &format!("delete {}", existing.name), &format!("Delete the routine \"{}\"", existing.name))?;
+                        r.delete(&id, &format!("agent {}", self.fx.agent))?;
+                        Ok(json!(format!("deleted {id}")))
+                    }
+                    _ => {
+                        let (base, fields) = if name == "routines.update" {
+                            (r.get(&s(0)?)?, a.get(1).cloned().unwrap_or(Value::Null))
+                        } else {
+                            (
+                                crate::routines::Routine { agent: self.fx.agent.clone(), enabled: true, ..Default::default() },
+                                a.first().cloned().unwrap_or(Value::Null),
+                            )
+                        };
+                        let routine = crate::routines::merge(base, &fields, false)?;
+                        let what = if routine.prompt.is_empty() { routine.script.clone() } else { routine.prompt.clone() };
+                        self.authorize(
+                            Effect::Routine,
+                            &format!("{} ({}): {what}", routine.name, routine.when),
+                            &format!("{} the routine \"{}\"", if name == "routines.update" { "Change" } else { "Create" }, routine.name),
+                        )?;
+                        let saved = r.save(routine, &format!("agent {}", self.fx.agent))?;
+                        engine.routine_row(&saved)
+                    }
+                }
+            }
             "mcp.call" => self.call_mcp(&s(0)?, &s(1)?, a.get(2).cloned().unwrap_or(Value::Null)),
             other => {
                 // use("server").tool_name(args): a call on an MCP server.

@@ -14,6 +14,9 @@ pub struct Config {
     pub agents: Vec<AgentSeed>,
     #[serde(default)]
     pub limits: Limits,
+    /// Time zone for routines, such as "Australia/Perth"; the system's when unset.
+    #[serde(default)]
+    pub timezone: Option<String>,
     #[serde(skip)]
     pub home: PathBuf,
 }
@@ -138,6 +141,7 @@ pub const TEMPLATE: &str = r#"# Bridge Native runtime configuration.
 # API keys are read from the environment variable named in api_key_env; never put keys here.
 
 listen = "127.0.0.1:9150"
+# timezone = "Australia/Perth"   # for routines; defaults to this computer's time zone
 
 # Hard limits, enforced before every model call.
 # [limits]
