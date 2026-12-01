@@ -940,7 +940,8 @@ test('folders group agents, persist, collapse, and pinned bots stay centred', as
   if (info.project.name === 'mobile')
     await page.getByRole('button', { name: 'Show agents' }).click();
   await expect(page.getByRole('region', { name: 'Folder Work' })).toBeAttached();
-  await page.getByRole('button', { name: 'Delete folder Work' }).click({ force: true });
+  // A forced click can land while the mobile sidebar is still sliding in; dispatch it instead.
+  await page.getByRole('button', { name: 'Delete folder Work' }).dispatchEvent('click');
   await expect(page.getByRole('region', { name: 'Folder Work' })).toHaveCount(0);
   await expect(page.locator('.bot-row', { hasText: 'Inbox Manager' })).toBeAttached();
 });
