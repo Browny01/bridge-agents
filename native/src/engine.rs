@@ -35,6 +35,7 @@ pub struct Engine {
     pub skills: Arc<Skills>,
     pub mcp: Arc<Hub>,
     pub routines: Routines,
+    pub browsers: Arc<crate::browser::Browsers>,
     pub routines_running: Mutex<std::collections::HashSet<String>>,
     running: Mutex<HashMap<String, watch::Sender<bool>>>,
 }
@@ -45,6 +46,11 @@ enum Outcome {
 }
 
 const TURN_END: [&str; 3] = ["turn.done", "turn.error", "turn.cancelled"];
+
+/// Whether the model takes images (set `vision = false` for text-only local models).
+fn provider_vision(m: &crate::config::ModelConfig) -> bool {
+    m.vision.unwrap_or(true)
+}
 
 pub fn default_workspace(agent_id: &str) -> PathBuf {
     dirs::home_dir()
@@ -59,8 +65,10 @@ impl Engine {
         let memory = Arc::new(Memory::open(&config.home)?);
         let skills = Arc::new(Skills::open(memory.root())?);
         let routines = Routines::new(memory.clone(), config.timezone.clone())?;
+        let browsers = crate::browser::Browsers::new(&config.home, config.browser.clone());
         let engine = Arc::new(Engine {
             routines,
+            browsers,
             routines_running: Mutex::new(Default::default()),
             memory,
             skills,
@@ -102,6 +110,44 @@ impl Engine {
                 .unwrap_or_default(),
             meta: existing.map(|a| a.meta).unwrap_or_else(|| json!({})),
         })
+    }
+
+    /// Loads the newest screenshots for the model and drops older ones, which stay in the
+    /// journal and can be looked at again with a new screenshot.
+    fn attach_images(&self, messages: &mut [model::Msg], vision: bool) {
+        let mut kept = 0;
+        for m in messages.iter_mut().rev() {
+            if let model::Msg::Tool {
+                content, images, ..
+            } = m
+            {
+                if images.is_empty() {
+                    continue;
+                }
+                if !vision || kept >= 2 {
+                    content.push_str(&format!(
+                        "\n[{} screenshot{} not shown: {}]",
+                        images.len(),
+                        if images.len() == 1 { "" } else { "s" },
+                        if vision {
+                            "older than the last two"
+                        } else {
+                            "this model can't see images"
+                        }
+                    ));
+                    images.clear();
+                    continue;
+                }
+                for img in images.iter_mut() {
+                    if let Ok(bytes) = self.journal.get_blob(&img.handle) {
+                        use base64::Engine as _;
+                        img.data = base64::engine::general_purpose::STANDARD.encode(bytes);
+                    }
+                }
+                images.retain(|i| !i.data.is_empty());
+                kept += 1;
+            }
+        }
     }
 
     /// An agent with its persona read from the memory repository.
@@ -338,7 +384,8 @@ impl Engine {
                 fold_seq = seq;
                 self.journal.set_fold(session, seq)?;
             }
-            let messages = context::messages(&events, fold_seq);
+            let mut messages = context::messages(&events, fold_seq);
+            self.attach_images(&mut messages, provider_vision(&model_cfg));
             self.journal.ephemeral(
                 session,
                 "turn.state",
@@ -437,7 +484,7 @@ impl Engine {
         code: String,
         cancel: &watch::Receiver<bool>,
         unsandboxed: bool,
-    ) -> Result<(cells::CellResult, String, Option<String>)> {
+    ) -> Result<(cells::CellResult, String, Option<String>, Vec<String>)> {
         let journal = self.journal.clone();
         let sid = session.to_string();
         let gate = {
@@ -477,6 +524,7 @@ impl Engine {
             routines: Some(self.clone()),
             llm: Some(llm),
             unsandboxed,
+            browser: Some(self.browsers.clone()),
         };
         let joined = tokio::task::spawn_blocking(move || {
             let host = Rc::new(CellHost::new(journal, sid, gate, fx, tainted));
@@ -485,7 +533,8 @@ impl Engine {
             let result = cells::run(&code, f, timeout, paused);
             let printed = host.printed.borrow().clone();
             let checkpoint = host.checkpoint.borrow().clone().filter(|c| !c.is_empty());
-            (result, printed, checkpoint)
+            let images = host.images.borrow().clone();
+            (result, printed, checkpoint, images)
         })
         .await?;
         Ok(joined)
@@ -566,7 +615,7 @@ impl Engine {
             "cell.start",
             json!({ "call": call.id, "code": code }),
         );
-        let (result, printed, checkpoint) = match self
+        let (result, printed, checkpoint, images) = match self
             .run_code(session, agent, &call.id, code, cancel, false)
             .await
         {
@@ -592,6 +641,9 @@ impl Engine {
             body = "(no output; use print() or return)".into();
         }
         let mut data = self.package(call, body, result.error.is_none(), result.ms);
+        if !images.is_empty() {
+            data["images"] = json!(images);
+        }
         // Offer undo only when the cell actually changed files.
         if let Some(id) = checkpoint {
             let cp = Checkpoints::new(

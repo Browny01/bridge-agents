@@ -56,6 +56,7 @@ fn default_protected(home: &Path, runtime_home: &Path) -> Vec<PathBuf> {
         "env",
         "policy.toml",
         "mcp.toml",
+        "browser",
         "snapshots",
         "service.log",
     ] {
@@ -63,6 +64,21 @@ fn default_protected(home: &Path, runtime_home: &Path) -> Vec<PathBuf> {
         v.push(path.canonicalize().unwrap_or(path));
     }
     v
+}
+
+static RUNTIME_PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+
+/// Records the port this runtime listens on, so tools can never reach it.
+pub fn set_runtime_port(port: u16) {
+    let _ = RUNTIME_PORT.set(port);
+}
+
+/// Whether a URL points at this runtime's own server (on any loopback name).
+pub fn runtime_address(url: &reqwest::Url) -> bool {
+    let Some(port) = RUNTIME_PORT.get() else {
+        return false;
+    };
+    url.port_or_known_default() == Some(*port) && crate::policy::private_url(url.as_str())
 }
 
 /// Lexically normalizes `.` and `..` without touching the filesystem.
@@ -175,6 +191,9 @@ impl Gate {
         if !matches!(url.scheme(), "http" | "https") {
             bail!("only http and https URLs are allowed");
         }
+        if runtime_address(&url) {
+            bail!("the runtime's own address is off limits");
+        }
         if !url.username().is_empty() || url.password().is_some() {
             bail!("URLs with embedded credentials are not allowed");
         }
@@ -227,6 +246,16 @@ mod tests {
         assert!(g.command("ls -la").is_ok());
         assert!(g.url("file:///etc/passwd").is_err());
         assert!(g.url("https://user:pw@example.com").is_err());
+    }
+
+    #[test]
+    fn the_runtime_port_is_off_limits() {
+        set_runtime_port(59_150);
+        let dir = tempfile::tempdir().unwrap();
+        let g = Gate::new(dir.path().to_path_buf(), &dir.path().join("runtime"));
+        assert!(g.url("http://127.0.0.1:59150/").is_err());
+        assert!(g.url("http://localhost:59150/x").is_err());
+        assert!(g.url("http://127.0.0.1:3000/").is_ok());
     }
 
     #[test]

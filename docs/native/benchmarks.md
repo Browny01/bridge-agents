@@ -65,6 +65,21 @@ Baselines marked _measured_ come from [research.md](research.md). Others are fil
 | Self-improvement                                        | —                                                                                      | Measurable gain on the personal replay suite after 4 weeks; **< 1%** of promoted changes later rolled back | After 1.0                         |
 | Cold start / per-step kernel overhead                   | Hermes, OpenClaw (Arena)                                                               | **< 200 ms** cold start; **< 20 ms** kernel overhead per step excluding model and tools                    | 1.0                               |
 
+## Measured so far
+
+Numbers from the integration tests in `native/tests/`, rerun in CI. Tokens are estimated at 4 characters per token.
+
+| What                                              | Measured                                                                                                 | Source                        |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| Fixed tokens per model call (system + `run` tool) | **1,036** with browser, memory, skills, routines, and nine MCP servers named                             | `tests/memory.rs`             |
+| Browser: long article page                        | HTML **4,508** → snapshot **727** (6.2× smaller) → diff after an action **18**                           | `tests/browser.rs`            |
+| Browser: shop page (40 products)                  | HTML **892** → snapshot **196** → diff after "Add to cart" **30**                                        | `tests/browser.rs`            |
+| Browser: screenshot (visual fallback)             | About **1,000** per image (≤ 1024 px wide, JPEG); only the last two are ever sent                        | `tests/browser.rs`            |
+| Browser: live task on Hacker News, `gpt-6-luna`   | Open → click through to the top story's comments → answer: 5 calls, 6.9k new + 21.8k cached input tokens | Manual run, 2026-12-01        |
+| Idle routines for a day                           | **0** tokens                                                                                             | `tests/routines.rs`           |
+| Routine replay after recording                    | **0** model tokens vs ~900 for the agent run                                                             | `tests/routines.rs`           |
+| Prompt-injection page trying to submit data       | Blocked without approval; nothing reached the other site                                                 | `tests/browser.rs`, `gate.rs` |
+
 ## Rules for fair comparison
 
 - Same model, provider, temperature and maximum output for every harness, where each harness allows it.

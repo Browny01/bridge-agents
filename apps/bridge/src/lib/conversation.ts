@@ -92,6 +92,7 @@ export function applyEvent(state: Conversation, event: AgentEvent): Conversation
                     50000,
                   ),
                   ...(typeof p.undo_files === 'number' ? { undoFiles: p.undo_files } : {}),
+                  ...(Array.isArray(p.images) ? { images: p.images as string[] } : {}),
                 },
               }
             : m,

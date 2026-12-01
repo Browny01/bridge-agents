@@ -96,9 +96,13 @@ async fn turn(
         ),
     )
     .unwrap();
-    if let Some(p) = policy {
-        std::fs::write(home.join("policy.toml"), p).unwrap();
-    }
+    // Test servers run on this computer; tools reach them only when a rule allows it.
+    let local = "[[rules]]\neffect = \"fetch\"\ntarget = \"http://127.0.0.1:**\"\ndecision = \"allow\"\n[[rules]]\neffect = \"fetch\"\ntarget = \"http://localhost:**\"\ndecision = \"allow\"\n";
+    std::fs::write(
+        home.join("policy.toml"),
+        format!("{}\n{local}", policy.unwrap_or("")),
+    )
+    .unwrap();
     setup(&home);
     let engine = Engine::open(Config::load(&home).unwrap()).unwrap();
     let session = engine.journal.create_session("a").unwrap().id;

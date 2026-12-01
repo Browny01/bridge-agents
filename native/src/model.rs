@@ -31,7 +31,23 @@ pub enum Msg {
     Tool {
         id: String,
         content: String,
+        /// Screenshots attached to this result (the visual fallback); usually empty.
+        images: Vec<Image>,
     },
+}
+
+/// An image for the model: base64 data, filled in from the blob store just before a call.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Image {
+    pub handle: String,
+    pub mime: String,
+    pub data: String,
+}
+
+impl Image {
+    fn data_url(&self) -> String {
+        format!("data:{};base64,{}", self.mime, self.data)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -152,7 +168,19 @@ async fn send(builder: reqwest::RequestBuilder) -> Result<reqwest::Response> {
 
 fn openai_messages(req: &Request) -> Vec<Value> {
     let mut out = vec![json!({"role": "system", "content": req.system.join("\n\n")})];
+    let mut pending: Vec<Value> = Vec::new();
+    let flush = |out: &mut Vec<Value>, pending: &mut Vec<Value>| {
+        if !pending.is_empty() {
+            let mut content =
+                vec![json!({"type": "text", "text": "Screenshot from the step above."})];
+            content.append(pending);
+            out.push(json!({"role": "user", "content": content}));
+        }
+    };
     for m in req.messages {
+        if !matches!(m, Msg::Tool { .. }) {
+            flush(&mut out, &mut pending);
+        }
         out.push(match m {
             Msg::User(t) => json!({"role": "user", "content": t}),
             Msg::Assistant { text, calls, .. } => {
@@ -165,9 +193,13 @@ fn openai_messages(req: &Request) -> Vec<Value> {
                 }
                 v
             }
-            Msg::Tool { id, content } => json!({"role": "tool", "tool_call_id": id, "content": content}),
+            Msg::Tool { id, content, images } => {
+                pending.extend(images.iter().filter(|i| !i.data.is_empty()).map(|i| json!({"type": "image_url", "image_url": {"url": i.data_url()}})));
+                json!({"role": "tool", "tool_call_id": id, "content": content})
+            }
         });
     }
+    flush(&mut out, &mut pending);
     out
 }
 
@@ -291,7 +323,19 @@ fn responses_input(req: &Request) -> Vec<Value> {
                     out.push(json!({"type": "function_call", "call_id": c.id, "name": c.name, "arguments": c.args}));
                 }
             }
-            Msg::Tool { id, content } => out.push(json!({"type": "function_call_output", "call_id": id, "output": content})),
+            Msg::Tool { id, content, images } => {
+                out.push(json!({"type": "function_call_output", "call_id": id, "output": content}));
+                let parts: Vec<Value> = images
+                    .iter()
+                    .filter(|i| !i.data.is_empty())
+                    .map(|i| json!({"type": "input_image", "image_url": i.data_url()}))
+                    .collect();
+                if !parts.is_empty() {
+                    let mut content = vec![json!({"type": "input_text", "text": "Screenshot from the step above."})];
+                    content.extend(parts);
+                    out.push(json!({"type": "message", "role": "user", "content": content}));
+                }
+            }
         }
     }
     out
@@ -456,10 +500,20 @@ fn anthropic_messages(req: &Request) -> Vec<Value> {
                     );
                 }
             }
-            Msg::Tool { id, content } => push(
-                "user",
-                json!({"type": "tool_result", "tool_use_id": id, "content": content}),
-            ),
+            Msg::Tool {
+                id,
+                content,
+                images,
+            } => {
+                let mut blocks = vec![json!({"type": "text", "text": content})];
+                blocks.extend(images.iter().filter(|i| !i.data.is_empty()).map(|i| {
+                    json!({"type": "image", "source": {"type": "base64", "media_type": i.mime, "data": i.data}})
+                }));
+                push(
+                    "user",
+                    json!({"type": "tool_result", "tool_use_id": id, "content": blocks}),
+                )
+            }
         }
     }
     // Cache everything up to the newest message, so the next call reads it from cache.
@@ -672,10 +726,12 @@ mod tests {
             Msg::Tool {
                 id: "a".into(),
                 content: "1".into(),
+                images: vec![],
             },
             Msg::Tool {
                 id: "b".into(),
                 content: "2".into(),
+                images: vec![],
             },
         ];
         let req = Request {
@@ -712,6 +768,7 @@ mod tests {
             Msg::Tool {
                 id: "c1".into(),
                 content: "1".into(),
+                images: vec![],
             },
         ];
         let req = Request {
@@ -738,5 +795,74 @@ mod tests {
         );
         assert_eq!(items[3]["call_id"], "c1");
         assert_eq!(items[4]["output"], "1");
+    }
+
+    #[test]
+    fn screenshots_reach_every_adapter_without_breaking_tool_pairing() {
+        let img = Image {
+            handle: "h:1".into(),
+            mime: "image/jpeg".into(),
+            data: "QUJD".into(),
+        };
+        let msgs = vec![
+            Msg::User("look".into()),
+            Msg::Assistant {
+                text: String::new(),
+                calls: vec![
+                    ToolCall {
+                        id: "a".into(),
+                        name: "run".into(),
+                        args: "{}".into(),
+                    },
+                    ToolCall {
+                        id: "b".into(),
+                        name: "run".into(),
+                        args: "{}".into(),
+                    },
+                ],
+                replay: vec![],
+            },
+            Msg::Tool {
+                id: "a".into(),
+                content: "shot".into(),
+                images: vec![img],
+            },
+            Msg::Tool {
+                id: "b".into(),
+                content: "2".into(),
+                images: vec![],
+            },
+        ];
+        let req = Request {
+            system: &[],
+            messages: &msgs,
+            tools: &[],
+            model: "m",
+            max_tokens: 1,
+            home: std::path::Path::new("/tmp"),
+            cache_key: "k",
+            effort: None,
+        };
+        // Chat Completions: both tool messages first, then one user message with the image.
+        let chat = openai_messages(&req);
+        let roles: Vec<&str> = chat.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(&roles[roles.len() - 3..], ["tool", "tool", "user"]);
+        assert!(
+            chat.last().unwrap()["content"][1]["image_url"]["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/jpeg;base64,QUJD")
+        );
+        // Responses: an input_image message after the call's output.
+        let resp = responses_input(&req);
+        assert!(
+            resp.iter()
+                .any(|i| i["content"][1]["type"] == "input_image")
+        );
+        // Anthropic: an image block inside the tool result.
+        let anth = anthropic_messages(&req);
+        let blocks = anth.last().unwrap()["content"].as_array().unwrap();
+        assert_eq!(blocks[0]["content"][1]["type"], "image");
+        assert_eq!(blocks[0]["content"][1]["source"]["data"], "QUJD");
     }
 }

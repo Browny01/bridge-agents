@@ -37,6 +37,7 @@ globalThis.skills = __ns("skills", ["search", "read", "list"]);
 globalThis.mcp = __ns("mcp", ["servers", "tools", "call"]);
 globalThis.routines = __ns("routines", ["list", "create", "update", "delete", "run", "preview"]);
 globalThis.llm = (...a) => __call("llm", a);
+globalThis.browser = __ns("browser", ["open", "snapshot", "act", "click", "type", "press", "select", "find", "extract", "screenshot", "tabs", "tab", "closeTab", "downloads", "close", "handoff", "trajectory", "replay", "run"]);
 globalThis.sh = (...a) => __call("sh", a);
 globalThis.py = (...a) => __call("py", a);
 globalThis.expand = (...a) => __call("expand", a);

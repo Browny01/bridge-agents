@@ -14,6 +14,9 @@ pub struct Config {
     pub agents: Vec<AgentSeed>,
     #[serde(default)]
     pub limits: Limits,
+    /// The managed browser (Chromium over CDP).
+    #[serde(default)]
+    pub browser: crate::browser::BrowserConfig,
     /// Time zone for routines, such as "Australia/Perth"; the system's when unset.
     #[serde(default)]
     pub timezone: Option<String>,
@@ -68,6 +71,9 @@ pub struct ModelConfig {
     pub context: u32,
     #[serde(default = "default_max_output")]
     pub max_output: u32,
+    /// Whether the model accepts images (screenshots from the browser's visual fallback).
+    #[serde(default)]
+    pub vision: Option<bool>,
 }
 
 #[derive(Deserialize, Clone, Debug)]

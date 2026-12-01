@@ -143,6 +143,74 @@ tomorrow at 3pm                in 2 hours                     30 7 * * *
 
 Missed runs (the computer was off) are made up if they were due within the last 12 hours.
 
+## Browser
+
+Each agent has its own Chromium profile in `~/.bridge-native/browser/<agent>/`, driven over the DevTools protocol with no Node or Playwright in between.
+
+- Sign-ins persist across restarts.
+- Agents never share logins, and cells can't read the profile.
+- The browser starts on first use, closes after 15 idle minutes (`[browser] idle_minutes`), and exits with the runtime.
+- Any Chromium-based browser works: Chromium, Chrome, Brave or Edge. Set `[browser] path` if it isn't found automatically.
+
+**What the model sees.** A snapshot is the page as short lines: interactive elements carry refs, plus headings, short text and table previews. Long lists of look-alike items collapse after 12. After an action the model gets only what changed:
+
+```text
+page: Corner Shop — https://shop.example/
+[e4] textbox "Search"
+text: Product 1
+[e6] button "Add to cart"
+…
+✓ 1 action
+changes on https://shop.example/:
++ text: Cart: 1 items
++ [e18] button "Checkout"
+- text: Cart: 0 items
+```
+
+**Acting.** `browser.act([...], {expect})` runs several actions in one step. Each one:
+
+1. waits until its element is attached, visible, enabled, steady and not covered;
+2. acts with real input events;
+3. waits for the page to settle (navigation, network, DOM).
+
+- A ref that went stale because the page re-rendered is found again by role and name.
+- Transient failures retry up to three times.
+- `expect` (url, title, text present or gone, ref visible) is checked at the end.
+- Dialogs, new tabs and downloads are reported.
+- Targets can be refs or `{text: "Sign in"}`. `help("browser")` lists every action.
+
+**Extraction.** `browser.extract` turns pages into data with no model calls: tables, links, text, a CSS selector, or `{selector, fields}`.
+
+**Visual fallback.** `browser.screenshot()` attaches a small image to the step, with refs drawn in yellow; `browser.screenshot({ref})` captures one element. `{clickAt: [x, y]}` clicks a point in the image. Only the two newest screenshots are sent to the model, and models marked `vision = false` get a note instead.
+
+**Files.**
+
+- Uploads take paths through the gate, so protected files are refused, and each upload asks before the file leaves the computer.
+- Downloads land in the workspace's `downloads/` folder.
+
+**Sign-in takeover.** `browser.handoff(reason)` opens the agent's browser as a window on this computer and shows a "Your turn" card in Bridge. Once you're done, the agent continues headless with the same session.
+
+**Security.**
+
+- Pages load only over http and https, and `fetch` rules in `policy.toml` block pages even when a link leads there.
+- Services on this computer or your network (localhost, `192.168.x.x`, `.local` and so on) need your approval, once per site per conversation, unless a rule allows them, for example `effect = "fetch"`, `target = "http://localhost:3000/**"`, `decision = "allow"` for a dev server. This keeps an injected page from steering the agent into Bridge's own web interface or your router. The runtime's own port is always refused. The same rule applies to `web.fetch` and `web.request`.
+- State-changing requests (POST, PUT, DELETE) that an agent action starts are paused at the network layer and decided by the same policy, taint and approvals as `web.request`. A request counts as action-started if it's a form submission, carries the action's user gesture, or goes to the page's own site. Once a conversation has read the web, that means one approval per site per conversation. A prompt-injected page can't submit anything without your approval.
+- Secrets typed with `secret("name")` go only to that secret's sites and are recorded as dots.
+- Background page traffic that an agent action didn't start isn't gated. Value-level taint tracking comes after 1.0.
+
+**Trajectories and selectors.**
+
+- Every action is journaled as a `browser.step`, with a description of its target (role, name, attributes, path).
+- `browser.trajectory()` returns them, and `browser.replay(steps, {params})` replays them in a fresh session by description, without the model. On a mismatch it stops, or with `fallback: "llm"` asks the model for that step only.
+- `browser.run(goal, {selector})` works toward a goal one step at a time. The selector is the agent's model (`llm`), or an external decision model configured under `[[browser.selectors]]` (`command` for stdio, or `url` for HTTP) that speaks `bridge.browser.select/1`:
+
+```text
+→ {"protocol": "bridge.browser.select/1", "goal", "url", "title", "snapshot": [lines], "history": [{actions, ok, result}], "step"}
+← {"actions": [{"click": "e12"}, …], "expect": {…}, "done": false, "answer": null}
+```
+
+`bridge browser status` shows the browser and profiles; `bridge browser forget AGENT` signs an agent out of every site.
+
 ## Importing Hermes and OpenClaw
 
 ```sh
@@ -197,6 +265,9 @@ OpenClaw maps the same way:
 | `schedule`   | Plain-English and cron schedules, time zones                                |
 | `routines`   | Routine files, watches, capsules                                            |
 | `scheduler`  | The timer loop, watch checks, script and agent runs, recordings, webhooks   |
+| `cdp`        | A small Chrome DevTools Protocol client (WebSocket, sessions, events)       |
+| `browser`    | Managed Chromium per agent: snapshots, diffs, actions, the network gate     |
+| `browser.js` | The page script: refs, snapshots, actionability, recovery, extraction       |
 | `server`     | Bridge Native Protocol: JSON-RPC over WebSocket with replay                 |
 
 ## Test

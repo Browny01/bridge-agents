@@ -59,6 +59,9 @@ pub async fn serve(engine: Arc<Engine>) -> Result<()> {
             Err(e) => return Err(e).with_context(|| format!("listen on {}", engine.config.listen)),
         }
     };
+    if let Ok(addr) = listener.local_addr() {
+        crate::gate::set_runtime_port(addr.port());
+    }
     eprintln!("bridge-native listening on ws://{}", engine.config.listen);
     loop {
         let (stream, _) = listener.accept().await?;
@@ -647,7 +650,13 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
         "routines.compile" => engine.routine_row(&engine.compile_routine(str_param(p, "id")?)?)?,
         "blobs.read" => {
             let bytes = j.get_blob(str_param(p, "handle")?)?;
-            json!({ "text": String::from_utf8_lossy(&bytes) })
+            if p["image"] == true {
+                // Screenshots for Bridge to show next to the step that took them.
+                use base64::Engine as _;
+                json!({ "dataUrl": format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes)) })
+            } else {
+                json!({ "text": String::from_utf8_lossy(&bytes) })
+            }
         }
         other => bail!("unknown method `{other}`"),
     })

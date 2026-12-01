@@ -29,6 +29,7 @@ import {
   SlidersHorizontal,
   ShieldCheck,
   Send,
+  Hand,
   Undo2,
   Square,
   Users,
@@ -132,6 +133,9 @@ const Message = memo(function Message({
         </summary>
         <div className="tool-detail-heading">Execution details</div>
         <pre>{message.tool?.detail ?? message.content}</pre>
+        {message.tool?.images?.map((h) => (
+          <StepImage key={h} handle={h} />
+        ))}
       </details>
       {!!message.tool?.undoFiles && (
         <UndoFiles toolId={message.tool.id} files={message.tool.undoFiles} />
@@ -209,6 +213,22 @@ function PeerStrip() {
       ))}
     </div>
   );
+}
+/** A screenshot a step took (the browser's visual fallback), loaded when the step is opened. */
+function StepImage({ handle }: { handle: string }) {
+  const provider = useBridge((s) => s.provider);
+  const [src, setSrc] = useState('');
+  useEffect(() => {
+    let live = true;
+    provider?.image?.(handle).then(
+      (u) => live && setSrc(u),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [provider, handle]);
+  return src ? <img className="step-image" src={src} alt="What the agent saw" /> : null;
 }
 function money(n: number) {
   return n > 0 && n < 0.01 ? '<$0.01' : `$${n.toFixed(2)}`;
@@ -306,6 +326,8 @@ const CHOICE_LABELS: Record<string, string> = {
   always: 'Always allow',
   deny: 'Deny',
   send: 'Send now',
+  done: "I'm done",
+  cancel: 'Cancel',
   undo: 'Undo',
 };
 function ApprovalCard({ approval }: { approval: Approval }) {
@@ -342,15 +364,23 @@ function ApprovalCard({ approval }: { approval: Approval }) {
   return (
     <div className={`approval ${sending ? 'approval-send' : ''}`}>
       <div>
-        {sending ? <Send size={17} /> : <ShieldCheck size={18} />}
+        {sending ? (
+          <Send size={17} />
+        ) : approval.kind === 'takeover' ? (
+          <Hand size={17} />
+        ) : (
+          <ShieldCheck size={18} />
+        )}
         <strong>
-          {sending
-            ? left === undefined
-              ? 'Sending soon'
-              : left > 0
-                ? `Sending in ${left}s`
-                : 'Sending…'
-            : 'Permission needed'}
+          {approval.kind === 'takeover'
+            ? 'Your turn'
+            : sending
+              ? left === undefined
+                ? 'Sending soon'
+                : left > 0
+                  ? `Sending in ${left}s`
+                  : 'Sending…'
+              : 'Permission needed'}
         </strong>
       </div>
       <p>{approval.description}</p>
@@ -362,7 +392,7 @@ function ApprovalCard({ approval }: { approval: Approval }) {
           <Button
             key={choice}
             disabled={busy}
-            variant={choice === 'deny' || choice === 'undo' ? 'secondary' : 'primary'}
+            variant={['deny', 'undo', 'cancel'].includes(choice) ? 'secondary' : 'primary'}
             onClick={() => void answer(choice)}
           >
             {CHOICE_LABELS[choice] ?? choice}
@@ -389,7 +419,10 @@ export function Chat() {
     () =>
       (conversation?.messages ?? EMPTY_MESSAGES).filter(
         (m) =>
-          (prefs.showToolActivity || m.role !== 'tool' || !!m.tool?.undoFiles) &&
+          (prefs.showToolActivity ||
+            m.role !== 'tool' ||
+            !!m.tool?.undoFiles ||
+            !!m.tool?.images?.length) &&
           (prefs.streaming || !conversation?.running || !m.id.startsWith('stream-')),
       ),
     [conversation?.messages, conversation?.running, prefs.showToolActivity, prefs.streaming],

@@ -31,6 +31,7 @@ fn rig() -> Rig {
         ),
     )
     .unwrap();
+    std::fs::write(home.join("policy.toml"), "[[rules]]\neffect = \"fetch\"\ntarget = \"http://127.0.0.1:**\"\ndecision = \"allow\"\n[[rules]]\neffect = \"fetch\"\ntarget = \"http://localhost:**\"\ndecision = \"allow\"\n").unwrap();
     let engine = Engine::open(Config::load(&home).unwrap()).unwrap();
     Rig {
         engine,

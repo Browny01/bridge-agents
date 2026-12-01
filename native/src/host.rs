@@ -13,12 +13,12 @@ use crate::secrets::{self, Vault};
 use crate::skills::Skills;
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
@@ -43,70 +43,35 @@ pub struct Effects {
     pub llm: Option<LlmFn>,
     /// A trusted routine script of yours: shell commands skip the OS sandbox.
     pub unsandboxed: bool,
+    /// The managed browsers (one per agent).
+    pub browser: Option<Arc<crate::browser::Browsers>>,
 }
 
 /// One model call from inside a cell: `(prompt, max_tokens) -> text`.
 pub type LlmFn = Arc<dyn Fn(&str, u32) -> Result<String, String> + Send + Sync>;
 
-pub struct CellHost {
-    pub journal: Arc<Journal>,
+/// Everything needed to decide an effect: policy, taint and approvals. Thread-safe, so the
+/// browser's network layer asks the same questions as cells do.
+#[derive(Clone)]
+pub struct Gatekeeper {
+    pub home: PathBuf,
+    pub agent: String,
     pub session: String,
-    pub gate: Gate,
-    pub printed: RefCell<String>,
-    pub fx: Effects,
-    /// Untrusted content (web pages, search results, responses) has entered this conversation.
-    pub tainted: Cell<bool>,
-    /// The checkpoint taken before this cell's first change, if any.
-    pub checkpoint: RefCell<Option<String>>,
-    vault: RefCell<Option<Vault>>,
-    http: reqwest::blocking::Client,
+    pub journal: Arc<Journal>,
+    pub approvals: Arc<Approvals>,
+    pub cancel: watch::Receiver<bool>,
+    pub paused: Arc<AtomicU64>,
+    pub tainted: Arc<AtomicBool>,
 }
 
-pub const API_INDEX: &str = r#"fs.read(path, {from?, lines?}) → string            fs.write(path, text)            fs.edit(path, old, new, {all?}) → string
-fs.list(dir?) → string[]                            fs.find(glob, {path?}) → string[]   fs.grep(regex, {path?, glob?}) → {file,line,text}[]
-sh(cmd, {cwd?, timeout?, env?}) → {code, out, err}  py(code) → {code, out, err}     web.search(query) → {title,url,snippet}[]
-web.fetch(url) → {status, url, title, text}         web.request({url, method?, headers?, body?, json?}) → {status, body}
-secret(name) → placeholder usable in web.request headers/body and sh env; the value is never visible
-memory.search(query) → {subject,text,shared}[]   memory.read(subject) → string|null   memory.forget(subject)
-memory.save(subject, text, {shared?}) (replaces that subject)   memory.profile() → user.md   memory.profile(text) (replaces it)
-skills.search(query) → {name,description}[]   skills.read(name) → {dir, instructions, files} (run its scripts from dir)
-mcp.tools(server) → {name,params,description}[]   then call one: use("github").create_issue({title: "x"}) or mcp.call(server, tool, args)
-py(code, {deps?}) installs deps with uv when given
-routines.create({name, when, prompt?, script?, watch?}) runs work later or on change ("every weekday at 9am", "every 30 minutes", "tomorrow at 3pm", cron); watch: {url} | {file} | {check: "js returning something to fire"} | {webhook: true}
-routines.list() · routines.update(id, fields) · routines.delete(id) · routines.run(id) · routines.preview(when)
-llm(prompt, {maxTokens?}) → string: one model call, for judgement inside routine scripts
-expand(handle, {from?, lines?}) → string            store(key, value) / load(key)  (kept for this conversation)
-help(name?) → string        print(...values)
-Writes are checkpointed (the user can undo them). POST/PUT/DELETE requests may wait for the user's approval or an undo window."#;
-
-impl CellHost {
-    pub fn new(
-        journal: Arc<Journal>,
-        session: String,
-        gate: Gate,
-        fx: Effects,
-        tainted: bool,
-    ) -> CellHost {
-        let http = reqwest::blocking::Client::builder()
-            .user_agent("Mozilla/5.0 (compatible; bridge-native)")
-            .timeout(Duration::from_secs(30))
-            .build()
-            .expect("http client");
-        CellHost {
-            journal,
-            session,
-            gate,
-            printed: RefCell::new(String::new()),
-            fx,
-            tainted: Cell::new(tainted),
-            checkpoint: RefCell::new(None),
-            vault: RefCell::new(None),
-            http,
-        }
+impl Gatekeeper {
+    pub fn is_tainted(&self) -> bool {
+        self.tainted.load(Ordering::SeqCst)
     }
 
-    fn taint(&self, source: &str) {
-        if !self.tainted.replace(true) {
+    /// Marks the conversation as having read untrusted content (journaled once).
+    pub fn taint(&self, source: &str) {
+        if !self.tainted.swap(true, Ordering::SeqCst) {
             let _ = self.journal.append(
                 &self.session,
                 "session.tainted",
@@ -115,35 +80,16 @@ impl CellHost {
         }
     }
 
-    fn vault(&self) -> Result<Vault> {
-        if self.vault.borrow().is_none() {
-            *self.vault.borrow_mut() = Some(secrets::load(&self.fx.home)?);
-        }
-        Ok(self.vault.borrow().clone().unwrap_or_default())
-    }
-
-    /// Takes the pre-change checkpoint the first time this cell changes anything.
-    fn checkpoint(&self) {
-        if self.checkpoint.borrow().is_some() {
-            return;
-        }
-        let cp = Checkpoints::new(&self.fx.home, &self.fx.agent, &self.gate.workspace);
-        let id = cp
-            .take(&format!("before {}", self.fx.call))
-            .unwrap_or_default();
-        *self.checkpoint.borrow_mut() = Some(id);
-    }
-
     /// The policy decision for an effect, after taint and your approvals. Errors mean "refused".
-    fn authorize(&self, effect: Effect, target: &str, title: &str) -> Result<Decision> {
-        let policy = match Policy::load(&self.fx.home) {
+    pub fn authorize(&self, effect: Effect, target: &str, title: &str) -> Result<Decision> {
+        let policy = match Policy::load(&self.home) {
             Ok(p) => p,
             Err(_) if effect == Effect::Read => return Ok(Decision::Allow),
             Err(e) => bail!("{e:#}. Only reads are allowed until policy.toml is fixed."),
         };
-        let mut decision = policy.decide(&self.fx.agent, effect, target);
+        let mut decision = policy.decide(&self.agent, effect, target);
         let mut reason = String::new();
-        let tainted = self.tainted.get();
+        let tainted = self.is_tainted();
         if tainted
             && matches!(
                 effect,
@@ -166,7 +112,13 @@ impl CellHost {
             Decision::Allow | Decision::Undo => Ok(decision),
             Decision::Deny => bail!("refused by policy.toml: {} {target}", effect.name()),
             Decision::Ask => {
-                let grant = format!("grant:{}:{target}", effect.name());
+                // A fetch approval covers the whole site for this conversation.
+                let scope = if effect == Effect::Fetch {
+                    crate::browser::origin_of(target)
+                } else {
+                    target.to_string()
+                };
+                let grant = format!("grant:{}:{scope}", effect.name());
                 if self.journal.kv_get(&self.session, &grant)?.as_bool() == Some(true) {
                     return Ok(Decision::Allow);
                 }
@@ -176,15 +128,15 @@ impl CellHost {
                 } else {
                     &["once", "session", "deny"]
                 };
-                let choice = self.fx.approvals.wait(Wait {
+                let choice = self.approvals.wait(Wait {
                     journal: &self.journal,
                     session: &self.session,
                     card: json!({ "kind": "approval", "effect": effect.name(), "title": title, "target": target, "reason": reason }),
                     choices,
                     timeout: Duration::from_secs(policy.defaults.approval_minutes * 60),
                     on_timeout: "deny",
-                    cancel: &self.fx.cancel,
-                    paused: &self.fx.paused,
+                    cancel: &self.cancel,
+                    paused: &self.paused,
                 })?;
                 match choice.as_str() {
                     "once" => Ok(Decision::Allow),
@@ -193,7 +145,7 @@ impl CellHost {
                         Ok(Decision::Allow)
                     }
                     "always" => {
-                        crate::policy::append_grant(&self.fx.home, &self.fx.agent, effect, target)?;
+                        crate::policy::append_grant(&self.home, &self.agent, effect, target)?;
                         Ok(Decision::Allow)
                     }
                     "cancelled" => bail!("the turn was stopped"),
@@ -204,6 +156,120 @@ impl CellHost {
                 }
             }
         }
+    }
+}
+
+pub struct CellHost {
+    pub journal: Arc<Journal>,
+    pub session: String,
+    pub gate: Gate,
+    pub printed: RefCell<String>,
+    pub fx: Effects,
+    /// Untrusted content (web pages, search results, responses) has entered this conversation.
+    pub gk: Gatekeeper,
+    /// The checkpoint taken before this cell's first change, if any.
+    pub checkpoint: RefCell<Option<String>>,
+    /// Screenshots to show the model with this cell's result (blob handles).
+    pub images: RefCell<Vec<String>>,
+    vault: RefCell<Option<Vault>>,
+    http: reqwest::blocking::Client,
+}
+
+/// Read on demand with help("browser"), so the prompt stays small.
+pub const BROWSER_HELP: &str = r#"browser.open(url, {newTab?}) → {view}: the page as lines; elements you can use have refs: [e12] button "Sign in"
+browser.snapshot({full?, tab?}) → {view} · browser.find(text) → {ref, role, name} (by name, placeholder or title)
+browser.act(actions, {expect?, tab?}) → {ok, view}: runs the actions in order, waiting for each element to be ready; view shows only what changed
+  actions: {click: ref} {dblclick: ref} {hover: ref} {type: [ref, text], submit?: true, append?: true} {select: [ref, option]}
+           {check: ref} {uncheck: ref} {press: "Enter" | "Control+a"} {upload: [ref, path]} {goto: url} {back: true}
+           {scroll: "down" | "up" | ref} {wait: ms} {waitFor: "text"} {dialog: "accept" | "dismiss", text?} {clickAt: [x, y]}
+  a ref can also be {text: "Sign in"}; expect: {url?, title?, text?, gone?, visible?} is checked after the actions
+browser.click(ref) · browser.type(ref, text, {submit?}) · browser.press(key) · browser.select(ref, option)
+browser.extract("table" | "links" | "text" | ref | css | {selector, fields: {name: ".title", link: "a@href"}}) → data
+browser.screenshot({ref?, marks?}) → shows you the page or one element (refs drawn in yellow); use only when the snapshot isn't enough; then {clickAt: [x, y]} in image pixels
+browser.tabs() · browser.tab(n) · browser.closeTab(n) · browser.downloads() (saved in the workspace's downloads/) · browser.close()
+browser.handoff(reason): the user takes over (sign-in, 2FA, captcha), then hands back
+browser.trajectory() → this conversation's steps · browser.replay(steps, {params?, fallback?: "llm"}) replays them without the model
+browser.run(goal, {selector?: "llm" | name, maxSteps?}) → works toward a goal one step at a time with an action selector
+Typing secret("name") works only on the secret's own sites. Submitting forms asks the user once per site after reading web content."#;
+
+pub const API_INDEX: &str = r#"fs.read(path, {from?, lines?}) → string            fs.write(path, text)            fs.edit(path, old, new, {all?}) → string
+fs.list(dir?) → string[]                            fs.find(glob, {path?}) → string[]   fs.grep(regex, {path?, glob?}) → {file,line,text}[]
+sh(cmd, {cwd?, timeout?, env?}) → {code, out, err}  py(code) → {code, out, err}     web.search(query) → {title,url,snippet}[]
+web.fetch(url) → {status, url, title, text}         web.request({url, method?, headers?, body?, json?}) → {status, body}
+secret(name) → placeholder usable in web.request headers/body and sh env; the value is never visible
+memory.search(query) → {subject,text,shared}[]   memory.read(subject) → string|null   memory.forget(subject)
+memory.save(subject, text, {shared?}) (replaces that subject)   memory.profile() → user.md   memory.profile(text) (replaces it)
+skills.search(query) → {name,description}[]   skills.read(name) → {dir, instructions, files} (run its scripts from dir)
+mcp.tools(server) → {name,params,description}[]   then call one: use("github").create_issue({title: "x"}) or mcp.call(server, tool, args)
+py(code, {deps?}) installs deps with uv when given
+routines.create({name, when, prompt?, script?, watch?}) runs work later or on change ("every weekday at 9am", "every 30 minutes", "tomorrow at 3pm", cron); watch: {url} | {file} | {check: "js returning something to fire"} | {webhook: true}
+routines.list() · routines.update(id, fields) · routines.delete(id) · routines.run(id) · routines.preview(when)
+llm(prompt, {maxTokens?}) → string: one model call, for judgement inside routine scripts
+browser.open(url) → {view}: page snapshot with refs like [e12] · browser.act([{click: "e12"}, {type: ["e4", "text"]}], {expect}) → {ok, view: changes} · help("browser") for all actions
+Writes are checkpointed (the user can undo them). POST/PUT/DELETE requests may wait for the user's approval or an undo window."#;
+
+impl CellHost {
+    pub fn new(
+        journal: Arc<Journal>,
+        session: String,
+        gate: Gate,
+        fx: Effects,
+        tainted: bool,
+    ) -> CellHost {
+        let http = reqwest::blocking::Client::builder()
+            .user_agent("Mozilla/5.0 (compatible; bridge-native)")
+            .timeout(Duration::from_secs(30))
+            .build()
+            .expect("http client");
+        let gk = Gatekeeper {
+            home: fx.home.clone(),
+            agent: fx.agent.clone(),
+            session: session.clone(),
+            journal: journal.clone(),
+            approvals: fx.approvals.clone(),
+            cancel: fx.cancel.clone(),
+            paused: fx.paused.clone(),
+            tainted: Arc::new(AtomicBool::new(tainted)),
+        };
+        CellHost {
+            journal,
+            session,
+            gate,
+            printed: RefCell::new(String::new()),
+            fx,
+            gk,
+            checkpoint: RefCell::new(None),
+            images: RefCell::new(Vec::new()),
+            vault: RefCell::new(None),
+            http,
+        }
+    }
+
+    fn taint(&self, source: &str) {
+        self.gk.taint(source);
+    }
+
+    fn vault(&self) -> Result<Vault> {
+        if self.vault.borrow().is_none() {
+            *self.vault.borrow_mut() = Some(secrets::load(&self.fx.home)?);
+        }
+        Ok(self.vault.borrow().clone().unwrap_or_default())
+    }
+
+    /// Takes the pre-change checkpoint the first time this cell changes anything.
+    fn checkpoint(&self) {
+        if self.checkpoint.borrow().is_some() {
+            return;
+        }
+        let cp = Checkpoints::new(&self.fx.home, &self.fx.agent, &self.gate.workspace);
+        let id = cp
+            .take(&format!("before {}", self.fx.call))
+            .unwrap_or_default();
+        *self.checkpoint.borrow_mut() = Some(id);
+    }
+
+    fn authorize(&self, effect: Effect, target: &str, title: &str) -> Result<Decision> {
+        self.gk.authorize(effect, target, title)
     }
 
     /// Swaps secret placeholders for real values where the secret may go (`host`, or the shell).
@@ -357,6 +423,477 @@ impl CellHost {
         result
     }
 
+    /// Runs async browser work from this cell's thread.
+    fn block<T>(&self, f: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+        tokio::runtime::Handle::current().block_on(f)
+    }
+
+    fn browser_for(&self) -> Result<Arc<crate::browser::AgentBrowser>> {
+        let b = self
+            .fx
+            .browser
+            .clone()
+            .context("the browser isn't available here")?;
+        let workspace = self.gate.workspace.clone();
+        let agent = self.fx.agent.clone();
+        self.block(async move { b.get(&agent, &workspace).await })
+    }
+
+    /// Checks a page address with the gate and the fetch policy; marks the conversation as
+    /// having read web content.
+    fn browse_url(&self, raw: &str) -> Result<String> {
+        let url = self.gate.url(raw)?;
+        let title = if crate::policy::private_url(url.as_str()) {
+            format!(
+                "Open {} (a service on this computer or network)",
+                crate::browser::origin_of(url.as_str())
+            )
+        } else {
+            "Open a web page".to_string()
+        };
+        self.authorize(Effect::Fetch, url.as_str(), &title)?;
+        self.taint(url.as_str());
+        Ok(url.to_string())
+    }
+
+    fn browser(&self, name: &str, a: &[Value]) -> Result<Value> {
+        let arg = |i: usize| a.get(i).cloned().unwrap_or(Value::Null);
+        let tab = |i: usize| arg(i)["tab"].as_u64().map(|t| t as u32);
+        let b = self.browser_for()?;
+        let tabs_count = || b.tabs().len();
+        match name {
+            "browser.open" => {
+                let url = self.browse_url(arg(0).as_str().context("browser.open(url)")?)?;
+                if arg(1)["newTab"] == true {
+                    self.block(b.new_tab())?;
+                }
+                let gk = self.gk.clone();
+                let r = self.block(b.goto(tab(1), &url, &gk))?;
+                // A fresh page: show it whole (diffs come after actions).
+                let snap = self.block(b.snapshot(None, false))?;
+                let current = b
+                    .tabs()
+                    .iter()
+                    .find(|t| t["current"] == true)
+                    .and_then(|t| t["tab"].as_u64())
+                    .unwrap_or(1) as u32;
+                let mut out = r.json();
+                out["view"] = json!(snap.view(current, tabs_count()));
+                if !r.blocked.is_empty() || r.failed.is_some() {
+                    out["view"] = json!(format!(
+                        "{}\n{}",
+                        r.view(),
+                        snap.view(current, tabs_count())
+                    ));
+                }
+                Ok(out)
+            }
+            "browser.snapshot" => {
+                let snap = self.block(b.snapshot(tab(0), arg(0)["full"] == true))?;
+                let current = tab(0).unwrap_or_else(|| {
+                    b.tabs()
+                        .iter()
+                        .find(|t| t["current"] == true)
+                        .and_then(|t| t["tab"].as_u64())
+                        .unwrap_or(1) as u32
+                });
+                Ok(
+                    json!({ "url": snap.url, "title": snap.title, "view": snap.view(current, tabs_count()) }),
+                )
+            }
+            "browser.act" | "browser.click" | "browser.type" | "browser.press"
+            | "browser.select" => {
+                let (actions, opts) = match name {
+                    "browser.act" => (arg(0), arg(1)),
+                    "browser.click" => (json!([{ "click": arg(0) }]), arg(1)),
+                    "browser.type" => {
+                        let mut act = json!({ "type": [arg(0), arg(1)] });
+                        if arg(2)["submit"] == true {
+                            act["submit"] = json!(true);
+                        }
+                        (json!([act]), arg(2))
+                    }
+                    "browser.press" => (json!([{ "press": arg(0) }]), arg(1)),
+                    _ => (json!([{ "select": [arg(0), arg(1)] }]), arg(2)),
+                };
+                let mut actions: Vec<Value> = match actions {
+                    Value::Array(a) => a,
+                    v if v.is_object() => vec![v],
+                    _ => bail!("browser.act takes a list of actions, such as [{{click: \"e12\"}}]"),
+                };
+                let page = b.current_url(tab(1));
+                let host = reqwest::Url::parse(&page)
+                    .ok()
+                    .and_then(|u| u.host_str().map(String::from))
+                    .unwrap_or_default();
+                // Check everything that needs a decision before anything runs.
+                for act in actions.iter_mut() {
+                    if let Some(u) = act["goto"].as_str() {
+                        let url = self.browse_url(u)?;
+                        act["goto"] = json!(url);
+                    }
+                    if let Some(up) = act.get("upload").cloned() {
+                        let (target, files) = match &up {
+                            Value::Array(p) if p.len() >= 2 => (p[0].clone(), p[1].clone()),
+                            t => (t.clone(), act["files"].clone()),
+                        };
+                        let files: Vec<String> = match files {
+                            Value::String(f) => vec![f],
+                            Value::Array(f) => f
+                                .iter()
+                                .filter_map(|x| x.as_str().map(String::from))
+                                .collect(),
+                            _ => bail!("upload needs a file path"),
+                        };
+                        let mut real = Vec::new();
+                        for f in files {
+                            let p = self.gate.read_path(&f)?;
+                            self.authorize(
+                                Effect::Read,
+                                &p.to_string_lossy(),
+                                "Read a file to upload",
+                            )?;
+                            self.authorize(
+                                Effect::Send,
+                                &format!(
+                                    "upload {} to {}",
+                                    p.display(),
+                                    crate::browser::origin_of(&page)
+                                ),
+                                &format!(
+                                    "Upload {} to {host}",
+                                    p.file_name()
+                                        .map(|n| n.to_string_lossy().to_string())
+                                        .unwrap_or_default()
+                                ),
+                            )?;
+                            real.push(p.to_string_lossy().to_string());
+                        }
+                        act["upload"] = json!([target, real]);
+                    }
+                    if let Some(t) = act.get("type").or(act.get("fill")).cloned() {
+                        let (target, text) = match &t {
+                            Value::Array(p) if p.len() >= 2 => (p[0].clone(), p[1].clone()),
+                            t => (t.clone(), act["text"].clone()),
+                        };
+                        if let Some(text) = text.as_str()
+                            && !secrets::referenced(text).is_empty()
+                        {
+                            let real = self.with_secrets(text, Some(&host))?;
+                            act["recordAs"] = json!(text);
+                            act["secret"] = json!(true);
+                            act["type"] = json!([target, real]);
+                            if let Some(o) = act.as_object_mut() {
+                                o.remove("fill");
+                            }
+                        }
+                    }
+                }
+                self.checkpoint(); // downloads land in the workspace
+                let gk = self.gk.clone();
+                let expect = opts["expect"].clone();
+                let r = self.block(b.act(tab(1), &actions, &expect, &gk))?;
+                if r.navigated {
+                    self.taint(&r.url);
+                }
+                Ok(r.json())
+            }
+            "browser.find" => {
+                self.block(b.find(tab(1), arg(0).as_str().context("browser.find(text)")?))
+            }
+            "browser.extract" => self.block(b.extract(tab(1), &arg(0))),
+            "browser.screenshot" => {
+                let r = arg(0)["ref"].as_str().map(String::from);
+                let marks = arg(0)["marks"] != false;
+                let (bytes, w, h, scale) = self.block(b.screenshot(tab(0), r.as_deref(), marks))?;
+                let handle = self.journal.put_blob(&bytes, "screenshot")?;
+                self.images.borrow_mut().push(handle.clone());
+                Ok(
+                    json!({ "image": handle, "width": w, "height": h, "scale": scale, "note": "attached for you to look at; refs are drawn in yellow; click a point with {clickAt: [x, y]} in this image's pixels" }),
+                )
+            }
+            "browser.tabs" => Ok(json!(b.tabs())),
+            "browser.tab" => {
+                let t = arg(0).as_u64().context("browser.tab(number)")? as u32;
+                b.switch(t)?;
+                let snap = self.block(b.snapshot(Some(t), false))?;
+                Ok(json!({ "view": snap.view(t, tabs_count()) }))
+            }
+            "browser.closeTab" => {
+                let t = arg(0).as_u64().context("browser.closeTab(number)")? as u32;
+                self.block(b.close_tab(t))?;
+                Ok(json!(b.tabs()))
+            }
+            "browser.downloads" => Ok(json!(
+                b.downloads()
+                    .iter()
+                    .map(|d| {
+                        let mut d = d.clone();
+                        d["path"] = json!(b.downloads_dir.join(d["file"].as_str().unwrap_or("")));
+                        d
+                    })
+                    .collect::<Vec<_>>()
+            )),
+            "browser.close" => {
+                let browsers = self.fx.browser.clone().context("no browser")?;
+                let agent = self.fx.agent.clone();
+                Ok(json!(
+                    self.block(async move { Ok(browsers.close(&agent).await) })?
+                ))
+            }
+            "browser.handoff" => self.handoff(&b, arg(0).as_str().unwrap_or("Please sign in.")),
+            "browser.trajectory" => Ok(json!(self.trajectory()?)),
+            "browser.replay" => self.replay(&b, &arg(0), &arg(1)),
+            "browser.run" => {
+                self.run_goal(&b, arg(0).as_str().context("browser.run(goal)")?, &arg(1))
+            }
+            other => bail!("unknown function `{other}`; call help(\"browser\")"),
+        }
+    }
+
+    /// Hands the browser to the user (for sign-ins, 2FA, captchas): it opens as a window on
+    /// this computer, the user does what's needed, then taps Done in Bridge.
+    fn handoff(&self, b: &Arc<crate::browser::AgentBrowser>, reason: &str) -> Result<Value> {
+        let browsers = self.fx.browser.clone().context("no browser")?;
+        let (agent, ws) = (self.fx.agent.clone(), self.gate.workspace.clone());
+        let url = b.current_url(None);
+        {
+            let (browsers, agent, ws) = (browsers.clone(), agent.clone(), ws.clone());
+            self.block(async move { browsers.relaunch(&agent, &ws, true).await.map(|_| ()) })?;
+        }
+        let choice = self.fx.approvals.wait(Wait {
+            journal: &self.journal,
+            session: &self.session,
+            card: json!({ "kind": "takeover", "effect": "browser", "title": reason, "target": url, "reason": "The agent's browser is open in a window on your computer. Do what's needed there, then tap Done." }),
+            choices: &["done", "cancel"],
+            timeout: Duration::from_secs(30 * 60),
+            on_timeout: "cancel",
+            cancel: &self.fx.cancel,
+            paused: &self.fx.paused,
+        });
+        let back = self.block(async move { browsers.relaunch(&agent, &ws, false).await });
+        let choice = choice?;
+        let b = back?;
+        if choice != "done" {
+            bail!("the user didn't finish ({choice}); ask them what to do");
+        }
+        let snap = self.block(b.snapshot(None, false))?;
+        Ok(json!({ "ok": true, "view": snap.view(1, b.tabs().len()) }))
+    }
+
+    /// This conversation's browser steps, for replay and learning.
+    fn trajectory(&self) -> Result<Vec<Value>> {
+        Ok(self
+            .journal
+            .session_events(&self.session)?
+            .into_iter()
+            .filter(|e| e.kind == "browser.step" && e.data["ok"] == true)
+            .map(|e| json!({ "url": e.data["url"], "action": e.data["action"], "urlAfter": e.data["urlAfter"] }))
+            .collect())
+    }
+
+    /// Replays recorded steps without the model, finding each element again by its
+    /// description. On a mismatch it stops (or asks the model for just that step).
+    fn replay(
+        &self,
+        b: &Arc<crate::browser::AgentBrowser>,
+        steps: &Value,
+        opts: &Value,
+    ) -> Result<Value> {
+        let steps = steps
+            .as_array()
+            .context("browser.replay(steps) takes browser.trajectory() output")?;
+        let params = opts["params"].as_object().cloned().unwrap_or_default();
+        let fill = |s: &str| {
+            let mut out = s.to_string();
+            for (k, v) in &params {
+                out = out.replace(
+                    &format!("{{{{{k}}}}}"),
+                    v.as_str().unwrap_or(&v.to_string()),
+                );
+            }
+            out
+        };
+        let mut done = 0;
+        for (i, step) in steps.iter().enumerate() {
+            let mut action = step["action"].clone();
+            // Target by description, not by ref: refs differ between visits.
+            if let Some(obj) = action.as_object_mut() {
+                let target = obj.remove("target");
+                for verb in [
+                    "click", "dblclick", "hover", "type", "fill", "select", "check", "uncheck",
+                    "upload", "focus", "scroll",
+                ] {
+                    if obj.contains_key(verb)
+                        && let Some(t) = &target
+                    {
+                        let value = obj.remove("value").unwrap_or(Value::Null);
+                        let value = match value {
+                            Value::String(s) => json!(fill(&s)),
+                            v => v,
+                        };
+                        let d = json!({"role": t["role"], "name": t["name"], "id": t["id"], "attr": t["attr"], "path": t["path"], "placeholder": t["placeholder"]});
+                        obj.insert(
+                            verb.to_string(),
+                            if value.is_null() {
+                                d
+                            } else {
+                                json!([d, value])
+                            },
+                        );
+                    }
+                }
+                if let Some(u) = obj.get("goto").and_then(|u| u.as_str()).map(fill) {
+                    obj.insert("goto".into(), json!(u));
+                }
+            }
+            let mut expect = json!({});
+            if let Some(after) = step["urlAfter"].as_str()
+                && step["url"] != step["urlAfter"]
+            {
+                expect["url"] = json!(after.split('?').next().unwrap_or(after));
+            }
+            let r = self.browser("browser.act", &[json!([action]), json!({"expect": expect})])?;
+            if r["ok"] != true {
+                if opts["fallback"] == "llm" {
+                    let goal = format!(
+                        "Recover a replayed step that no longer matches the page. The step was: {}",
+                        step["action"]
+                    );
+                    let fixed = self.run_goal(b, &goal, &json!({"maxSteps": 3}))?;
+                    if fixed["done"] == true {
+                        done += 1;
+                        continue;
+                    }
+                }
+                return Ok(
+                    json!({ "ok": false, "done": done, "divergedAt": i, "step": step, "view": r["view"] }),
+                );
+            }
+            done += 1;
+        }
+        let snap = self.block(b.snapshot(None, false))?;
+        Ok(json!({ "ok": true, "done": done, "view": snap.view(1, b.tabs().len()) }))
+    }
+
+    /// Works toward a goal step by step with an action selector: the agent's model (one short
+    /// call per step), or an external decision model named in runtime.toml.
+    fn run_goal(
+        &self,
+        b: &Arc<crate::browser::AgentBrowser>,
+        goal: &str,
+        opts: &Value,
+    ) -> Result<Value> {
+        let max = opts["maxSteps"].as_u64().unwrap_or(12).min(40);
+        let selector = opts["selector"].as_str().unwrap_or("llm").to_string();
+        let mut history: Vec<Value> = Vec::new();
+        for step in 0..max {
+            let snap = self.block(b.snapshot(None, false))?;
+            let view = snap.view(1, b.tabs().len());
+            let request = json!({
+                "protocol": "bridge.browser.select/1",
+                "goal": goal,
+                "url": snap.url,
+                "title": snap.title,
+                "snapshot": snap.lines,
+                "history": history,
+                "step": step,
+            });
+            let decision = self.select_actions(&selector, &request, &view)?;
+            if decision["done"] == true {
+                return Ok(
+                    json!({ "done": true, "answer": decision["answer"], "steps": history.len(), "view": view }),
+                );
+            }
+            let actions = decision["actions"].clone();
+            if !actions.is_array() || actions.as_array().is_some_and(|a| a.is_empty()) {
+                return Ok(
+                    json!({ "done": false, "reason": "the selector returned no actions", "steps": history.len(), "view": view }),
+                );
+            }
+            let r = self.browser(
+                "browser.act",
+                &[actions.clone(), json!({"expect": decision["expect"]})],
+            )?;
+            history.push(json!({ "actions": actions, "ok": r["ok"], "result": r["view"].as_str().unwrap_or("").chars().take(600).collect::<String>() }));
+        }
+        let snap = self.block(b.snapshot(None, false))?;
+        Ok(
+            json!({ "done": false, "reason": format!("stopped after {max} steps"), "steps": history.len(), "view": snap.view(1, b.tabs().len()) }),
+        )
+    }
+
+    /// The action-selection interface: `llm` (the agent's model), or a selector from
+    /// runtime.toml ([[browser.selectors]]) speaking `bridge.browser.select/1` over stdio or HTTP.
+    fn select_actions(&self, selector: &str, request: &Value, view: &str) -> Result<Value> {
+        if selector == "llm" {
+            let f = self
+                .fx
+                .llm
+                .as_ref()
+                .context("no model available for browser.run")?;
+            let prompt = format!(
+                "You drive a web browser toward a goal. Reply with JSON only: {{\"actions\": [...], \"expect\": {{...}}?, \"done\": bool, \"answer\": any}}.\nActions: {{click: ref}}, {{type: [ref, text], submit?: true}}, {{select: [ref, option]}}, {{press: key}}, {{goto: url}}, {{scroll: \"down\"}}, {{waitFor: text}}. Refs look like e12. Set done (with the answer, if the goal asks for information) when the goal is met.\n\nGoal: {}\n\nRecent steps: {}\n\n{view}",
+                request["goal"].as_str().unwrap_or(""),
+                serde_json::to_string(&request["history"])
+                    .unwrap_or_default()
+                    .chars()
+                    .rev()
+                    .take(2000)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect::<String>()
+            );
+            let text = f(&prompt, 600).map_err(|e| anyhow!(e))?;
+            let start = text.find('{').context("the model didn't return JSON")?;
+            let end = text.rfind('}').context("the model didn't return JSON")?;
+            return serde_json::from_str(&text[start..=end])
+                .context("the model returned malformed JSON");
+        }
+        let browsers = self.fx.browser.as_ref().context("no browser")?;
+        let cfg = browsers
+            .config
+            .selectors
+            .iter()
+            .find(|s| s.name == selector)
+            .cloned()
+            .ok_or_else(|| anyhow!("no browser selector `{selector}`; add one under [[browser.selectors]] in runtime.toml"))?;
+        if let Some(url) = &cfg.url {
+            let r = self
+                .http
+                .post(url)
+                .json(request)
+                .send()?
+                .error_for_status()?;
+            return Ok(r.json()?);
+        }
+        let cmd = cfg
+            .command
+            .as_deref()
+            .context("a selector needs a command or a url")?;
+        let mut child = Command::new(cmd)
+            .args(&cfg.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .with_context(|| format!("start selector {cmd}"))?;
+        {
+            use std::io::Write as _;
+            let mut stdin = child.stdin.take().context("no stdin")?;
+            writeln!(stdin, "{request}")?;
+        }
+        let mut line = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(child.stdout.take().context("no stdout")?),
+            &mut line,
+        )?;
+        let _ = child.wait();
+        serde_json::from_str(line.trim())
+            .with_context(|| format!("selector `{selector}` returned invalid JSON"))
+    }
+
     fn scrub(&self, text: String) -> String {
         match self.vault.borrow().as_ref() {
             Some(v) => secrets::scrub(&text, v),
@@ -390,7 +927,7 @@ impl CellHost {
         let spec = sandbox::Spec {
             write,
             deny: self.gate.protected.clone(),
-            network: !self.tainted.get(),
+            network: !self.gk.is_tainted(),
         };
         let mut c = if self.fx.unsandboxed {
             let mut c = Command::new(program);
@@ -718,7 +1255,7 @@ impl CellHost {
                     },
                     subject: subject.clone(),
                     text,
-                    provenance: if self.tainted.get() {
+                    provenance: if self.gk.is_tainted() {
                         "agent, approved by you".into()
                     } else {
                         "agent".into()
@@ -793,6 +1330,7 @@ impl CellHost {
             "load" => self.journal.kv_get(&self.session, &s(0)?),
             "help" => Ok(json!(match a.first().and_then(|v| v.as_str()) {
                 None => API_INDEX.to_string(),
+                Some("browser") => BROWSER_HELP.to_string(),
                 Some(n) => API_INDEX
                     .split("  ")
                     .flat_map(|chunk| chunk.lines())
@@ -872,6 +1410,7 @@ impl CellHost {
                     }
                 }
             }
+            name if name.starts_with("browser.") => self.browser(name, a),
             "mcp.call" => self.call_mcp(&s(0)?, &s(1)?, a.get(2).cloned().unwrap_or(Value::Null)),
             other => {
                 // use("server").tool_name(args): a call on an MCP server.

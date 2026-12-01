@@ -6,7 +6,7 @@ This is where Bridge Native, Bridge's own agent runtime, stands today: what work
 
 **Legend:** ✅ works now, tested · 🚧 being built now · ⬜ not started
 
-Last updated 2026-12-01, after day 7 of 14.
+Last updated 2026-12-01, after day 8 of 14.
 
 ## Works now
 
@@ -66,6 +66,13 @@ Last updated 2026-12-01, after day 7 of 14.
   - Agent instructions, a zero-token script, or both.
   - Successful runs can be recorded and replayed without the model.
   - Your Hermes scheduled jobs import with `bridge import hermes`.
+- ✅ **Browser use.** Each agent gets its own Chromium, with sign-ins that persist.
+  - It reads pages as compact snapshots (a 4,500-token article becomes about 700 tokens) and, after each action, only what changed (18–30 tokens).
+  - It runs several clicks and fields at once, waits for pages by itself, and recovers when a page re-renders.
+  - It pulls tables and lists out as data, uploads and downloads files, and hands the browser to you for sign-ins.
+  - It falls back to a small screenshot only when needed.
+  - Form submissions go through the same permissions as everything else, so an injected page can't post your data without your approval.
+  - Recorded browser steps can be replayed without the model, and the step-by-step decision interface can plug in specialised models.
 - ✅ **Secrets the agent can use but never see.** `bridge secret set github --host api.github.com` stores a value; cells use `secret("github")` and only ever see a placeholder.
 
 ### In Bridge
@@ -83,6 +90,7 @@ Last updated 2026-12-01, after day 7 of 14.
   - write "When" in plain English, with a live preview of the next runs
   - choose what to watch, add a script, or use the steps from the last successful run
   - pause, run now, view history with tokens per run
+- ✅ **"Your turn" card** when the agent needs you to sign in, and screenshots shown in the steps that took them.
 - ✅ **Memory screen** (Settings → Memory):
   - edit "About you" and the agent's persona
   - add, edit and forget saved memories
@@ -93,14 +101,13 @@ Last updated 2026-12-01, after day 7 of 14.
 
 | #   | Feature                                                                                                                                                                           | Plan day |
 | --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| 1   | 🚧 **Browser use:** a managed Chromium per agent, driven by accessibility snapshots and diffs; sign-in handed to you                                                              | 8        |
-| 2   | ⬜ **Desktop use:**<br>• a Linux virtual desktop you can watch and take over from your phone (Take Over / Hand Back)<br>• macOS screenshots and input                             | 9        |
-| 3   | ⬜ **Adaptive models:** cheap model first, escalation on failure, a reasoning-effort dial                                                                                         | 10       |
-| 4   | ⬜ **Multi-agent:** `agent.spawn`, `agent.all`, `agent.ask` across every Bridge platform, sharing one budget; an A2A server                                                       | 10       |
-| 5   | ⬜ **Generative UI:** `ui.show` with metrics, tables, charts, forms and diagrams, rendered in Bridge and bound to data handles                                                    | 11       |
-| 6   | ⬜ **Learner:** a nightly pass that tidies memory and proposes new skills as commits you approve or revert                                                                        | 12       |
-| 7   | ⬜ **Arena:** 20 everyday tasks against Hermes and OpenClaw with the same model, results published in [benchmarks.md](docs/native/benchmarks.md)                                  | 13       |
-| 8   | ⬜ **1.0 release:**<br>• crash and reconnect hardening<br>• a security review of the permission gate<br>• Linux and macOS binaries<br>• a Bridge release with the Native platform | 14       |
+| 1   | 🚧 **Desktop use:**<br>• a Linux virtual desktop you can watch and take over from your phone (Take Over / Hand Back)<br>• macOS screenshots and input                             | 9        |
+| 2   | ⬜ **Adaptive models:** cheap model first, escalation on failure, a reasoning-effort dial                                                                                         | 10       |
+| 3   | ⬜ **Multi-agent:** `agent.spawn`, `agent.all`, `agent.ask` across every Bridge platform, sharing one budget; an A2A server                                                       | 10       |
+| 4   | ⬜ **Generative UI:** `ui.show` with metrics, tables, charts, forms and diagrams, rendered in Bridge and bound to data handles                                                    | 11       |
+| 5   | ⬜ **Learner:** a nightly pass that tidies memory and proposes new skills as commits you approve or revert                                                                        | 12       |
+| 6   | ⬜ **Arena:** 20 everyday tasks against Hermes and OpenClaw with the same model, results published in [benchmarks.md](docs/native/benchmarks.md)                                  | 13       |
+| 7   | ⬜ **1.0 release:**<br>• crash and reconnect hardening<br>• a security review of the permission gate<br>• Linux and macOS binaries<br>• a Bridge release with the Native platform | 14       |
 
 ## After 1.0
 

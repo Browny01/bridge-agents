@@ -2,6 +2,8 @@
 
 pub mod approvals;
 pub mod auth;
+pub mod browser;
+pub mod cdp;
 pub mod cells;
 pub mod checkpoint;
 pub mod config;

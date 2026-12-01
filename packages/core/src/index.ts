@@ -63,6 +63,8 @@ export interface AgentTool {
   detail: string;
   /** Number of files this step changed, when the runtime can undo them. */
   undoFiles?: number;
+  /** Screenshots this step took (handles the provider can turn into images). */
+  images?: string[];
 }
 export interface AgentMessage {
   id: string;
@@ -87,7 +89,7 @@ export interface Approval {
   generation?: number;
   rpc?: boolean;
   /** `send`: a staged send that leaves when `expiresAt` passes unless undone. */
-  kind?: 'approval' | 'send';
+  kind?: 'approval' | 'send' | 'takeover';
   /** Why the runtime is asking (for example, untrusted web content in the conversation). */
   reason?: string;
   /** What is about to be sent, for staged sends. */
@@ -221,6 +223,8 @@ export interface AgentProvider {
   approve(approval: Approval, profile: string, choice: string): Promise<void>;
   /** Spend today and in a conversation, with a forecast of the next step. */
   usage?(sessionId?: string): Promise<UsageSummary>;
+  /** An image a step produced (a browser screenshot), as a data URL. */
+  image?(handle: string): Promise<string>;
   /** Puts files back the way they were before a tool step ran. */
   undoStep?(sessionId: string, toolId: string): Promise<void>;
   attach(id: string, profile: string, file: File): Promise<AgentAttachment>;

@@ -2,7 +2,17 @@ import js from '@eslint/js';
 import ts from 'typescript-eslint';
 import hooks from 'eslint-plugin-react-hooks';
 export default ts.config(
-  { ignores: ['**/dist/**', '**/target/**', '**/gen/**', '**/.wrangler/**', 'node_modules/**'] },
+  {
+    ignores: [
+      '**/dist/**',
+      '**/target/**',
+      '**/gen/**',
+      '**/.wrangler/**',
+      'node_modules/**',
+      // Injected into web pages by Bridge Native's browser driver (a single function expression).
+      'native/src/browser.js',
+    ],
+  },
   js.configs.recommended,
   ...ts.configs.recommended,
   {

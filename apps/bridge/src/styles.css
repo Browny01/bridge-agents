@@ -3374,3 +3374,10 @@ svg.lucide[width='64'] {
   gap: 0.57143rem;
   font-size: 0.85714rem;
 }
+.step-image {
+  display: block;
+  max-width: 100%;
+  margin-top: 0.57143rem;
+  border-radius: 0.57143rem;
+  border: 1px solid var(--line);
+}

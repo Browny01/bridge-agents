@@ -23,6 +23,8 @@ USAGE:
   bridge [--home DIR] routines [list]       Scheduled routines and when they run next
   bridge [--home DIR] routines run ID       Run a routine now and print the result
   bridge [--home DIR] routines when TEXT    Check a schedule, such as 'every weekday at 9am'
+  bridge [--home DIR] browser status|forget AGENT
+                                                   The managed browser; forget signs an agent out everywhere
   bridge [--home DIR] skills list           Installed skills
   bridge [--home DIR] mcp list|tools NAME|login NAME
                                                    MCP servers: list, show tools, sign in (OAuth)
@@ -66,6 +68,7 @@ async fn run(mut args: Vec<String>) -> Result<()> {
         "serve" => {
             let engine = Engine::open(config)?;
             engine.spawn_scheduler();
+            engine.browsers.spawn_reaper();
             let resumed = engine.resume_interrupted()?;
             if resumed > 0 {
                 eprintln!("resumed {resumed} interrupted turn(s)");
@@ -139,6 +142,48 @@ async fn run(mut args: Vec<String>) -> Result<()> {
                     Ok(())
                 }
                 _ => bail!("usage: bridge routines list | run ID | when TEXT"),
+            }
+        }
+        "browser" => {
+            let engine = Engine::open(config)?;
+            match args.get(1).map(String::as_str) {
+                Some("status") | None => {
+                    let found = bridge_native::browser::find_chromium(
+                        engine.config.browser.path.as_deref(),
+                    );
+                    println!(
+                        "Browser: {}",
+                        found.map(|p| p.display().to_string()).unwrap_or_else(|| {
+                            "none found (install Chromium or Chrome, or set [browser] path)".into()
+                        })
+                    );
+                    for a in engine.journal.agents()? {
+                        let p = engine.browsers.profile_dir(&a.id);
+                        println!(
+                            "{}\t{}",
+                            a.id,
+                            if p.exists() {
+                                "has a profile (sign-ins kept)"
+                            } else {
+                                "no profile yet"
+                            }
+                        );
+                    }
+                    Ok(())
+                }
+                Some("forget") => {
+                    let agent = args.get(2).cloned().unwrap_or_default();
+                    engine.journal.agent(&agent)?;
+                    let dir = engine.browsers.profile_dir(&agent);
+                    if dir.exists() {
+                        std::fs::remove_dir_all(&dir)?;
+                    }
+                    println!(
+                        "Signed {agent} out of every site (its browser profile is gone). Restart the service if its browser was open: systemctl --user restart bridge-native"
+                    );
+                    Ok(())
+                }
+                _ => bail!("usage: bridge browser status | forget AGENT"),
             }
         }
         "skills" => {

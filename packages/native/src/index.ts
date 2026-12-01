@@ -119,7 +119,7 @@ function approvalFrom(sessionId: string, d: Record<string, unknown>): Approval {
     description: String(d.title ?? 'Permission requested'),
     command: typeof d.target === 'string' ? d.target : undefined,
     choices: Array.isArray(d.choices) ? (d.choices as string[]) : ['deny'],
-    kind: d.kind === 'send' ? 'send' : 'approval',
+    kind: d.kind === 'send' ? 'send' : d.kind === 'takeover' ? 'takeover' : 'approval',
     ...(typeof d.reason === 'string' && d.reason ? { reason: d.reason } : {}),
     ...(typeof d.preview === 'string' && d.preview ? { preview: d.preview } : {}),
     ...(typeof d.expires === 'number' ? { expiresAt: d.expires } : {}),
@@ -162,6 +162,7 @@ export function snapshotFromEvents(
           status: 'complete',
           detail: toolDetail(code.get(callId), e.data.content),
           ...(e.data.checkpoint ? { undoFiles: Number(e.data.changedCount ?? 0) } : {}),
+          ...(Array.isArray(e.data.images) ? { images: e.data.images as string[] } : {}),
         };
       }
     } else if (e.kind === 'routine.output') {
@@ -385,6 +386,7 @@ export class BridgeNativeProvider implements AgentProvider {
             summary: e.data.receipt,
             result_text: toolDetail(this.code.get(id), e.data.content),
             ...(e.data.checkpoint ? { undo_files: Number(e.data.changedCount ?? 0) } : {}),
+            ...(Array.isArray(e.data.images) ? { images: e.data.images } : {}),
           },
         });
         this.code.delete(id);
@@ -547,6 +549,11 @@ export class BridgeNativeProvider implements AgentProvider {
 
   usage(sessionId?: string): Promise<UsageSummary> {
     return this.rpc.call<UsageSummary>('usage.summary', sessionId ? { session: sessionId } : {});
+  }
+
+  async image(handle: string) {
+    const r = await this.rpc.call<{ dataUrl: string }>('blobs.read', { handle, image: true });
+    return r.dataUrl;
   }
 
   async undoStep(sessionId: string, toolId: string) {

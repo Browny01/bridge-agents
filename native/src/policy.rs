@@ -234,6 +234,40 @@ fn expand_home(s: &str) -> String {
     }
 }
 
+/// Whether a URL points at this computer or the local network (where Bridge, routers, NAS
+/// admin pages and dev servers live). Fetching these needs approval unless a rule allows it.
+pub fn private_url(url: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let host = u
+        .host_str()
+        .unwrap_or("")
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => {
+            ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
+        }
+        Ok(std::net::IpAddr::V6(ip)) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || (ip.segments()[0] & 0xffc0) == 0xfe80
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| v4.is_loopback() || v4.is_private())
+        }
+        Err(_) => {
+            let d = host.trim_end_matches('.').to_lowercase();
+            d == "localhost"
+                || [".localhost", ".local", ".lan", ".internal", ".home.arpa"]
+                    .iter()
+                    .any(|s| d.ends_with(s))
+        }
+    }
+}
+
 /// Escapes glob characters so a literal target only matches itself.
 pub fn literal(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -294,6 +328,10 @@ impl Policy {
             }
         }
         let d = &self.defaults;
+        // Services on this computer or network (including Bridge itself) are opt-in.
+        if effect == Effect::Fetch && private_url(target) && d.fetch < Decision::Ask {
+            return Decision::Ask;
+        }
         match effect {
             Effect::Read => d.read,
             Effect::Write => d.write,
@@ -309,10 +347,16 @@ impl Policy {
 }
 
 /// Adds an "always allow" rule from an approval, as plain text you can read and remove.
+/// Fetches are granted for the whole site (origin), not one page.
 pub fn append_grant(home: &Path, agent: &str, effect: Effect, target: &str) -> Result<()> {
+    let pattern = if effect == Effect::Fetch {
+        format!("{}/**", literal(&crate::browser::origin_of(target)))
+    } else {
+        literal(target)
+    };
     let rule = Rule {
         effect,
-        target: Some(literal(target)),
+        target: Some(pattern),
         agent: Some(agent.to_string()),
         decision: Decision::Allow,
         matches: vec![target.to_string()],
@@ -346,6 +390,37 @@ pub fn append_grant(home: &Path, agent: &str, effect: Effect, target: &str) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_network_addresses() {
+        for u in [
+            "http://localhost:3000/",
+            "http://127.0.0.1:9142/",
+            "http://192.168.1.1/",
+            "http://10.0.0.2/x",
+            "http://nas.local/",
+            "http://[::1]:8080/",
+            "http://router.lan/",
+        ] {
+            assert!(private_url(u), "{u}");
+        }
+        for u in [
+            "https://example.com/",
+            "https://8.8.8.8/",
+            "https://localhost.example.com/",
+        ] {
+            assert!(!private_url(u), "{u}");
+        }
+        let p = Policy::parse("").unwrap();
+        assert_eq!(
+            p.decide("a", Effect::Fetch, "http://127.0.0.1:9142/"),
+            Decision::Ask
+        );
+        assert_eq!(
+            p.decide("a", Effect::Fetch, "https://example.com/"),
+            Decision::Allow
+        );
+    }
 
     #[test]
     fn globs() {
