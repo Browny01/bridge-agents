@@ -172,10 +172,18 @@ function makeConnection(config: ConnectionConfig, token: string, remember: boole
         deviceSessionStore(config.id),
       ),
     } as OpenConnection;
-  if (config.provider === 'native')
-    return {
-      provider: new BridgeNativeProvider(() => openRuntimeSocket(config, token, remember)),
-    } as OpenConnection;
+  if (config.provider === 'native') {
+    // The screen viewer opens its stream through the runtime socket, so keep the current one.
+    const entry = {} as OpenConnection;
+    entry.provider = new BridgeNativeProvider(async () => {
+      const socket = await openRuntimeSocket(config, token, remember);
+      entry.gateway = socket instanceof NativeGateway ? socket : undefined;
+      if (useBridge.getState().provider === entry.provider)
+        useBridge.setState({ gateway: entry.gateway });
+      return socket;
+    });
+    return entry;
+  }
   if (config.provider === 'a2a')
     return {
       provider: new A2AProvider(

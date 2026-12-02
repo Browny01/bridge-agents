@@ -359,6 +359,30 @@ impl Engine {
         Ok(files)
     }
 
+    /// Deletes an agent made in Bridge: stops its turns and screen, removes its routines and
+    /// conversations. Its workspace folder stays on disk (it holds the user's files).
+    pub fn delete_agent(&self, id: &str) -> Result<Value> {
+        let agent = self.journal.agent(id)?;
+        if self.config.agents.iter().any(|a| a.id == id) {
+            anyhow::bail!(
+                "{} is set up in runtime.toml; remove it there to delete it",
+                agent.name
+            );
+        }
+        if self.journal.agents()?.len() <= 1 {
+            anyhow::bail!("you need at least one agent; create another before deleting this one");
+        }
+        for s in self.journal.sessions(id)? {
+            self.cancel(&s.id);
+        }
+        for r in self.routines.list().into_iter().filter(|r| r.agent == id) {
+            self.routines.delete(&r.id, "its agent was deleted")?;
+        }
+        let _ = self.desktops.stop(id, true);
+        let conversations = self.journal.delete_agent(id)?;
+        Ok(json!({ "ok": true, "conversations": conversations, "workspace": agent.workspace }))
+    }
+
     pub fn is_running(&self, session: &str) -> bool {
         self.running.lock().unwrap().contains_key(session)
     }

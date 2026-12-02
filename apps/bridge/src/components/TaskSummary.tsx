@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Clock3, Pencil, Pause, Play, Zap } from 'lucide-react';
+import { Clock3, Pencil, Pause, Play, Plus, Zap } from 'lucide-react';
 import { Button, IconButton } from '@bridge/ui';
 import { RoutineEditor } from './RoutineEditor';
 import { useBridge } from '../lib/store';
@@ -104,19 +104,28 @@ export function TaskSummary() {
         />
       )}
       {!jobs.length && (
-        <p className="field-hint">
-          {error ? 'Routines unavailable. Open management for details.' : 'No routines to show.'}
-        </p>
+        <div className="routine-empty-card">
+          <Clock3 size={20} />
+          <strong>{error ? 'Routines unavailable' : 'No routines yet'}</strong>
+          <span>
+            {error
+              ? 'Open Manage routines for details.'
+              : 'Routines run on their own: a morning briefing, a weekly report, a price check.'}
+          </span>
+        </div>
       )}
-      <Button variant="ghost" onClick={() => setCreating(true)}>
-        Create routine
-      </Button>
-      <Button
-        variant="ghost"
-        onClick={() => useBridge.setState({ settings: true, settingsSection: 'tasks' })}
-      >
-        Manage routines
-      </Button>
+      <div className="routine-buttons">
+        <Button onClick={() => setCreating(true)}>
+          <Plus size={15} />
+          Create routine
+        </Button>
+        <Button
+          variant="ghost"
+          onClick={() => useBridge.setState({ settings: true, settingsSection: 'tasks' })}
+        >
+          Manage routines
+        </Button>
+      </div>
     </section>
   );
 }

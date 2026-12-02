@@ -174,6 +174,7 @@ test('bot-only sidebar, filtering, session switching, creation, and footer actio
   await sidebar.getByRole('button', { name: 'Add agent or group', exact: true }).click();
   await page.getByRole('menuitem', { name: 'New agent', exact: true }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
+  await page.getByRole('button', { name: /^Blank/ }).click();
   await page.getByRole('textbox', { name: 'Name', exact: true }).fill('planner');
   await page.getByRole('button', { name: 'Create agent', exact: true }).click();
   await expect(page.getByRole('dialog')).not.toBeVisible();
@@ -194,6 +195,7 @@ test('reference layout, bubbles, composer, details, themes and history', async (
   } else {
     await page.getByRole('button', { name: 'Show agent details' }).click();
   }
+  await page.getByRole('tab', { name: 'Routines' }).click();
   await expect(page.getByRole('heading', { name: 'Routines' })).toBeVisible();
   await page.getByRole('button', { name: 'Close agent details' }).click();
   await page.getByRole('button', { name: 'Message options' }).click();
@@ -235,20 +237,149 @@ test('legacy device preferences survive the Bridge rename', async ({ page }) => 
   await expect(page.getByText('Saved Hermes', { exact: true })).toBeVisible();
 });
 
-test('existing bots can be customized and saved through their provider', async ({ page }) => {
+test('agent settings live in the side panel: edit, restyle, save and delete', async ({ page }) => {
   await page.goto('/');
   await bots(page);
+  const saved: Record<string, unknown>[] = [];
+  const deleted: string[] = [];
+  await page.exposeFunction('recordSave', (v: Record<string, unknown>) => saved.push(v));
+  await page.exposeFunction('recordDelete', (id: string) => deleted.push(id));
+  await page.evaluate(async () => {
+    const source = '/src/lib/store.ts';
+    const { useBridge } = await import(source);
+    const p = useBridge.getState().provider;
+    const w = window as unknown as {
+      recordSave: (v: unknown) => void;
+      recordDelete: (id: string) => void;
+    };
+    useBridge.setState({
+      provider: {
+        ...p,
+        configureProfile: async (id: string, settings: Record<string, unknown>) => {
+          w.recordSave(settings);
+          await p.configureProfile(id, settings);
+        },
+        deleteProfile: async (id: string) => {
+          w.recordDelete(id);
+          const profiles = useBridge.getState().profiles.filter((x: { id: string }) => x.id !== id);
+          useBridge.setState({
+            provider: { ...useBridge.getState().provider, profiles: async () => profiles },
+          });
+          return { conversations: 1 };
+        },
+      },
+    });
+  });
   await page.getByRole('button', { name: 'Conversation options' }).click();
-  await page.getByRole('menuitem', { name: 'Customize agent', exact: true }).click();
-  const editor = page.getByRole('dialog');
-  await expect(editor.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue(
+  await page.getByRole('menuitem', { name: 'Agent settings', exact: true }).click();
+  const panel = page.getByRole('tabpanel', { name: 'Agent' });
+  await expect(panel.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue(
     'Test description',
   );
-  await editor.getByRole('textbox', { name: 'Display name', exact: true }).fill('My Chief');
-  await editor.getByRole('combobox', { name: 'Shape', exact: true }).selectOption('triangle');
-  await editor.getByRole('button', { name: 'Save changes', exact: true }).click();
-  await expect(editor).not.toBeVisible();
+  await expect(panel.getByRole('textbox', { name: 'Instructions', exact: true })).toHaveValue(
+    'Be concise',
+  );
+  await panel.getByRole('textbox', { name: 'Name', exact: true }).fill('My Chief');
+  await panel.getByRole('button', { name: 'Change look' }).click();
+  await panel.getByRole('button', { name: 'Hexagon shape' }).click();
+  await panel.getByRole('button', { name: 'Letters or emoji' }).click();
+  await panel.getByRole('textbox', { name: 'Letters or emoji' }).fill('MC');
+  await panel.getByRole('button', { name: 'Gradient' }).click();
+  // The long-instructions editor writes back to the same field.
+  await panel.getByRole('button', { name: 'Open editor' }).click();
+  await page.getByRole('textbox', { name: 'Instructions (full editor)' }).fill('Be brief.');
+  await page.getByRole('button', { name: 'Done' }).click();
+  await page.getByRole('button', { name: 'Save changes', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Unsaved changes' })).toHaveCount(0);
   await expect(page.locator('.chat-header')).toContainText('My Chief');
+  expect(saved.at(-1)).toMatchObject({
+    title: 'My Chief',
+    shape: 'hexagon',
+    glyph: 'MC',
+    soul: 'Be brief.',
+    description: 'Test description',
+  });
+  expect(String(saved.at(-1)?.color2)).toMatch(/^#[0-9a-f]{6}$/);
+  // Deleting asks first, then moves to another agent.
+  await panel.getByRole('button', { name: 'Delete My Chief' }).click();
+  await page.getByRole('button', { name: 'Delete agent', exact: true }).click();
+  await expect(page.locator('.chat-header')).toContainText('Research');
+  expect(deleted).toEqual(['chief']);
+});
+
+test('new agents start from a template with a look you can shuffle', async ({ page }, info) => {
+  await page.goto('/');
+  await bots(page);
+  const created: unknown[] = [];
+  await page.exposeFunction('recordCreate', (v: unknown) => created.push(v));
+  await page.evaluate(async () => {
+    const source = '/src/lib/store.ts';
+    const { useBridge } = await import(source);
+    const p = useBridge.getState().provider;
+    const w = window as unknown as { recordCreate: (v: unknown) => void };
+    useBridge.setState({
+      provider: {
+        ...p,
+        createProfile: async (name: string, options: unknown) => {
+          w.recordCreate({ name, options });
+          return p.createProfile(name, options);
+        },
+      },
+    });
+  });
+  if (info.project.name === 'mobile')
+    await page.getByRole('button', { name: 'Show agents' }).click();
+  await page.getByRole('button', { name: 'Add agent or group' }).click();
+  await page.getByRole('menuitem', { name: 'New agent', exact: true }).click();
+  await page.getByRole('button', { name: /^Researcher/ }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('textbox', { name: 'Instructions', exact: true })).toHaveValue(
+    /careful researcher/,
+  );
+  await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill('Deep Dive');
+  await expect(dialog.getByRole('complementary', { name: 'Preview' })).toContainText(
+    'Hi, I’m Deep Dive.',
+  );
+  await dialog.getByRole('button', { name: 'Shuffle' }).click();
+  await dialog.getByRole('button', { name: 'Create agent', exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(page.locator('.chat-header')).toContainText('Deep Dive');
+  expect(created[0]).toMatchObject({ name: 'deep-dive' });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('starting the screen without a stream says why instead of doing nothing', async ({
+  page,
+}, info) => {
+  await page.goto('/');
+  await bots(page);
+  await page.evaluate(async () => {
+    const source = '/src/lib/store.ts';
+    const { useBridge } = await import(source);
+    const p = useBridge.getState().provider;
+    const status = {
+      supported: true,
+      installed: true,
+      running: false,
+      missing: [],
+      lease: { holder: 'agent', epoch: 0 },
+    };
+    useBridge.setState({
+      provider: {
+        ...p,
+        computer: {
+          status: async () => status,
+          start: async () => ({ ...status, running: true }),
+          observe: async () => ({ ticket: 't', viewer_id: 'v' }),
+        },
+      },
+    });
+  });
+  if (info.project.name === 'mobile')
+    await page.getByRole('button', { name: 'Show agent details' }).click();
+  await page.getByRole('tab', { name: 'Screen' }).click();
+  await page.getByRole('button', { name: 'Start screen' }).click();
+  await expect(page.getByRole('alert')).toContainText('The screen stream needs the Bridge app');
 });
 
 test('settings are a page with saved scaling and streaming preferences', async ({ page }, info) => {
@@ -304,9 +435,15 @@ test('connected model inventory and generated images are available in chat', asy
   await bots(page);
   await page.getByRole('button', { name: 'Message options' }).click();
   await page.getByRole('menuitem', { name: 'Choose model' }).click();
-  await page.getByRole('combobox', { name: 'Connected provider' }).click();
+  await page
+    .getByRole('region', { name: 'Conversation' })
+    .getByRole('combobox', { name: 'Connected provider' })
+    .click();
   await page.getByRole('menuitem', { name: 'My provider' }).click();
-  await page.getByRole('combobox', { name: 'Available model' }).click();
+  await page
+    .getByRole('region', { name: 'Conversation' })
+    .getByRole('combobox', { name: 'Available model' })
+    .click();
   await expect(page.getByRole('menuitem', { name: 'model-two' })).toBeVisible();
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Done', exact: true }).click();
@@ -435,6 +572,7 @@ test('routine hover actions edit full instructions and pause on Hermes', async (
       },
     });
   });
+  await page.getByRole('tab', { name: 'Routines' }).click();
   const routine = page.locator('.routine-summary');
   await expect(routine).toContainText('Morning briefing');
   await routine.hover();
@@ -684,19 +822,46 @@ test('reasoning and speed controls follow backend model capabilities', async ({ 
   });
   await page.getByRole('button', { name: 'Message options' }).click();
   await page.getByRole('menuitem', { name: 'Choose model', exact: true }).click();
-  await page.getByRole('combobox', { name: 'Connected provider' }).click();
+  await page
+    .getByRole('region', { name: 'Conversation' })
+    .getByRole('combobox', { name: 'Connected provider' })
+    .click();
   await page.getByRole('menuitem', { name: 'Codex', exact: false }).click();
-  await page.getByRole('combobox', { name: 'Available model' }).click();
+  await page
+    .getByRole('region', { name: 'Conversation' })
+    .getByRole('combobox', { name: 'Available model' })
+    .click();
   await page.getByRole('menuitem', { name: 'gpt-reasoning', exact: true }).click();
-  await page.getByRole('combobox', { name: 'Reasoning effort' }).click();
+  await page
+    .getByRole('region', { name: 'Conversation' })
+    .getByRole('combobox', { name: 'Reasoning effort' })
+    .click();
   await page.getByRole('menuitem', { name: 'High', exact: true }).click();
-  await page.getByRole('combobox', { name: 'Response speed' }).click();
+  await page
+    .getByRole('region', { name: 'Conversation' })
+    .getByRole('combobox', { name: 'Response speed' })
+    .click();
   await page.getByRole('menuitem', { name: 'Fast (priority)', exact: false }).click();
-  await expect(page.getByRole('combobox', { name: 'Reasoning effort' })).toContainText('High');
-  await page.getByRole('combobox', { name: 'Available model' }).click();
+  await expect(
+    page
+      .getByRole('region', { name: 'Conversation' })
+      .getByRole('combobox', { name: 'Reasoning effort' }),
+  ).toContainText('High');
+  await page
+    .getByRole('region', { name: 'Conversation' })
+    .getByRole('combobox', { name: 'Available model' })
+    .click();
   await page.getByRole('menuitem', { name: 'basic', exact: true }).click();
-  await expect(page.getByRole('combobox', { name: 'Reasoning effort' })).not.toBeVisible();
-  await expect(page.getByRole('combobox', { name: 'Response speed' })).not.toBeVisible();
+  await expect(
+    page
+      .getByRole('region', { name: 'Conversation' })
+      .getByRole('combobox', { name: 'Reasoning effort' }),
+  ).not.toBeVisible();
+  await expect(
+    page
+      .getByRole('region', { name: 'Conversation' })
+      .getByRole('combobox', { name: 'Response speed' }),
+  ).not.toBeVisible();
 });
 
 test('sidebar formatting and focused routine/MCP editors', async ({ page }, info) => {

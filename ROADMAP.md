@@ -92,7 +92,10 @@ Last updated 2026-12-02, after day 11 of 14.
   - Reconnects replay exactly what was missed.
 - ✅ **Attachments both ways:** attach images and files to a message for a Bridge Native agent; files the agent sends appear under its reply, with images shown inline and a download button.
 - ✅ **Charts, tables, forms and diagrams in the chat** for Bridge Native agents, sized for phone and desktop: charts with tooltips and a table view, tables you can sort, filter and page through, and forms you fill in and send.
-- ✅ **Agents can be created and customized** (name, persona, model, color, shape).
+- ✅ **Agent settings in the side panel.** The right panel has three tabs: **Agent** (name, description, instructions with a full-screen editor, model, compute, look, delete), **Screen** and **Routines**. Click the agent's name at the top of the chat to open it.
+- ✅ **New agents start from a template** (Assistant, Researcher, Engineer, Writer, Data analyst, Operator, Tutor, or blank) with a live preview, then everything can be changed.
+- ✅ **Avatar studio:** six shapes, six faces, letters or emoji, twelve colours plus any custom colour, gradients, Shuffle, and (Bridge Native) a photo.
+- ✅ **Delete agents** made in Bridge, with their conversations and routines. Files in the agent's workspace stay on disk.
 - ✅ **Approval cards:** allow once, allow for this conversation, always allow (saved as a rule), or deny.
 - ✅ **Send cards** with a countdown, **Send now** and **Undo**.
 - ✅ **Undo file changes** under every step that changed files.

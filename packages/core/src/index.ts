@@ -37,8 +37,27 @@ export interface BotCustomization {
   serviceTier?: string;
   /** Bridge Native: how the agent trades cost for quality (`cheap`, `balanced`, `best`). */
   compute?: string;
-  shape: 'circle' | 'triangle' | 'rounded';
+  shape: AvatarShape;
+  /** The avatar's expression; `dots` when unset. */
+  face?: AvatarFace;
+  /** One emoji or up to two letters shown instead of a face. */
+  glyph?: string;
+  /** Second color of a gradient; empty for a flat color. */
+  color2?: string;
+  /** A small square picture (data URL) used instead of the drawn avatar. */
+  image?: string;
 }
+export const avatarShapes = [
+  'circle',
+  'rounded',
+  'triangle',
+  'hexagon',
+  'diamond',
+  'blob',
+] as const;
+export type AvatarShape = (typeof avatarShapes)[number];
+export const avatarFaces = ['dots', 'happy', 'calm', 'wink', 'visor', 'none'] as const;
+export type AvatarFace = (typeof avatarFaces)[number];
 export interface AgentProfile {
   id: string;
   name: string;
@@ -245,6 +264,8 @@ export interface AgentProvider {
   ): Promise<{ id: string; warnings: string[] }>;
   describeProfile?(id: string): Promise<Partial<BotCustomization>>;
   configureProfile?(id: string, options: BotCustomization, revision?: number): Promise<void>;
+  /** Deletes an agent and its conversations. The provider explains what it kept. */
+  deleteProfile?(id: string): Promise<{ conversations?: number; workspace?: string }>;
   sessions(profile: string, options?: { title?: string; limit?: number }): Promise<AgentSession[]>;
   create(
     profile: string,

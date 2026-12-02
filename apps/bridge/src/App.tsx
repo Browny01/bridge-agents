@@ -1,4 +1,3 @@
-import type { AgentProfile } from '@bridge/core';
 import { useShallow } from 'zustand/react/shallow';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import * as Tooltip from '@radix-ui/react-tooltip';
@@ -10,7 +9,7 @@ import {
   History,
   Users,
   MessageSquarePlus,
-  Monitor,
+  PanelRight,
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
@@ -18,7 +17,8 @@ import {
   Plus,
   Search,
   Settings2,
-  Paintbrush,
+  Settings as Gear,
+  SlidersHorizontal,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -35,7 +35,14 @@ import { Computer } from './components/Computer';
 import { TaskSummary } from './components/TaskSummary';
 import { useActivity } from './lib/activity';
 import { usePreferences } from './lib/preferences';
-const AddBot = lazy(() => import('./components/AddBot').then((m) => ({ default: m.AddBot })));
+const NewAgent = lazy(() => import('./components/NewAgent').then((m) => ({ default: m.NewAgent })));
+import { AgentPanel } from './components/AgentPanel';
+type PanelTab = 'agent' | 'screen' | 'routines';
+const panelTabs: { id: PanelTab; label: string }[] = [
+  { id: 'agent', label: 'Agent' },
+  { id: 'screen', label: 'Screen' },
+  { id: 'routines', label: 'Routines' },
+];
 
 export default function App() {
   const s = useBridge(
@@ -119,12 +126,27 @@ export default function App() {
     };
   }, [palette, query, historyLimit, s.provider, s.profile]);
   const [inspector, setInspector] = useState(() => innerWidth >= 1100);
+  const [tab, setTab] = useState<PanelTab>(() => {
+    try {
+      const saved = localStorage.getItem('bridge.panel-tab');
+      return saved === 'screen' || saved === 'routines' ? saved : 'agent';
+    } catch {
+      return 'agent';
+    }
+  });
+  const openPanel = (next: PanelTab) => {
+    setTab(next);
+    try {
+      localStorage.setItem('bridge.panel-tab', next);
+    } catch {
+      /* private mode */
+    }
+    setInspector(true);
+    useBridge.setState({ settings: false });
+  };
   // "Open screen" on a handoff card shows the agent's screen panel.
   useEffect(() => {
-    const open = () => {
-      setInspector(true);
-      useBridge.setState({ settings: false });
-    };
+    const open = () => openPanel('screen');
     window.addEventListener('bridge:open-computer', open);
     return () => window.removeEventListener('bridge:open-computer', open);
   }, []);
@@ -132,7 +154,6 @@ export default function App() {
   const [dismissedActivity, setDismissedActivity] = useState<string>();
   const [adding, setAdding] = useState(false);
   const [groups, setGroups] = useState(false);
-  const [editing, setEditing] = useState<AgentProfile>();
   const [inspectorWidth, setInspectorWidth] = useState(() =>
     Math.min(440, Math.round(innerWidth * 0.312)),
   );
@@ -218,7 +239,8 @@ export default function App() {
   const commands = [
     { label: 'New conversation', run: () => s.newChat() },
     { label: 'Add agent', run: () => setAdding(true) },
-    { label: 'Open computer', run: () => setInspector(true) },
+    { label: 'Agent settings', run: () => openPanel('agent') },
+    { label: 'Open computer', run: () => openPanel('screen') },
     { label: 'Manage connections', run: settings },
     { label: 'Toggle appearance', run: () => s.setTheme(s.theme === 'dark' ? 'light' : 'dark') },
     ...(historyResults ?? s.sessions).map((c) => ({
@@ -328,8 +350,10 @@ export default function App() {
                   Plugins
                 </button>
                 <button onClick={settings}>
-                  <BridgeMark />
-                  <span>Settings</span>
+                  <span className="footer-icon">
+                    <Gear size={19} />
+                  </span>
+                  Settings
                 </button>
               </div>
             </div>
@@ -357,11 +381,21 @@ export default function App() {
                     </IconButton>
                   )}
                   {bot ? (
-                    <BotAvatar id={bot.id} appearance={bot.appearance} small />
+                    <button
+                      type="button"
+                      className="chat-header-agent"
+                      aria-label={`${bot.name} settings`}
+                      onClick={() => openPanel('agent')}
+                    >
+                      <BotAvatar id={bot.id} appearance={bot.appearance} small />
+                      <span>{bot.name}</span>
+                    </button>
                   ) : (
-                    <BridgeMark />
+                    <>
+                      <BridgeMark />
+                      <span>Bridge</span>
+                    </>
                   )}
-                  <span>{bot?.name ?? 'Bridge'}</span>
                   {s.status === 'connecting' && <span className="header-status">Connecting…</span>}
                 </div>
                 <div>
@@ -389,9 +423,9 @@ export default function App() {
                           <History size={16} />
                           Conversation history
                         </Dropdown.Item>
-                        <Dropdown.Item disabled={!bot} onSelect={() => setEditing(bot)}>
-                          <Paintbrush size={16} />
-                          Customize agent
+                        <Dropdown.Item disabled={!bot} onSelect={() => openPanel('agent')}>
+                          <SlidersHorizontal size={16} />
+                          Agent settings
                         </Dropdown.Item>
                         <Dropdown.Item onSelect={settings}>
                           <Settings2 size={16} />
@@ -405,7 +439,7 @@ export default function App() {
                     aria-expanded={inspector}
                     onClick={() => setInspector(!inspector)}
                   >
-                    <Monitor size={18} />
+                    <PanelRight size={18} />
                   </IconButton>
                 </div>
               </header>
@@ -481,13 +515,55 @@ export default function App() {
               <IconButton label="Close agent details" onClick={() => setInspector(false)}>
                 <ChevronLeft size={19} />
               </IconButton>
+              <div className="panel-tabs" role="tablist" aria-label="Agent details">
+                {panelTabs.map((t) => (
+                  <button
+                    key={t.id}
+                    role="tab"
+                    id={`panel-tab-${t.id}`}
+                    aria-selected={tab === t.id}
+                    aria-controls={`panel-${t.id}`}
+                    onClick={() => openPanel(t.id)}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
               <IconButton label="Agent connection settings" onClick={settings}>
                 <Settings2 size={18} />
               </IconButton>
             </header>
-            <div className="inspector-content">
+            {/* Every tab stays mounted so a live screen keeps streaming while you edit. */}
+            <div
+              className="inspector-content"
+              role="tabpanel"
+              id="panel-agent"
+              aria-labelledby="panel-tab-agent"
+              hidden={tab !== 'agent'}
+            >
+              <AgentPanel />
+            </div>
+            <div
+              className="inspector-content"
+              role="tabpanel"
+              id="panel-screen"
+              aria-labelledby="panel-tab-screen"
+              hidden={tab !== 'screen'}
+            >
               <Computer />
-              <p className="screen-caption">{bot ? `${bot.name}’s screen` : 'Agent screen'}</p>
+              <p className="screen-caption">
+                {bot
+                  ? `${bot.name}’s own screen. It opens apps and browses here, apart from yours.`
+                  : 'Agent screen'}
+              </p>
+            </div>
+            <div
+              className="inspector-content"
+              role="tabpanel"
+              id="panel-routines"
+              aria-labelledby="panel-tab-routines"
+              hidden={tab !== 'routines'}
+            >
               <TaskSummary key={s.profile} />
             </div>
           </aside>
@@ -497,17 +573,7 @@ export default function App() {
             <Groups onClose={() => setGroups(false)} />
           </Suspense>
         )}
-        {adding && <AddBot open onOpenChange={setAdding} />}
-        {editing && (
-          <AddBot
-            key={editing.id}
-            open
-            profile={editing}
-            onOpenChange={(open) => {
-              if (!open) setEditing(undefined);
-            }}
-          />
-        )}
+        {adding && <NewAgent onClose={() => setAdding(false)} />}
         <Dialog.Root open={palette} onOpenChange={setPalette}>
           <Dialog.Portal>
             <Dialog.Overlay className="dialog-overlay" />

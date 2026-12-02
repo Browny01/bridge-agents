@@ -946,6 +946,7 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
             }
             json!(agent)
         }
+        "agents.delete" => engine.delete_agent(str_param(p, "id")?)?,
         "sessions.list" => {
             // Sub-agent sessions ("↳ …") belong to the conversation that started them.
             let sessions: Vec<_> = j

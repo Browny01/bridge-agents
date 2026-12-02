@@ -181,12 +181,14 @@ function Table({ node }: { node: UiNode }) {
   const [typed, setTyped] = useState('');
   const [filter, setFilter] = useState('');
   useEffect(() => {
+    // Only a changed filter goes back to the first page (not the first render).
+    if (typed === filter) return;
     const t = setTimeout(() => {
       setFilter(typed);
       setOffset(0);
     }, 250);
     return () => clearTimeout(t);
-  }, [typed]);
+  }, [typed, filter]);
   const { page, error } = useData(handle, {
     offset,
     limit: size,

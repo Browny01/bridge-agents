@@ -360,6 +360,27 @@ impl Journal {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
+    /// Removes an agent with its conversations (sessions, their events and state). Returns how
+    /// many conversations went with it.
+    pub fn delete_agent(&self, id: &str) -> Result<usize> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute(
+            "DELETE FROM events WHERE session IN (SELECT id FROM sessions WHERE agent = ?1)",
+            [id],
+        )?;
+        tx.execute(
+            "DELETE FROM kv WHERE session IN (SELECT id FROM sessions WHERE agent = ?1)",
+            [id],
+        )?;
+        let sessions = tx.execute("DELETE FROM sessions WHERE agent = ?1", [id])?;
+        if tx.execute("DELETE FROM agents WHERE id = ?1", [id])? == 0 {
+            anyhow::bail!("no agent `{id}`");
+        }
+        tx.commit()?;
+        Ok(sessions)
+    }
+
     pub fn agent(&self, id: &str) -> Result<Agent> {
         self.agents()?
             .into_iter()

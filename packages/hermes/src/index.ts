@@ -1,6 +1,8 @@
 import type { AgentInteraction } from '@bridge/core';
 import {
   noCapabilities,
+  avatarFaces,
+  avatarShapes,
   type AgentProvider,
   type AgentCapabilities,
   type AgentEvent,
@@ -423,8 +425,15 @@ export class HermesProvider implements AgentProvider {
             color: /^#[0-9a-f]{6}$/i.test(String(appearance.color))
               ? String(appearance.color)
               : undefined,
-            shape: ['circle', 'triangle', 'rounded'].includes(String(appearance.shape))
+            shape: (avatarShapes as readonly string[]).includes(String(appearance.shape))
               ? (appearance.shape as BotCustomization['shape'])
+              : undefined,
+            face: (avatarFaces as readonly string[]).includes(String(appearance.face))
+              ? (appearance.face as BotCustomization['face'])
+              : undefined,
+            glyph: typeof appearance.glyph === 'string' ? appearance.glyph.slice(0, 8) : undefined,
+            color2: /^#[0-9a-f]{6}$/i.test(String(appearance.color2))
+              ? String(appearance.color2)
               : undefined,
           },
           appearanceRevision: Number(object(p.ui_meta_revisions)['bridge-agents'] || 0),
@@ -486,6 +495,9 @@ export class HermesProvider implements AgentProvider {
           title: options.title,
           color: options.color,
           shape: options.shape,
+          face: options.face,
+          glyph: options.glyph,
+          color2: options.color2,
           reasoning: options.reasoning,
           serviceTier: options.serviceTier,
         },

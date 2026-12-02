@@ -1427,23 +1427,7 @@ h3 {
   line-height: 1.6;
   color: var(--muted);
 }
-.new-bot-avatar {
-  display: flex;
-  justify-content: center;
-  padding: 0.71429rem 0 1.57143rem;
-}
-.new-bot-avatar .bot-avatar {
-  width: 5.14286rem;
-  height: 5.14286rem;
-}
-.add-bot-dialog > p {
-  text-align: center;
-}
-.add-bot-dialog form > .button,
-.add-bot-dialog > .button {
-  display: flex;
-  margin: 1.42857rem auto 0;
-}
+
 .field-hint {
   font-size: 0.78571rem;
   color: var(--muted);
@@ -1618,48 +1602,7 @@ h3 {
     scroll-behavior: auto !important;
   }
 }
-.bot-editor {
-  max-height: calc(100dvh - 2.28571rem);
-  overflow-y: auto;
-}
-.bot-editor fieldset {
-  border: 0;
-  padding: 0;
-  margin: 0;
-  display: grid;
-  gap: 0.85714rem;
-  min-width: 0;
-}
-.bot-editor textarea,
-.bot-editor input,
-.bot-editor select {
-  width: 100%;
-}
-.bot-editor select {
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 0.64286rem;
-  color: var(--text);
-  padding: 0.71429rem;
-}
-.bot-look {
-  display: grid;
-  grid-template-columns: 5.71429rem 1fr;
-  gap: 1rem;
-}
-.bot-look input[type='color'] {
-  padding: 0.28571rem;
-  height: 3rem;
-}
-.bot-editor summary {
-  cursor: pointer;
-  padding: 0.57143rem 0;
-  color: var(--muted);
-  font-size: 0.92857rem;
-}
-.bot-editor details label {
-  margin-bottom: 0.71429rem;
-}
+
 /* Settings occupy the workspace; chat and computer stay mounted behind navigation. */
 :root {
   font-size: calc(14px * var(--ui-scale, 1));

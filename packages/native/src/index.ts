@@ -266,6 +266,20 @@ function splitModel(ref: string) {
 }
 
 /** Bridge's client for its own runtime (`native/` in this repository). */
+/** What Bridge keeps in an agent's `meta`. Empty strings clear a field (null leaves it). */
+function looks(o: Partial<BotCustomization>) {
+  return {
+    color: o.color,
+    shape: o.shape,
+    description: o.description,
+    face: o.face,
+    glyph: o.glyph ?? '',
+    color2: o.color2 ?? '',
+    image: o.image ?? '',
+    ...(o.compute ? { compute: { dial: o.compute } } : {}),
+  };
+}
+
 export class BridgeNativeProvider implements AgentProvider {
   readonly capabilities = {
     ...noCapabilities,
@@ -574,12 +588,7 @@ export class BridgeNativeProvider implements AgentProvider {
       name,
       persona: options.soul,
       model,
-      meta: {
-        color: options.color,
-        shape: options.shape,
-        description: options.description,
-        ...(options.compute ? { compute: { dial: options.compute } } : {}),
-      },
+      meta: looks(options),
     });
     return { id: agent.id, warnings: [] };
   }
@@ -597,6 +606,10 @@ export class BridgeNativeProvider implements AgentProvider {
       description: typeof meta.description === 'string' ? meta.description : '',
       color: typeof meta.color === 'string' ? meta.color : undefined,
       shape: meta.shape as BotCustomization['shape'] | undefined,
+      face: meta.face as BotCustomization['face'] | undefined,
+      glyph: typeof meta.glyph === 'string' ? meta.glyph : '',
+      color2: typeof meta.color2 === 'string' ? meta.color2 : '',
+      image: typeof meta.image === 'string' ? meta.image : '',
       compute:
         typeof (meta.compute as { dial?: unknown } | undefined)?.dial === 'string'
           ? String((meta.compute as { dial: string }).dial)
@@ -614,13 +627,12 @@ export class BridgeNativeProvider implements AgentProvider {
           ? `${options.provider}/${options.model}`
           : options.model
         : undefined,
-      meta: {
-        color: options.color,
-        shape: options.shape,
-        description: options.description,
-        ...(options.compute ? { compute: { dial: options.compute } } : {}),
-      },
+      meta: looks(options),
     });
+  }
+
+  async deleteProfile(id: string) {
+    return this.rpc.call<{ conversations: number; workspace: string }>('agents.delete', { id });
   }
 
   async models(): Promise<ModelCatalog> {

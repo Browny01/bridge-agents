@@ -13,6 +13,8 @@ cargo build --release
 
 `~/.bridge-native/runtime.toml` holds providers, agents and hard budgets (`[limits]`). API keys go in `~/.bridge-native/env` as `KEY=value` lines; each provider names its key in `api_key_env`. For a ChatGPT subscription, run `bridge login chatgpt`.
 
+**Agents.** Make, edit and delete agents in Bridge (right panel → Agent), or list them under `[[agents]]` in `runtime.toml`. Agents from `runtime.toml` are re-created at start, so delete those there. Deleting an agent removes its conversations and routines; its workspace folder stays on disk.
+
 ## Permissions
 
 Every action a cell takes is checked against `~/.bridge-native/policy.toml`. Edits apply immediately. `bridge policy test` checks the file and its examples.

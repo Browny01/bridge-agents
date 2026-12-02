@@ -566,3 +566,82 @@ async fn a2a_server_and_client_round_trip() {
     assert_eq!(out["answer"], "pong", "{out}");
     assert_eq!(of(&events, "agent.result")[0]["from"], "Remote Beta");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_made_in_bridge_can_be_deleted_with_their_conversations() {
+    let r = rig("", "");
+    // Agents from runtime.toml come back on restart, so they are removed there.
+    let err = r.engine.delete_agent("a").unwrap_err().to_string();
+    assert!(err.contains("runtime.toml"), "{err}");
+
+    let ws = r.home.join("ws-c");
+    r.engine
+        .journal
+        .upsert_agent(&bridge_native::journal::Agent {
+            id: "c".into(),
+            name: "Gamma".into(),
+            model: "mock/big".into(),
+            workspace: ws.display().to_string(),
+            persona: String::new(),
+            meta: json!({}),
+        })
+        .unwrap();
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(ws.join("notes.txt"), "keep me").unwrap();
+    let session = r.engine.journal.create_session("c").unwrap().id;
+    r.engine
+        .journal
+        .append(&session, "user.message", json!({"text": "hi"}))
+        .unwrap();
+    let routine = r
+        .engine
+        .routines
+        .save(
+            bridge_native::routines::Routine {
+                id: "c-daily".into(),
+                name: "Daily".into(),
+                agent: "c".into(),
+                enabled: true,
+                prompt: "say hi".into(),
+                when: "every day at 9am".into(),
+                ..Default::default()
+            },
+            "test",
+        )
+        .unwrap();
+    let other = r
+        .engine
+        .routines
+        .save(
+            bridge_native::routines::Routine {
+                id: "a-daily".into(),
+                name: "Alpha daily".into(),
+                agent: "a".into(),
+                enabled: true,
+                prompt: "say hi".into(),
+                when: "every day at 9am".into(),
+                ..Default::default()
+            },
+            "test",
+        )
+        .unwrap();
+
+    let out = r.engine.delete_agent("c").unwrap();
+    assert_eq!(out["conversations"], 1);
+    assert!(r.engine.journal.agent("c").is_err());
+    assert!(r.engine.journal.session(&session).is_err());
+    assert!(
+        r.engine
+            .journal
+            .session_events(&session)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(r.engine.routines.get(&routine.id).is_err());
+    assert!(r.engine.routines.get(&other.id).is_ok());
+    // The user's files stay.
+    assert_eq!(
+        std::fs::read_to_string(ws.join("notes.txt")).unwrap(),
+        "keep me"
+    );
+}

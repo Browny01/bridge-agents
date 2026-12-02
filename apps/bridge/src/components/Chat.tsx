@@ -147,7 +147,11 @@ const Message = memo(function Message({
       )}
     </>
   ) : (
-    <article className={`message message-${message.role} ${fresh ? 'message-new' : ''}`}>
+    // Focusable so a tap shows this message's actions on touch screens.
+    <article
+      tabIndex={-1}
+      className={`message message-${message.role} ${fresh ? 'message-new' : ''}`}
+    >
       <div className="message-content">
         {message.role === 'user' && (
           <div className="user-attachments">
@@ -599,6 +603,7 @@ export function Chat() {
                   data-index={item.index}
                   ref={virtualizer.measureElement}
                   className="virtual-message"
+                  data-last={item.index === rows.length - 1 || undefined}
                   style={{ transform: `translateY(${item.start}px)` }}
                 >
                   <Message message={rows[item.index]} fresh={seen.fresh.has(rows[item.index].id)} />
@@ -608,7 +613,14 @@ export function Chat() {
           </>
         ) : (
           <div className="welcome">
-            {connected ? <BotAvatar id={s.profile} /> : <BridgeMark />}
+            {connected ? (
+              <BotAvatar
+                id={s.profile}
+                appearance={s.profiles.find((p) => p.id === s.profile)?.appearance}
+              />
+            ) : (
+              <BridgeMark />
+            )}
             <h1>
               {connected
                 ? (s.profiles.find((p) => p.id === s.profile)?.name ?? 'Your agent')

@@ -582,6 +582,7 @@ fn permitted_runtime_frame(text: &str) -> bool {
                 | "agents.list"
                 | "agents.create"
                 | "agents.update"
+                | "agents.delete"
                 | "sessions.list"
                 | "sessions.create"
                 | "sessions.get"

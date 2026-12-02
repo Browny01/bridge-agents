@@ -101,7 +101,13 @@ function Viewer() {
     [provider, refresh, status],
   );
   async function observe() {
-    if (!provider || !gateway?.id || !target.current) return;
+    if (!provider || !target.current) return;
+    if (!gateway?.id) {
+      setError(
+        'The screen stream needs the Bridge app or your Bridge website. This browser preview can’t open it.',
+      );
+      return;
+    }
     const generation = ++epoch.current;
     setBusy(true);
     setError('');
