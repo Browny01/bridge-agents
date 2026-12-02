@@ -34,5 +34,6 @@ pub mod secrets;
 pub mod server;
 pub mod service;
 pub mod skills;
+pub mod ui;
 #[cfg(target_os = "linux")]
 pub mod x11;

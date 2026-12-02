@@ -2829,3 +2829,410 @@ kbd {
 .peer-reply summary svg:last-child {
   margin-left: auto;
 }
+
+/* ───────────── generative UI ───────────── */
+.genui {
+  /* Validated categorical order (dark steps); light steps below. */
+  --viz-1: #338ced;
+  --viz-2: #e76624;
+  --viz-3: #00a888;
+  --viz-4: #d28e05;
+  --viz-5: #e24d8b;
+  --viz-6: #0aac23;
+  --viz-7: #9887ef;
+  --viz-8: #eb6263;
+  --viz-grid: #303030;
+  --viz-axis: #474747;
+  --viz-good: #53c556;
+  --viz-bad: #eb6263;
+  display: grid;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+  min-width: 0;
+  max-width: 100%;
+}
+:root[data-theme='light'] .genui {
+  --viz-1: #257de0;
+  --viz-2: #f47230;
+  --viz-3: #00b894;
+  --viz-4: #f2a600;
+  --viz-5: #ee7fac;
+  --viz-6: #008a17;
+  --viz-7: #6a4ce2;
+  --viz-8: #ec4647;
+  --viz-grid: #e7e7e7;
+  --viz-axis: #c2c2c2;
+  --viz-good: #006c10;
+  --viz-bad: #c42b2c;
+}
+.genui-card {
+  min-width: 0;
+  padding: 0.85rem 0.95rem;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+}
+.genui-card > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.6rem;
+}
+.genui-card h3 {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+.genui-card > header:not(:has(h3)) {
+  justify-content: flex-end;
+}
+.genui-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+.genui-row > * {
+  flex: 1 1 13rem;
+}
+.genui-column {
+  display: grid;
+  gap: 0.75rem;
+}
+.genui-grid {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+}
+.genui-metric {
+  display: grid;
+  gap: 0.15rem;
+  align-content: start;
+}
+.genui-label,
+.genui-metric small,
+.genui-note,
+.genui-pager {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.genui-metric strong {
+  font-size: 1.7rem;
+  font-weight: 650;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.genui-delta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.genui-delta.up {
+  color: var(--viz-good);
+}
+.genui-delta.down {
+  color: var(--viz-bad);
+}
+.genui-text > :first-child {
+  margin-top: 0;
+}
+.genui-toggle,
+.genui-pager button,
+.genui-tabs [role='tab'] {
+  border: 0;
+  border-radius: 0.6rem;
+  padding: 0.3rem 0.6rem;
+  background: var(--hover);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+.genui-toggle:hover,
+.genui-pager button:hover:not(:disabled) {
+  background: var(--selected);
+}
+.genui-chart {
+  position: relative;
+  min-width: 0;
+  width: 100%;
+}
+.genui-plot {
+  position: relative;
+  touch-action: pan-y;
+}
+.genui-plot svg,
+.genui-pie svg {
+  display: block;
+  overflow: visible;
+}
+.genui-plot .grid {
+  stroke: var(--viz-grid);
+  stroke-width: 1;
+}
+.genui-plot .axis {
+  stroke: var(--viz-axis);
+  stroke-width: 1;
+}
+.genui-plot .tick {
+  fill: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.genui-plot .line {
+  fill: none;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.genui-plot .crosshair {
+  stroke: var(--muted);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+.genui-plot .dot,
+.genui-pie .slice {
+  stroke: var(--panel);
+  stroke-width: 2;
+}
+.genui-tooltip {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  gap: 0.2rem;
+  min-width: 8rem;
+  max-width: 14rem;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 0.7rem;
+  background: var(--panel);
+  box-shadow: 0 8px 24px -8px #0008;
+  font-size: 0.8rem;
+  pointer-events: none;
+}
+.genui-tooltip span,
+.genui-legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.genui-tooltip b {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.genui-tooltip i,
+.genui-legend i {
+  flex: none;
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 0.2rem;
+}
+.genui-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.9rem;
+  margin: 0.6rem 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+.genui-pie {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+}
+.genui-pie .pie-total {
+  fill: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+}
+.genui-pie-legend {
+  flex: 1 1 11rem;
+  display: grid;
+  gap: 0.3rem;
+  margin: 0;
+}
+.genui-pie-legend li.active {
+  color: var(--text);
+}
+.genui-pie-legend span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.genui-pie-legend b {
+  margin-left: auto;
+  color: var(--text);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.genui-note {
+  margin: 0.4rem 0 0;
+  font-size: 0.78rem;
+}
+.genui-filter {
+  width: 100%;
+  margin-bottom: 0.5rem;
+  padding: 0.45rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.88rem;
+}
+.genui-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  border-radius: 0.6rem;
+}
+.genui-table-wrap table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.86rem;
+}
+.genui-table-wrap th,
+.genui-table-wrap td {
+  padding: 0.4rem 0.6rem;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  white-space: nowrap;
+}
+.genui-table-wrap .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.genui-table-wrap th button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.genui-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+.genui-pager > span:last-child {
+  display: flex;
+  gap: 0.3rem;
+}
+.genui-pager button {
+  display: grid;
+  place-items: center;
+  padding: 0.25rem;
+}
+.genui-pager button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.genui-loading {
+  display: grid;
+  place-items: center;
+  min-height: 6rem;
+  color: var(--muted);
+}
+.genui-error {
+  margin: 0;
+  color: var(--viz-bad);
+  font-size: 0.88rem;
+}
+.genui-code {
+  overflow-x: auto;
+  font-size: 0.8rem;
+}
+.genui-diagram {
+  overflow-x: auto;
+}
+.genui-diagram svg {
+  max-width: 100%;
+  height: auto;
+}
+.genui-form fieldset {
+  display: grid;
+  gap: 0.7rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.genui-field {
+  display: grid;
+  gap: 0.25rem;
+}
+.genui-field label,
+.genui-check label {
+  font-size: 0.86rem;
+  color: var(--muted);
+}
+.genui-field input,
+.genui-field select,
+.genui-field textarea {
+  width: 100%;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.92rem;
+}
+.genui-check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.genui-submit {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.8rem;
+  padding: 0.5rem 1.1rem;
+  border: 0;
+  border-radius: 0.75rem;
+  background: var(--text);
+  color: var(--bg);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.genui-submit:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.genui-sent {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0.8rem 0 0;
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+.genui-tabs [role='tablist'] {
+  display: flex;
+  gap: 0.3rem;
+  overflow-x: auto;
+  margin-bottom: 0.6rem;
+}
+.genui-tabs [role='tab'] {
+  background: transparent;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.genui-tabs [role='tab'][aria-selected='true'] {
+  background: var(--hover);
+  color: var(--text);
+}

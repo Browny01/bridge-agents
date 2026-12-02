@@ -83,12 +83,32 @@ export interface AgentTool {
   /** Screenshots this step took (handles the provider can turn into images). */
   images?: string[];
 }
+/** One generative UI component (`kind` plus its fields); tables and charts hold a data handle. */
+export type UiNode = { kind: string; [field: string]: unknown };
+/** Components an agent showed with one `ui.show`, and the forms in it already sent. */
+export interface UiBlock {
+  id: string;
+  spec: UiNode;
+  /** Values sent per form id. */
+  sent?: Record<string, Record<string, unknown>>;
+}
+/** Rows the runtime serves for a table page or a chart's points. */
+export interface UiPage {
+  columns: string[];
+  kinds?: string[];
+  rows: unknown[][];
+  total: number;
+  xKind?: string;
+  note?: string | null;
+}
 export interface AgentMessage {
   id: string;
   role: 'user' | 'assistant' | 'tool';
   content: string;
   tool?: AgentTool;
   attachments?: MessageAttachment[];
+  /** Generative UI shown with this reply. */
+  ui?: UiBlock[];
 }
 export interface AgentSession {
   id: string;
@@ -248,6 +268,15 @@ export interface AgentProvider {
   image?(handle: string): Promise<string>;
   /** A stored file as an object or data URL, for showing and downloading attachments. */
   file?(handle: string, mime: string): Promise<string>;
+  /** Rows for a generative UI table page or chart (`{offset, limit, sort, desc, filter}` or `{chart, x, y, points}`). */
+  uiData?(handle: string, query: Record<string, unknown>): Promise<UiPage>;
+  /** Sends a generative UI form's values to the agent. */
+  uiSubmit?(
+    sessionId: string,
+    ui: string,
+    form: string,
+    values: Record<string, unknown>,
+  ): Promise<void>;
   /** Puts files back the way they were before a tool step ran. */
   undoStep?(sessionId: string, toolId: string): Promise<void>;
   attach(id: string, profile: string, file: File): Promise<AgentAttachment>;

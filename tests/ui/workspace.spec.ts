@@ -1090,3 +1090,168 @@ test('stored attachments show in both directions and download', async ({ page })
   const asked = await page.evaluate(() => (window as unknown as { asked: string[] }).asked);
   expect(asked).toEqual(expect.arrayContaining(['h:v image/jpeg', 'h:r text/csv']));
 });
+
+test('generative UI: a 10,000-row chart, table, form and diagram fit the screen', async ({
+  page,
+}, info) => {
+  await page.goto('/');
+  await bots(page);
+  await page.evaluate(async () => {
+    const source = '/src/lib/store.ts';
+    const { useBridge } = await import(source);
+    const state = useBridge.getState();
+    // 10,000 rows live on the "runtime"; Bridge only ever receives what it asks for.
+    const rows = Array.from({ length: 10_000 }, (_, i) => [
+      new Date(Date.UTC(2000, 0, 1) + i * 86_400_000).toISOString().slice(0, 10),
+      1000 + (i % 30) * 10 + (i === 7777 ? 50_000 : 0),
+      500 + (i % 11),
+    ]);
+    const calls: Record<string, unknown>[] = [];
+    const submitted: unknown[] = [];
+    Object.assign(window, { uiCalls: calls, uiSubmitted: submitted });
+    const chat = state.conversations['chief-chat'];
+    useBridge.setState({
+      provider: {
+        ...state.provider,
+        uiData: async (_handle: string, q: Record<string, unknown>) => {
+          calls.push(q);
+          const columns = ['date', 'revenue', 'cost'];
+          if (q.chart) {
+            const step = Math.ceil(rows.length / Number(q.points));
+            const picked = rows.filter((_, i) => i % step === 0 || i === 7777);
+            return {
+              columns: ['date', 'revenue'],
+              xKind: 'date',
+              total: rows.length,
+              rows: picked.map((r) => [r[0], r[1]]),
+              note: `${picked.length} of 10000 points, chosen to keep the shape`,
+            };
+          }
+          const offset = Number(q.offset ?? 0);
+          return {
+            columns,
+            kinds: ['date', 'number', 'number'],
+            total: rows.length,
+            offset,
+            rows: rows.slice(offset, offset + Number(q.limit ?? 20)),
+          };
+        },
+        uiSubmit: async (...args: unknown[]) => {
+          submitted.push(args);
+        },
+      },
+      conversations: {
+        ...state.conversations,
+        'chief-chat': {
+          ...chat,
+          messages: [
+            ...chat.messages,
+            {
+              id: 'a-ui',
+              role: 'assistant',
+              content: 'Here is the dashboard.',
+              ui: [
+                {
+                  id: 'u1',
+                  spec: {
+                    kind: 'column',
+                    children: [
+                      {
+                        kind: 'row',
+                        children: [
+                          { kind: 'metric', label: 'Revenue', value: 1234567, delta: '+4.2%' },
+                          { kind: 'metric', label: 'Cost', value: 543210, delta: '-1.1%' },
+                        ],
+                      },
+                      {
+                        kind: 'chart',
+                        type: 'line',
+                        title: 'Revenue',
+                        data: 'h:sales',
+                        x: 'date',
+                        y: ['revenue'],
+                        rows: 10_000,
+                      },
+                      {
+                        kind: 'tabs',
+                        children: [
+                          {
+                            label: 'Trip',
+                            kind: 'form',
+                            id: 'form9',
+                            title: 'Trip',
+                            fields: [
+                              { name: 'city', required: true },
+                              { name: 'nights', type: 'number' },
+                              { name: 'class', type: 'select', options: ['economy', 'business'] },
+                            ],
+                          },
+                          {
+                            label: 'Flow',
+                            kind: 'diagram',
+                            mermaid: 'flowchart LR; Ask-->Plan; Plan-->Book',
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+  });
+  const chart = page.getByRole('img', { name: 'line chart of revenue by date' });
+  await expect(chart).toBeVisible();
+  await expect(page.getByText('+4.2%')).toBeVisible();
+  // It asked for screen-sized points, never the 10,000 rows, and nothing overflows.
+  const calls = await page.evaluate(
+    () => (window as unknown as { uiCalls: { points?: number }[] }).uiCalls,
+  );
+  expect(calls[0].points).toBeLessThanOrEqual(600);
+  const fits = await page.evaluate(() => {
+    const svg = document.querySelector('.genui-plot svg')!.getBoundingClientRect();
+    const card = document
+      .querySelector('.genui .genui-card:has(.genui-plot)')!
+      .getBoundingClientRect();
+    return {
+      svg: svg.right,
+      card: card.right,
+      vw: innerWidth,
+      page: document.documentElement.scrollWidth,
+    };
+  });
+  expect(fits.svg).toBeLessThanOrEqual(fits.card);
+  expect(fits.card).toBeLessThanOrEqual(fits.vw);
+  expect(fits.page).toBeLessThanOrEqual(fits.vw);
+  // Hover or tap shows the values under the pointer.
+  const box = (await chart.boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5);
+  await expect(page.locator('.genui-tooltip')).toContainText('revenue');
+  await page.screenshot({ path: info.outputPath('genui.png'), fullPage: false });
+  // The same data as a paged table.
+  await page.getByRole('button', { name: 'Table', exact: true }).click();
+  await expect(page.getByText('1–20 of 10,000')).toBeVisible();
+  await page.getByRole('button', { name: 'Next rows' }).click();
+  await expect(page.getByText('21–40 of 10,000')).toBeVisible();
+  // Forms check required fields in the browser and send typed values.
+  await page.getByLabel('city').fill('Paris');
+  await page.getByLabel('nights').fill('3');
+  await page.getByLabel('class').selectOption('business');
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(page.getByText('Sent to the agent')).toBeVisible();
+  const sent = await page.evaluate(
+    () => (window as unknown as { uiSubmitted: unknown[] }).uiSubmitted,
+  );
+  expect(sent[0]).toEqual([
+    'chief-chat',
+    'u1',
+    'form9',
+    { city: 'Paris', nights: '3', class: 'business' },
+  ]);
+  // Diagrams render with Mermaid on demand.
+  await page.getByRole('tab', { name: 'Flow' }).click();
+  await expect(page.locator('.genui-diagram svg')).toBeVisible({ timeout: 15000 });
+});

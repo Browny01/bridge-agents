@@ -196,6 +196,8 @@ pub struct CellHost {
     pub images: RefCell<Vec<String>>,
     /// Files this cell sent to the user with `fs.share` ({name, mime, size, handle, path}).
     pub files: RefCell<Vec<Value>>,
+    /// Generative UI this cell showed with `ui.show` ({id, spec}).
+    pub ui: RefCell<Vec<Value>>,
     vault: RefCell<Option<Vault>>,
     http: reqwest::blocking::Client,
 }
@@ -238,6 +240,16 @@ desktop.handoff(reason): the user takes over (sign-in, captcha), then hands back
 desktop.trajectory() · desktop.replay(steps, {params?, allowRisky?, fallback?: "llm"}) · desktop.run(goal, {selector?, maxSteps?}) · desktop.stop()
 Typing secret("name") works when the secret allows the host "desktop". Clicks like Send, Delete or Pay ask the user once the conversation has read untrusted content."#;
 
+pub const UI_HELP: &str = r#"ui.show(spec) → "shown in the chat as u1a2b3; …": puts components in the conversation, under your reply. A spec is one component or an array of them (a column).
+{kind: "metric", label, value: a number (Bridge formats it) or short text, format?: "currency" | "percent" (0.42 → 42%), currency?: "USD", delta?: "+4%", hint?}
+{kind: "table", data, columns?: ["name", {key, label}], title?}
+{kind: "chart", type: "line" | "area" | "bar" | "scatter" | "pie", data, x: "date", y: "revenue" | ["revenue", "cost"], title?}
+{kind: "form", title?, fields: [{name, label?, type?: "text" | "textarea" | "number" | "select" | "checkbox" | "date", options?, required?, value?, min?, max?}], submit?: "Send"}: the user's answers arrive as a message with the values as JSON
+{kind: "diagram", mermaid: "flowchart LR; A-->B"}   {kind: "text", text: "Markdown"}
+layout: {kind: "row" | "column" | "grid", children: [...]} · {kind: "tabs", children: [{label: "…", kind: …}]}
+Bar and pie charts add up y for each x, so data: "sales.csv", x: "region" gives totals per region.
+data: rows from code ([{date, revenue}] or [["date", "revenue"], [...]]), a CSV/TSV/JSON/JSONL file path, or a handle. It is stored and Bridge pages and thins it itself (a 10,000-row chart costs you a one-line receipt), so never print the rows: ui.show({kind: "chart", type: "line", data: "sales.csv", x: "date", y: "revenue"})"#;
+
 pub const API_INDEX: &str = r#"fs.read(path, {from?, lines?}) → string            fs.write(path, text)            fs.edit(path, old, new, {all?}) → string
 fs.list(dir?) → string[]                            fs.find(glob, {path?}) → string[]   fs.grep(regex, {path?, glob?}) → {file,line,text}[]
 fs.view(path, {page?}) shows you an image or PDF page · fs.share(path, {name?}) sends a file to the user with your reply
@@ -255,6 +267,7 @@ llm(prompt, {maxTokens?}) → string: one model call, for judgement inside routi
 browser.open(url) → {view}: page snapshot with refs like [e12] · browser.act([{click: "e12"}, {type: ["e4", "text"]}], {expect}) → {ok, view: changes} · help("browser") for all actions
 desktop.open() → {view}: your own screen as lines with refs like [d3] · desktop.act([{click: "d3"}], {expect}) · help("desktop")
 agent.spawn(task) → {answer, handle}: a sub-agent with only that task · agent.all([tasks]) in parallel · agent.ask(name, task) · help("agent")
+ui.show({kind: "chart", type: "line", data: "sales.csv" | rows, x: "date", y: "revenue"}) shows it in the chat; also metric, table, form, diagram, layouts; data never enters your context · help("ui")
 Writes are checkpointed (the user can undo them). POST/PUT/DELETE requests may wait for the user's approval or an undo window."#;
 
 impl CellHost {
@@ -295,6 +308,7 @@ impl CellHost {
             checkpoint: RefCell::new(None),
             images: RefCell::new(Vec::new()),
             files: RefCell::new(Vec::new()),
+            ui: RefCell::new(Vec::new()),
             vault: RefCell::new(None),
             http,
         }
@@ -2180,6 +2194,35 @@ impl CellHost {
                 self.images.borrow_mut().push(handle.clone());
                 Ok(json!({ "image": handle, "note": "attached for you to look at" }))
             }
+            "ui.show" => {
+                let spec = a.first().context("ui.show(spec): a component like {kind: 'chart', ...}")?;
+                let load = |data: &Value| -> Result<(crate::ui::Dataset, String)> {
+                    match data {
+                        Value::String(h) if h.starts_with("h:") => {
+                            Ok((crate::ui::Dataset::from_blob(&self.journal.get_blob(h)?)?, h.clone()))
+                        }
+                        Value::String(p) => {
+                            let path = self.gate.read_path(p)?;
+                            self.authorize(Effect::Read, &path.to_string_lossy(), "Read a file")?;
+                            let text = std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+                            Ok((crate::ui::Dataset::from_text(p, &text)?, p.clone()))
+                        }
+                        rows => Ok((crate::ui::Dataset::from_value(rows)?, "rows".into())),
+                    }
+                };
+                let store = |ds: &crate::ui::Dataset| self.journal.put_blob(ds.to_json().to_string().as_bytes(), "dataset");
+                let (spec, receipts) = crate::ui::prepare(spec, &load, &store)?;
+                let id = format!("u{}", &uuid::Uuid::new_v4().simple().to_string()[..6]);
+                self.ui.borrow_mut().push(json!({ "id": id, "spec": spec }));
+                let mut line = format!("shown in the chat as {id}");
+                for r in receipts {
+                    line.push_str(&format!("; {r}"));
+                }
+                if !crate::ui::find_form(&spec, None).is_empty() {
+                    line.push_str("; the user's answers come back as a message");
+                }
+                Ok(json!(line))
+            }
             "fs.list" => {
                 let dir = self
                     .gate
@@ -2469,6 +2512,7 @@ impl CellHost {
                 Some("browser") => BROWSER_HELP.to_string(),
                 Some("desktop") => DESKTOP_HELP.to_string(),
                 Some("agent") => AGENT_HELP.to_string(),
+                Some("ui") => UI_HELP.to_string(),
                 Some(n) => API_INDEX
                     .split("  ")
                     .flat_map(|chunk| chunk.lines())

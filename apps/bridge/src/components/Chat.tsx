@@ -47,6 +47,7 @@ import { Interactions } from './Interactions';
 import { ModelPicker } from './ModelPicker';
 import { Artifacts, visibleMessage, AttachmentPreview, formatSize, StoredFile } from './Artifacts';
 import { usePreferences } from '../lib/preferences';
+import { GenUi } from './GenUi';
 import { BridgeMark, BotAvatar } from './Brand';
 const EMPTY_MESSAGES: AgentMessage[] = [];
 const LazyMarkdown = lazy(() => import('./Markdown'));
@@ -96,6 +97,7 @@ const Message = memo(function Message({
 }) {
   // Paths in a reply become download cards only where the platform can read them back.
   const paths = useBridge((s) => !!s.provider?.readArtifact);
+  const sessionId = useBridge((s) => s.activeId);
   const peerReply = message.role === 'user' ? peerReplyParts(message.content) : undefined;
   const text = cleanText(
     message.role === 'assistant'
@@ -168,6 +170,9 @@ const Message = memo(function Message({
         )}
         {text && <Markdown text={text} />}
         {paths && message.role === 'assistant' && <Artifacts text={message.content} />}
+        {message.role === 'assistant' && !!message.ui?.length && (
+          <GenUi blocks={message.ui} sessionId={sessionId} />
+        )}
         {message.role === 'assistant' && !!message.attachments?.length && (
           <div className="artifacts">
             {message.attachments.map((a, i) => (

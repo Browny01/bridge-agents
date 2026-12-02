@@ -106,6 +106,19 @@ fn takes_effort(p: &crate::config::ProviderConfig) -> bool {
         )
 }
 
+/// What a cell produced besides its result.
+pub struct CellOutput {
+    pub result: cells::CellResult,
+    pub printed: String,
+    pub checkpoint: Option<String>,
+    /// Images to show the model with the result (blob handles).
+    pub images: Vec<String>,
+    /// Files sent to the user with `fs.share`.
+    pub files: Vec<Value>,
+    /// Generative UI shown with `ui.show`: `{id, spec}`.
+    pub ui: Vec<Value>,
+}
+
 /// Whether the model takes images (set `vision = false` for text-only local models).
 fn provider_vision(m: &crate::config::ModelConfig) -> bool {
     m.vision.unwrap_or(true)
@@ -411,6 +424,54 @@ impl Engine {
         Ok(())
     }
 
+    /// The user sent a form shown with `ui.show`: checks the values against its fields and
+    /// passes them to the agent as a user message. Each form can be sent once.
+    pub fn submit_form(
+        self: &Arc<Self>,
+        session: &str,
+        ui: &str,
+        form: Option<&str>,
+        values: &Value,
+    ) -> Result<Value> {
+        let events = self.journal.session_events(session)?;
+        let spec = events
+            .iter()
+            .filter(|e| e.kind == "cell.result")
+            .flat_map(|e| e.data["ui"].as_array().cloned().unwrap_or_default())
+            .find(|u| u["id"] == ui)
+            .map(|u| u["spec"].clone())
+            .with_context(|| format!("no ui {ui} in this conversation"))?;
+        let forms = crate::ui::find_form(&spec, form);
+        let [f] = forms.as_slice() else {
+            anyhow::bail!(
+                "ui {ui} has {} matching forms; pass `form` with the form's id",
+                forms.len()
+            );
+        };
+        let fid = f["id"].as_str().unwrap_or("");
+        if events.iter().any(|e| {
+            e.kind == "ui.submitted"
+                && e.data["ui"] == ui
+                && e.data["form"].as_str().unwrap_or("") == fid
+        }) {
+            anyhow::bail!("this form was already sent");
+        }
+        let typed = crate::ui::form_values(f, values)?;
+        let text = crate::ui::form_summary(f, &typed);
+        self.journal.append(
+            session,
+            "ui.submitted",
+            json!({ "ui": ui, "form": fid, "values": typed }),
+        )?;
+        self.journal.append(
+            session,
+            "user.message",
+            json!({ "text": text, "form": { "ui": ui, "id": fid, "title": f["title"], "values": typed } }),
+        )?;
+        self.start(session);
+        Ok(typed)
+    }
+
     pub fn cancel(&self, session: &str) -> bool {
         match self.running.lock().unwrap().get(session) {
             Some(tx) => {
@@ -663,13 +724,7 @@ impl Engine {
         code: String,
         cancel: &watch::Receiver<bool>,
         unsandboxed: bool,
-    ) -> Result<(
-        cells::CellResult,
-        String,
-        Option<String>,
-        Vec<String>,
-        Vec<Value>,
-    )> {
+    ) -> Result<CellOutput> {
         let journal = self.journal.clone();
         let sid = session.to_string();
         let gate = {
@@ -719,9 +774,14 @@ impl Engine {
             let result = cells::run(&code, f, timeout, paused);
             let printed = host.printed.borrow().clone();
             let checkpoint = host.checkpoint.borrow().clone().filter(|c| !c.is_empty());
-            let images = host.images.borrow().clone();
-            let files = host.files.borrow().clone();
-            (result, printed, checkpoint, images, files)
+            CellOutput {
+                result,
+                printed,
+                checkpoint,
+                images: host.images.borrow().clone(),
+                files: host.files.borrow().clone(),
+                ui: host.ui.borrow().clone(),
+            }
         })
         .await?;
         Ok(joined)
@@ -809,7 +869,14 @@ impl Engine {
             "cell.start",
             json!({ "call": call.id, "code": code }),
         );
-        let (result, printed, checkpoint, images, files) = match self
+        let CellOutput {
+            result,
+            printed,
+            checkpoint,
+            images,
+            files,
+            ui,
+        } = match self
             .run_code(session, agent, &call.id, code, cancel, false)
             .await
         {
@@ -840,6 +907,9 @@ impl Engine {
         }
         if !files.is_empty() {
             data["files"] = json!(files);
+        }
+        if !ui.is_empty() {
+            data["ui"] = json!(ui);
         }
         // Offer undo only when the cell actually changed files.
         if let Some(id) = checkpoint {
@@ -907,7 +977,7 @@ impl Engine {
         let run = self
             .run_code(session, agent, &call.id, code, cancel, false)
             .await;
-        let (result, _printed, _cp, images, _files) = match run {
+        let CellOutput { result, images, .. } = match run {
             Ok(x) => x,
             Err(e) => {
                 return json!({ "call": call.id, "ok": false, "content": format!("computer action crashed: {e}"), "receipt": "computer → crashed", "toolset": toolset });

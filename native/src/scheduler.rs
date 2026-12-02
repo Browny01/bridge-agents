@@ -315,7 +315,9 @@ impl Engine {
         let agent = self.agent(&r.agent)?;
         let (_tx, cancel) = tokio::sync::watch::channel(false);
         let prelude = format!("const trigger = {};\n", serde_json::to_string(input)?);
-        let (result, printed, _, _, _) = self
+        let crate::engine::CellOutput {
+            result, printed, ..
+        } = self
             .run_code(
                 session,
                 &agent,

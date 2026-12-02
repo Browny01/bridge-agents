@@ -591,6 +591,8 @@ fn permitted_runtime_frame(text: &str) -> bool {
                 | "usage.summary"
                 | "blobs.read"
                 | "blobs.write"
+                | "ui.data"
+                | "ui.submit"
                 | "approval.answer"
                 | "checkpoints.restore"
                 | "memory.list"

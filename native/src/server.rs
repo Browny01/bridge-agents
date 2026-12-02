@@ -1253,6 +1253,41 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
             s["stopped"] = json!(stopped);
             s
         }
+        "ui.data" => {
+            // What Bridge shows of a table or chart: a page of rows, or a chart's points.
+            let ds = crate::ui::Dataset::from_blob(&j.get_blob(str_param(p, "handle")?)?)?;
+            if let Some(chart) = p["chart"].as_str() {
+                let ys: Vec<String> = p["y"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect();
+                ds.series(
+                    chart,
+                    str_param(p, "x")?,
+                    &ys,
+                    p["points"].as_u64().unwrap_or(400) as usize,
+                )?
+            } else {
+                ds.page(
+                    p["offset"].as_u64().unwrap_or(0) as usize,
+                    p["limit"].as_u64().unwrap_or(50) as usize,
+                    p["sort"].as_str(),
+                    p["desc"] == true,
+                    p["filter"].as_str().unwrap_or(""),
+                )?
+            }
+        }
+        "ui.submit" => {
+            let values = engine.submit_form(
+                str_param(p, "session")?,
+                str_param(p, "ui")?,
+                p["form"].as_str(),
+                &p["values"],
+            )?;
+            json!({ "ok": true, "values": values })
+        }
         "blobs.read" => {
             let bytes = j.get_blob(str_param(p, "handle")?)?;
             if let Some(offset) = p["offset"].as_u64() {

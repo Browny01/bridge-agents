@@ -225,6 +225,30 @@ Attach images and files (up to 25 MB each) to a message in Bridge, or with `brid
 
 Uploads go through `blobs.write` in pieces (`{data, more}`, then `{upload, data}`), so large files fit through relays with frame limits; `blobs.read {handle, offset, length}` reads them back the same way.
 
+## Generative UI
+
+`ui.show(spec)` puts components in the conversation, under the agent's reply:
+
+```js
+ui.show([
+  { kind: 'metric', label: 'Revenue', value: 14986003.97, format: 'currency', delta: '+4%' },
+  { kind: 'chart', type: 'line', data: 'sales.csv', x: 'date', y: 'revenue' },
+  {
+    kind: 'form',
+    title: 'Trip',
+    fields: [
+      { name: 'city', required: true },
+      { name: 'nights', type: 'number' },
+    ],
+  },
+]);
+```
+
+- Components: `metric`, `table`, `chart` (`line`, `area`, `bar`, `scatter`, `pie`), `form`, `diagram` (Mermaid) and `text` (Markdown), laid out with `row`, `column`, `grid` and `tabs`. `help("ui")` lists the fields.
+- **Data stays out of the model's context.** A table's or chart's `data` (rows from code, a CSV/TSV/JSON/JSONL file in the workspace, or a handle) is stored as a dataset; the agent gets a one-line receipt. A 10,000-row chart costs about 60 tokens.
+- Bridge asks the runtime for what it shows (`ui.data`): a table page (offset, sort, filter), or a chart's points thinned to the screen width. Lines keep their shape and spikes; bars and pies add up y for each x and fold the smallest groups into "Other".
+- Forms: Bridge checks required fields, and the runtime checks every value against the field's type, options and range (`ui.submit`). Each form is sent once, and the answers reach the agent as a message with the values as JSON.
+
 ## Compute governor
 
 Each step's model and reasoning effort are chosen per step, inside your budgets.
@@ -400,6 +424,7 @@ OpenClaw maps the same way:
 | `browser.js` | The page script: refs, snapshots, actionability, recovery, extraction       |
 | `governor`   | Compute governor: per-step model and effort, escalation with reasons        |
 | `files`      | Attachments: uploads, model-sized images, PDFs, file names and types        |
+| `ui`         | Generative UI: spec checks, datasets, table pages, chart thinning, forms    |
 | `desktop`    | Agents' desktops: observation, gated actions, leases, takeover recording    |
 | `x11`        | Linux virtual desktop: Xvnc, session bus, window manager, XTEST input       |
 | `atspi`      | Accessibility trees over AT-SPI (D-Bus)                                     |

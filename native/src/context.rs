@@ -154,6 +154,17 @@ pub fn messages_for(events: &[Event], fold_seq: i64, model: Option<&str>) -> Vec
                     text.push_str("\n\n");
                     text.push_str(n);
                 }
+                if let Some(f) = e.data.get("form") {
+                    text = format!(
+                        "[Form {} sent from ui {}] {}",
+                        f["title"]
+                            .as_str()
+                            .map(|t| format!("\"{t}\""))
+                            .unwrap_or_default(),
+                        f["ui"].as_str().unwrap_or(""),
+                        f["values"]
+                    );
+                }
                 let mut images = Vec::new();
                 for a in e.data["attachments"].as_array().into_iter().flatten() {
                     let (name, path) = (

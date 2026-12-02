@@ -195,4 +195,27 @@ describe('Bridge Native provider', () => {
       params: { attachments: [{ handle: 'h:f', name: 'big.bin' }] },
     });
   });
+
+  it('shows generative UI with the next reply and marks sent forms', () => {
+    const spec = { kind: 'form', id: 'form1', fields: [{ name: 'city' }] };
+    const snap = snapshotFromEvents(
+      's1',
+      [
+        ev(1, 'user.message', { text: 'plan' }),
+        ev(2, 'assistant.message', { text: '', calls: [call] }),
+        ev(3, 'cell.result', { call: 'c1', receipt: 'run', content: '', ui: [{ id: 'u1', spec }] }),
+        ev(4, 'assistant.message', { text: 'Where to?', calls: [] }),
+        ev(5, 'turn.done', {}),
+        ev(6, 'ui.submitted', { ui: 'u1', form: 'form1', values: { city: 'Paris' } }),
+        ev(7, 'user.message', { text: 'Form — city: Paris', form: { ui: 'u1' } }),
+      ],
+      false,
+    );
+    expect(snap.messages[2]).toMatchObject({
+      role: 'assistant',
+      content: 'Where to?',
+      ui: [{ id: 'u1', spec, sent: { form1: { city: 'Paris' } } }],
+    });
+    expect(snap.messages.at(-1)).toMatchObject({ role: 'user', content: 'Form — city: Paris' });
+  });
 });

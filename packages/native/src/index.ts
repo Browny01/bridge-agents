@@ -11,6 +11,9 @@ import {
   type AgentProvider,
   type AgentSession,
   type MessageAttachment,
+  type UiBlock,
+  type UiNode,
+  type UiPage,
   type Approval,
   type BotCustomization,
   type ManagementApi,
@@ -164,10 +167,18 @@ export function snapshotFromEvents(
   let lastSeq = 0;
   // Files the agent shared, shown with its next reply (or on their own if none follows).
   let shared: MessageAttachment[] = [];
+  // Generative UI likewise shows with the next reply.
+  let shown: UiBlock[] = [];
+  const blocks = new Map<string, UiBlock>();
+  const withExtras = () => ({
+    ...(shared.length ? { attachments: shared } : {}),
+    ...(shown.length ? { ui: shown } : {}),
+  });
   const flushShared = (seq: number) => {
-    if (shared.length)
-      messages.push({ id: `f-${seq}`, role: 'assistant', content: '', attachments: shared });
+    if (shared.length || shown.length)
+      messages.push({ id: `f-${seq}`, role: 'assistant', content: '', ...withExtras() });
     shared = [];
+    shown = [];
   };
   for (const e of events) {
     lastSeq = Math.max(lastSeq, e.seq);
@@ -187,9 +198,10 @@ export function snapshotFromEvents(
           id: `a-${e.seq}`,
           role: 'assistant',
           content: text,
-          ...(shared.length ? { attachments: shared } : {}),
+          ...withExtras(),
         });
         shared = [];
+        shown = [];
       }
       for (const call of (e.data.calls ?? []) as NativeCall[]) {
         code.set(call.id, callCode(call));
@@ -214,6 +226,19 @@ export function snapshotFromEvents(
         };
       }
       shared.push(...storedFiles(e.data.files));
+      for (const u of Array.isArray(e.data.ui) ? (e.data.ui as Record<string, unknown>[]) : []) {
+        if (typeof u?.id !== 'string' || typeof u.spec !== 'object' || !u.spec) continue;
+        const block: UiBlock = { id: u.id, spec: u.spec as UiNode };
+        blocks.set(u.id, block);
+        shown.push(block);
+      }
+    } else if (e.kind === 'ui.submitted') {
+      const block = blocks.get(String(e.data.ui));
+      if (block)
+        block.sent = {
+          ...block.sent,
+          [String(e.data.form ?? '')]: (e.data.values ?? {}) as Record<string, unknown>,
+        };
     } else if (e.kind === 'routine.output') {
       messages.push({ id: `r-${e.seq}`, role: 'assistant', content: String(e.data.text ?? '') });
     } else if (e.kind === 'approval.request') {
@@ -707,6 +732,14 @@ export class BridgeNativeProvider implements AgentProvider {
       }
       upload = r.upload;
     }
+  }
+
+  uiData(handle: string, query: Record<string, unknown>) {
+    return this.rpc.call<UiPage>('ui.data', { handle, ...query });
+  }
+
+  async uiSubmit(sessionId: string, ui: string, form: string, values: Record<string, unknown>) {
+    await this.rpc.call('ui.submit', { session: sessionId, ui, form, values });
   }
 
   /** A stored file as an object URL, read in pieces. */

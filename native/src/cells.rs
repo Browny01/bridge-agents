@@ -28,6 +28,19 @@ const __call = (name, args) => {
 const __fmt = (x) => typeof x === "string" ? x : (x === undefined ? "undefined" : JSON.stringify(x, null, 2));
 globalThis.print = (...a) => { __host("print", JSON.stringify([a.map(__fmt).join(" ")])); };
 globalThis.console = { log: print, info: print, warn: print, error: print, debug: print };
+// QuickJS has no Intl: grouping, fraction digits, percent and currency, the common cases.
+Number.prototype.toLocaleString = function (_locale, o = {}) {
+  const pct = o.style === "percent", cur = o.style === "currency";
+  const min = o.minimumFractionDigits ?? (cur ? 2 : 0);
+  const max = Math.max(min, o.maximumFractionDigits ?? (cur ? 2 : pct ? 0 : 3));
+  let s = Math.abs(pct ? this * 100 : +this).toFixed(max);
+  if (max > min) s = s.replace(new RegExp("(\\.\\d{" + min + "}\\d*?)0+$"), "$1").replace(/\.$/, "");
+  const [i, f] = s.split(".");
+  let out = i.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (f ? "." + f : "");
+  if (cur) out = ({ USD: "$", EUR: "€", GBP: "£", JPY: "¥" }[o.currency ?? "USD"] ?? (o.currency + " ")) + out;
+  if (pct) out += "%";
+  return (this < 0 ? "-" : "") + out;
+};
 const __ns = (name, fns) => Object.freeze(Object.fromEntries(fns.map((f) => [f, (...a) => __call(name + "." + f, a)])));
 globalThis.fs = __ns("fs", ["read", "write", "edit", "list", "find", "grep", "view", "share"]);
 globalThis.web = __ns("web", ["search", "fetch", "request"]);
@@ -38,6 +51,7 @@ globalThis.mcp = __ns("mcp", ["servers", "tools", "call"]);
 globalThis.routines = __ns("routines", ["list", "create", "update", "delete", "run", "preview"]);
 globalThis.llm = (...a) => __call("llm", a);
 globalThis.agent = __ns("agent", ["spawn", "all", "race", "ask", "list", "board"]);
+globalThis.ui = __ns("ui", ["show"]);
 globalThis.desktop = __ns("desktop", ["open", "snapshot", "screenshot", "act", "click", "type", "key", "scroll", "focus", "find", "read", "windows", "launch", "handoff", "trajectory", "replay", "run", "stop", "native"]);
 globalThis.browser = __ns("browser", ["open", "snapshot", "act", "click", "type", "press", "select", "find", "extract", "screenshot", "tabs", "tab", "closeTab", "downloads", "close", "handoff", "trajectory", "replay", "run"]);
 globalThis.sh = (...a) => __call("sh", a);
@@ -172,6 +186,21 @@ mod tests {
         assert_eq!(r.value.as_deref(), Some("{\"n\":9}"));
         assert_eq!(log.borrow()[0], "fs.read [\"a.txt\"]");
         assert_eq!(log.borrow()[1], "print [\"len 9\"]");
+    }
+
+    #[test]
+    fn numbers_format_without_intl() {
+        let r = run(
+            "return [(14986003.970000047).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}), (1234567).toLocaleString(), (-1234.5).toLocaleString(), (0.4213).toLocaleString('en', {style: 'percent'}), (99.5).toLocaleString('en', {style: 'currency', currency: 'EUR'}), (2.10).toLocaleString()]",
+            host(Rc::default()),
+            Duration::from_secs(5),
+            Arc::default(),
+        );
+        assert_eq!(r.error, None);
+        assert_eq!(
+            r.value.as_deref(),
+            Some(r#"["14,986,003.97","1,234,567","-1,234.5","42%","€99.50","2.1"]"#)
+        );
     }
 
     #[test]
