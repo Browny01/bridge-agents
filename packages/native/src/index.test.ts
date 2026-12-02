@@ -118,4 +118,81 @@ describe('Bridge Native provider', () => {
     );
     expect(snap.messages[0].tool?.undoFiles).toBe(2);
   });
+
+  it('shows attachments on user messages and shared files with the next reply', () => {
+    const photo = {
+      name: 'photo.png',
+      mime: 'image/png',
+      size: 10,
+      handle: 'h:p',
+      view: 'h:v',
+      path: 'uploads/photo.png',
+    };
+    const report = { name: 'report.csv', mime: 'text/csv', size: 8, handle: 'h:r' };
+    const snap = snapshotFromEvents(
+      's1',
+      [
+        ev(1, 'user.message', { text: 'make a report', attachments: [photo] }),
+        ev(2, 'assistant.message', { text: '', calls: [call] }),
+        ev(3, 'cell.result', { call: 'c1', receipt: 'run', content: '', files: [report] }),
+        ev(4, 'assistant.message', { text: 'Here it is.', calls: [] }),
+        ev(5, 'turn.done', {}),
+        ev(6, 'user.message', { text: 'again' }),
+        ev(7, 'assistant.message', { text: '', calls: [call] }),
+        ev(8, 'cell.result', { call: 'c1', receipt: 'run', content: '', files: [report] }),
+      ],
+      false,
+    );
+    expect(snap.messages[0].attachments).toEqual([
+      { name: 'photo.png', handle: 'h:p', mime: 'image/png', size: 10, thumb: 'h:v' },
+    ]);
+    expect(snap.messages[2]).toMatchObject({
+      role: 'assistant',
+      content: 'Here it is.',
+      attachments: [{ name: 'report.csv', handle: 'h:r', mime: 'text/csv' }],
+    });
+    // A file shared without a reply after it still shows.
+    expect(snap.messages.at(-1)).toMatchObject({
+      role: 'assistant',
+      content: '',
+      attachments: [{ handle: 'h:r' }],
+    });
+  });
+
+  it('uploads attachments in pieces and passes them with the message', async () => {
+    const sent: { method: string; params: Record<string, unknown> }[] = [];
+    const socket: WireSocket = {
+      send(text: string) {
+        const req = JSON.parse(text);
+        sent.push(req);
+        const result =
+          req.method === 'blobs.write'
+            ? req.params.more
+              ? { upload: 'u1' }
+              : { handle: 'h:f', size: 4 * 1024 * 1024 }
+            : { ok: true };
+        queueMicrotask(() =>
+          socket.onmessage?.(JSON.stringify({ jsonrpc: '2.0', id: req.id, result })),
+        );
+      },
+      close() {},
+      onmessage: null,
+      onclose: null,
+    };
+    const provider = new BridgeNativeProvider(async () => socket);
+    await provider.connect();
+    const file = new File([new Uint8Array(4 * 1024 * 1024)], 'big.bin');
+    const a = await provider.attach('s1', 'a', file);
+    expect(a).toMatchObject({ name: 'big.bin', handle: 'h:f' });
+    const writes = sent.filter((r) => r.method === 'blobs.write');
+    expect(writes.map((w) => [w.params.more, w.params.upload])).toEqual([
+      [true, undefined],
+      [false, 'u1'],
+    ]);
+    await provider.submit('s1', 'a', 'see file', [a]);
+    expect(sent.at(-1)).toMatchObject({
+      method: 'turn.submit',
+      params: { attachments: [{ handle: 'h:f', name: 'big.bin' }] },
+    });
+  });
 });

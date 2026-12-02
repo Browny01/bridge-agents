@@ -1,5 +1,6 @@
 import { memo, useEffect, useState } from 'react';
 import { Download, FileText, ImageOff, LoaderCircle } from 'lucide-react';
+import type { AgentProvider, MessageAttachment } from '@bridge/core';
 import { readImage } from '../lib/artifactCache';
 import { useBridge } from '../lib/store';
 import { WorkspaceDialog } from './WorkspaceDialog';
@@ -210,3 +211,119 @@ export const Artifacts = memo(function Artifacts({
     </div>
   );
 });
+
+// Object URLs for stored files, per connection, so scrolling back doesn't download again.
+const storedUrls = new WeakMap<AgentProvider, Map<string, Promise<string>>>();
+function storedUrl(provider: AgentProvider, handle: string, mime: string) {
+  if (!provider.file) return Promise.reject(Error('File unavailable'));
+  let urls = storedUrls.get(provider);
+  if (!urls) storedUrls.set(provider, (urls = new Map()));
+  const key = `${handle} ${mime}`;
+  let url = urls.get(key);
+  if (!url) {
+    url = provider.file(handle, mime);
+    urls.set(key, url);
+    url.catch(() => urls.delete(key));
+  }
+  return url;
+}
+/** A file stored by the runtime: an attachment the user sent or a file the agent shared. */
+export function StoredFile({ file, compact }: { file: MessageAttachment; compact?: boolean }) {
+  const provider = useBridge((s) => s.provider);
+  const [url, setUrl] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const mime = file.mime ?? 'application/octet-stream';
+  const thumb = file.thumb ?? (/^image\/(png|jpeg|gif|webp)$/.test(mime) ? file.handle : undefined);
+  const ext = file.name.includes('.') ? file.name.split('.').at(-1)!.toUpperCase() : 'FILE';
+  useEffect(() => {
+    if (!thumb || !provider) return;
+    let live = true;
+    storedUrl(provider, thumb, file.thumb ? 'image/jpeg' : mime).then(
+      (u) => live && setUrl(u),
+      (e) => live && setError(String(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [provider, thumb, file.thumb, mime]);
+  async function download() {
+    if (!provider || !file.handle) return;
+    setBusy(true);
+    setError('');
+    try {
+      const a = document.createElement('a');
+      a.href = await storedUrl(provider, file.handle, mime);
+      a.download = file.name;
+      a.click();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (thumb && !error)
+    return url ? (
+      <div className="artifact">
+        <div className="image-frame">
+          <AttachmentPreview url={url} name={file.name} />
+          <button
+            className="image-download"
+            aria-label={`Download ${file.name}`}
+            disabled={busy}
+            onClick={() => void download()}
+          >
+            <Download size={16} />
+          </button>
+        </div>
+      </div>
+    ) : (
+      <div
+        className="image-skeleton"
+        role="img"
+        aria-busy="true"
+        aria-label={`Loading ${file.name}`}
+      >
+        <LoaderCircle className="spin" size={18} />
+      </div>
+    );
+  if (compact)
+    return (
+      <button
+        className="file-chip"
+        onClick={() => void download()}
+        disabled={busy}
+        aria-label={`Download ${file.name}`}
+      >
+        {busy ? <LoaderCircle className="spin" size={18} /> : <FileText size={18} />}
+        <span>{file.name}</span>
+      </button>
+    );
+  return (
+    <div className="artifact">
+      <div className={`file-card file-${ext.toLowerCase()}`}>
+        <span className="file-type">
+          <FileText size={24} />
+          <small>{ext}</small>
+        </span>
+        <span>
+          <strong>{file.name}</strong>
+          <small>{file.size !== undefined ? formatSize(file.size) : `${ext} file`}</small>
+        </span>
+        <button
+          className="icon-button file-download"
+          aria-label={`Download ${file.name}`}
+          disabled={busy || !provider?.file}
+          onClick={() => void download()}
+        >
+          {busy ? <LoaderCircle className="spin" size={19} /> : <Download size={21} />}
+        </button>
+      </div>
+      {error && (
+        <div className="attachment-error">
+          <p role="alert">Unable to load {file.name}.</p>
+        </div>
+      )}
+    </div>
+  );
+}

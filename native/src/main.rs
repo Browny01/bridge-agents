@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use bridge_native::{config::Config, engine::Engine, server};
 use std::io::Write;
 use std::path::PathBuf;
@@ -7,7 +7,7 @@ const USAGE: &str = "bridge — Bridge Native, the local-first agent runtime for
 
 USAGE:
   bridge [--home DIR] serve                 Run the service (WebSocket on runtime.toml `listen`)
-  bridge [--home DIR] chat [--agent ID] [--new] MESSAGE
+  bridge [--home DIR] chat [--agent ID] [--new] [--attach FILE]... MESSAGE
                                                    Send a message and stream the reply in this terminal
   bridge [--home DIR] token                 Print the pairing token for Bridge
   bridge [--home DIR] service install      Run in the background at login (systemd / launchd)
@@ -357,19 +357,36 @@ async fn chat(config: Config, args: &[String]) -> Result<()> {
         .unwrap_or_else(|| "default".into());
     let mut fresh = false;
     let mut words = Vec::new();
+    let mut attach = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--agent" => agent = it.next().cloned().unwrap_or(agent),
             "--new" => fresh = true,
+            "--attach" => attach.extend(it.next().cloned()),
             _ => words.push(a.clone()),
         }
     }
     let text = words.join(" ");
-    if text.trim().is_empty() {
+    if text.trim().is_empty() && attach.is_empty() {
         bail!("give a message, for example: bridge chat \"what's in my workspace?\"");
     }
     let engine = Engine::open(config)?;
+    let mut files = Vec::new();
+    for path in &attach {
+        let bytes = std::fs::read(path).with_context(|| format!("read {path}"))?;
+        if bytes.len() > bridge_native::files::MAX_BYTES {
+            bail!(
+                "{path} is larger than {} MB",
+                bridge_native::files::MAX_BYTES / 1024 / 1024
+            );
+        }
+        let name = std::path::Path::new(path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        files.push(serde_json::json!({ "handle": engine.journal.put_blob(&bytes, "upload")?, "name": name }));
+    }
     engine.resume_interrupted()?;
     let key = format!("cli-session:{agent}");
     let existing = engine
@@ -391,7 +408,7 @@ async fn chat(config: Config, args: &[String]) -> Result<()> {
         }
     };
     let mut rx = engine.journal.subscribe();
-    engine.submit(&session, &text)?;
+    engine.submit_with(&session, &text, &files)?;
     let mut out = std::io::stdout();
     loop {
         let e = rx.recv().await?;
@@ -413,10 +430,19 @@ async fn chat(config: Config, args: &[String]) -> Result<()> {
                         .join("\n")
                 );
             }
-            "cell.result" => eprintln!(
-                "\x1b[2m└ {}\x1b[0m",
-                e.data["receipt"].as_str().unwrap_or("")
-            ),
+            "cell.result" => {
+                eprintln!(
+                    "\x1b[2m└ {}\x1b[0m",
+                    e.data["receipt"].as_str().unwrap_or("")
+                );
+                for f in e.data["files"].as_array().into_iter().flatten() {
+                    eprintln!(
+                        "📎 {}  {}",
+                        f["name"].as_str().unwrap_or(""),
+                        f["path"].as_str().unwrap_or("")
+                    );
+                }
+            }
             "governor.route" => {
                 eprintln!("\x1b[2m⇅ {}\x1b[0m", e.data["text"].as_str().unwrap_or(""))
             }

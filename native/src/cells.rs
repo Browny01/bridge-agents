@@ -29,7 +29,7 @@ const __fmt = (x) => typeof x === "string" ? x : (x === undefined ? "undefined" 
 globalThis.print = (...a) => { __host("print", JSON.stringify([a.map(__fmt).join(" ")])); };
 globalThis.console = { log: print, info: print, warn: print, error: print, debug: print };
 const __ns = (name, fns) => Object.freeze(Object.fromEntries(fns.map((f) => [f, (...a) => __call(name + "." + f, a)])));
-globalThis.fs = __ns("fs", ["read", "write", "edit", "list", "find", "grep"]);
+globalThis.fs = __ns("fs", ["read", "write", "edit", "list", "find", "grep", "view", "share"]);
 globalThis.web = __ns("web", ["search", "fetch", "request"]);
 globalThis.secret = (...a) => __call("secret", a);
 globalThis.memory = __ns("memory", ["search", "read", "save", "forget", "profile"]);

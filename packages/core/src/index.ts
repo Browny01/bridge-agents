@@ -57,6 +57,21 @@ export interface AgentAttachment {
   mime?: string;
   dataUrl?: string;
   text?: string;
+  /** Stored by the provider (Bridge Native): its handle and size in bytes. */
+  handle?: string;
+  size?: number;
+}
+/** A file shown with a message: a local preview, a path on the agent host, or a stored file. */
+export interface MessageAttachment {
+  name: string;
+  path?: string;
+  url?: string;
+  /** Stored file the provider can return with `file()`. */
+  handle?: string;
+  /** Smaller JPEG copy to show for stored images. */
+  thumb?: string;
+  mime?: string;
+  size?: number;
 }
 export interface AgentTool {
   id: string;
@@ -73,7 +88,7 @@ export interface AgentMessage {
   role: 'user' | 'assistant' | 'tool';
   content: string;
   tool?: AgentTool;
-  attachments?: { name: string; path?: string; url?: string }[];
+  attachments?: MessageAttachment[];
 }
 export interface AgentSession {
   id: string;
@@ -231,6 +246,8 @@ export interface AgentProvider {
   usage?(sessionId?: string): Promise<UsageSummary>;
   /** An image a step produced (a browser screenshot), as a data URL. */
   image?(handle: string): Promise<string>;
+  /** A stored file as an object or data URL, for showing and downloading attachments. */
+  file?(handle: string, mime: string): Promise<string>;
   /** Puts files back the way they were before a tool step ran. */
   undoStep?(sessionId: string, toolId: string): Promise<void>;
   attach(id: string, profile: string, file: File): Promise<AgentAttachment>;

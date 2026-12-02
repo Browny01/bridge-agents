@@ -10,6 +10,7 @@ import {
   type AgentProfile,
   type AgentProvider,
   type AgentSession,
+  type MessageAttachment,
   type Approval,
   type BotCustomization,
   type ManagementApi,
@@ -122,6 +123,35 @@ function approvalFrom(sessionId: string, d: Record<string, unknown>): Approval {
   };
 }
 
+/** Files on a journal event (`attachments` on user messages, `files` on step results). */
+function storedFiles(list: unknown): MessageAttachment[] {
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((f: Record<string, unknown>) =>
+    typeof f?.handle === 'string'
+      ? [
+          {
+            name: String(f.name ?? 'file'),
+            handle: f.handle,
+            mime: typeof f.mime === 'string' ? f.mime : 'application/octet-stream',
+            ...(typeof f.size === 'number' ? { size: f.size } : {}),
+            ...(typeof f.view === 'string' ? { thumb: f.view } : {}),
+          },
+        ]
+      : [],
+  );
+}
+
+const PIECE = 3 * 1024 * 1024;
+const MAX_ATTACHMENT = 25 * 1024 * 1024;
+
+function base64(bytes: Uint8Array) {
+  // 32 KB slices: building the string a byte at a time takes seconds for large files.
+  const slices: string[] = [];
+  for (let i = 0; i < bytes.length; i += 0x8000)
+    slices.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
+  return btoa(slices.join(''));
+}
+
 /** Rebuilds a transcript from durable journal events. */
 export function snapshotFromEvents(
   id: string,
@@ -132,13 +162,35 @@ export function snapshotFromEvents(
   const code = new Map<string, string>();
   const pending = new Map<string, Approval>();
   let lastSeq = 0;
+  // Files the agent shared, shown with its next reply (or on their own if none follows).
+  let shared: MessageAttachment[] = [];
+  const flushShared = (seq: number) => {
+    if (shared.length)
+      messages.push({ id: `f-${seq}`, role: 'assistant', content: '', attachments: shared });
+    shared = [];
+  };
   for (const e of events) {
     lastSeq = Math.max(lastSeq, e.seq);
     if (e.kind === 'user.message') {
-      messages.push({ id: `u-${e.seq}`, role: 'user', content: String(e.data.text ?? '') });
+      flushShared(e.seq);
+      const attachments = storedFiles(e.data.attachments);
+      messages.push({
+        id: `u-${e.seq}`,
+        role: 'user',
+        content: String(e.data.text ?? ''),
+        ...(attachments.length ? { attachments } : {}),
+      });
     } else if (e.kind === 'assistant.message') {
       const text = String(e.data.text ?? '');
-      if (text) messages.push({ id: `a-${e.seq}`, role: 'assistant', content: text });
+      if (text) {
+        messages.push({
+          id: `a-${e.seq}`,
+          role: 'assistant',
+          content: text,
+          ...(shared.length ? { attachments: shared } : {}),
+        });
+        shared = [];
+      }
       for (const call of (e.data.calls ?? []) as NativeCall[]) {
         code.set(call.id, callCode(call));
         messages.push({
@@ -161,6 +213,7 @@ export function snapshotFromEvents(
           ...(Array.isArray(e.data.images) ? { images: e.data.images as string[] } : {}),
         };
       }
+      shared.push(...storedFiles(e.data.files));
     } else if (e.kind === 'routine.output') {
       messages.push({ id: `r-${e.seq}`, role: 'assistant', content: String(e.data.text ?? '') });
     } else if (e.kind === 'approval.request') {
@@ -169,6 +222,7 @@ export function snapshotFromEvents(
       pending.delete(String(e.data.id));
     }
   }
+  flushShared(lastSeq + 1);
   return {
     id,
     messages,
@@ -197,6 +251,7 @@ export class BridgeNativeProvider implements AgentProvider {
     mcp: true,
     tasks: true,
     computer: true,
+    attachments: true,
   };
 
   /** Memory today; skills, MCP and routines arrive in later Bridge Native releases. */
@@ -579,9 +634,15 @@ export class BridgeNativeProvider implements AgentProvider {
     return snapshotFromEvents(id, r.events, r.running);
   }
 
-  async submit(id: string, _profile: string, text: string, attachments?: AgentAttachment[]) {
-    if (attachments?.length) throw new Error('Attachments are not supported by Bridge Native yet.');
-    await this.rpc.call('turn.submit', { session: id, text });
+  async submit(id: string, _profile: string, text: string, attachments: AgentAttachment[] = []) {
+    const files = attachments.flatMap((a) =>
+      a.handle ? [{ handle: a.handle, name: a.name, mime: a.mime ?? '' }] : [],
+    );
+    await this.rpc.call('turn.submit', {
+      session: id,
+      text,
+      ...(files.length ? { attachments: files } : {}),
+    });
   }
 
   async cancel(id: string) {
@@ -621,7 +682,48 @@ export class BridgeNativeProvider implements AgentProvider {
     await this.rpc.call('checkpoints.restore', { session: sessionId, call: toolId });
   }
 
-  attach(): Promise<AgentAttachment> {
-    return Promise.reject(new Error('Attachments are not supported by Bridge Native yet.'));
+  /** Uploads a file in 3 MB pieces (relays between Bridge and the runtime limit frame sizes). */
+  async attach(_id: string, _profile: string, file: File): Promise<AgentAttachment> {
+    if (file.size > MAX_ATTACHMENT) throw new Error(`${file.name} is larger than 25 MB.`);
+    let upload: string | undefined;
+    let offset = 0;
+    for (;;) {
+      const piece = new Uint8Array(await file.slice(offset, offset + PIECE).arrayBuffer());
+      offset += piece.length;
+      const more = offset < file.size;
+      const r = await this.rpc.call<{ upload?: string; handle?: string; size?: number }>(
+        'blobs.write',
+        { data: base64(piece), name: file.name, ...(upload ? { upload } : {}), more },
+        60000,
+      );
+      if (!more) {
+        if (!r.handle) throw new Error(`The runtime did not store ${file.name}.`);
+        return {
+          name: file.name,
+          handle: r.handle,
+          mime: file.type || 'application/octet-stream',
+          size: r.size ?? file.size,
+        };
+      }
+      upload = r.upload;
+    }
+  }
+
+  /** A stored file as an object URL, read in pieces. */
+  async file(handle: string, mime: string): Promise<string> {
+    const parts: BlobPart[] = [];
+    let offset = 0;
+    for (;;) {
+      const r = await this.rpc.call<{ data: string; size: number }>(
+        'blobs.read',
+        { handle, offset, length: PIECE },
+        60000,
+      );
+      const bytes = Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0));
+      parts.push(bytes);
+      offset += bytes.length;
+      if (offset >= r.size || !bytes.length) break;
+    }
+    return URL.createObjectURL(new Blob(parts, { type: mime }));
   }
 }

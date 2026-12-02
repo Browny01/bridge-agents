@@ -71,7 +71,7 @@ Numbers from the integration tests in `native/tests/`, rerun in CI. Tokens are e
 
 | What                                              | Measured                                                                                                       | Source                        |
 | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| Fixed tokens per model call (system + `run` tool) | **1,127** with sub-agents, desktop, browser, memory, skills, routines, and nine MCP servers named              | `tests/memory.rs`             |
+| Fixed tokens per model call (system + `run` tool) | **1,158** with attachments, sub-agents, desktop, browser, memory, skills, routines, and nine MCP servers named | `tests/memory.rs`             |
 | Sub-agents, live (`gpt-6-luna`)                   | Two in parallel: 11.0k + 4.5k tokens, 27 s for the whole turn                                                  | Manual run, 2026-12-02        |
 | Browser: long article page                        | HTML **4,508** → snapshot **727** (6.2× smaller) → diff after an action **18**                                 | `tests/browser.rs`            |
 | Browser: shop page (40 products)                  | HTML **892** → snapshot **196** → diff after "Add to cart" **30**                                              | `tests/browser.rs`            |

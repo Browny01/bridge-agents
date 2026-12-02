@@ -1032,3 +1032,61 @@ test('an agent asks another agent from a normal chat and uses the answer', async
   expect(sent[0]).toContain('Research');
   expect(sent[0]).toContain('Find two facts');
 });
+
+test('stored attachments show in both directions and download', async ({ page }) => {
+  await page.goto('/');
+  await bots(page);
+  await page.evaluate(async () => {
+    const source = '/src/lib/store.ts';
+    const { useBridge } = await import(source);
+    const png =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jv1sAAAAASUVORK5CYII=';
+    const state = useBridge.getState();
+    const asked: string[] = [];
+    (window as unknown as { asked: string[] }).asked = asked;
+    const chat = state.conversations['chief-chat'];
+    useBridge.setState({
+      provider: {
+        ...state.provider,
+        file: async (handle: string, mime: string) => {
+          asked.push(`${handle} ${mime}`);
+          return mime.startsWith('image/') ? png : 'data:text/csv;base64,YSxiCjEsMgo=';
+        },
+      },
+      conversations: {
+        ...state.conversations,
+        'chief-chat': {
+          ...chat,
+          messages: [
+            ...chat.messages,
+            {
+              id: 'u-9',
+              role: 'user',
+              content: 'Make a report from this',
+              attachments: [
+                { name: 'photo.png', handle: 'h:p', thumb: 'h:v', mime: 'image/png', size: 2048 },
+                { name: 'notes.txt', handle: 'h:n', mime: 'text/plain', size: 10 },
+              ],
+            },
+            {
+              id: 'a-10',
+              role: 'assistant',
+              content: 'Here is the report.',
+              attachments: [{ name: 'report.csv', handle: 'h:r', mime: 'text/csv', size: 8 }],
+            },
+          ],
+        },
+      },
+    });
+  });
+  await expect(page.getByRole('button', { name: 'Enlarge photo.png' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Download notes.txt' })).toBeVisible();
+  const card = page.locator('.file-card', { hasText: 'report.csv' });
+  await expect(card).toContainText('8 B');
+  const download = page.waitForEvent('download');
+  await card.getByRole('button', { name: 'Download report.csv' }).click();
+  expect((await download).suggestedFilename()).toBe('report.csv');
+  // The thumbnail is the small JPEG copy; the download is the original file.
+  const asked = await page.evaluate(() => (window as unknown as { asked: string[] }).asked);
+  expect(asked).toEqual(expect.arrayContaining(['h:v image/jpeg', 'h:r text/csv']));
+});

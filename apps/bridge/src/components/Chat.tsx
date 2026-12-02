@@ -45,7 +45,7 @@ import { usePeers } from '../lib/peers';
 import { normalizeMessages } from '@bridge/hermes';
 import { Interactions } from './Interactions';
 import { ModelPicker } from './ModelPicker';
-import { Artifacts, visibleMessage, AttachmentPreview, formatSize } from './Artifacts';
+import { Artifacts, visibleMessage, AttachmentPreview, formatSize, StoredFile } from './Artifacts';
 import { usePreferences } from '../lib/preferences';
 import { BridgeMark, BotAvatar } from './Brand';
 const EMPTY_MESSAGES: AgentMessage[] = [];
@@ -94,10 +94,12 @@ const Message = memo(function Message({
   message: AgentMessage;
   fresh?: boolean;
 }) {
+  // Paths in a reply become download cards only where the platform can read them back.
+  const paths = useBridge((s) => !!s.provider?.readArtifact);
   const peerReply = message.role === 'user' ? peerReplyParts(message.content) : undefined;
   const text = cleanText(
     message.role === 'assistant'
-      ? stripAskRequests(visibleMessage(message.content))
+      ? stripAskRequests(paths ? visibleMessage(message.content) : message.content)
       : visiblePeerText(message.content),
   );
   if (peerReply)
@@ -150,6 +152,8 @@ const Message = memo(function Message({
             {message.attachments?.map((a, i) =>
               a.url ? (
                 <AttachmentPreview key={i} url={a.url} name={a.name} />
+              ) : a.handle ? (
+                <StoredFile key={i} file={a} compact />
               ) : (
                 <span className="file-chip" key={i}>
                   <FileText size={18} />
@@ -159,11 +163,18 @@ const Message = memo(function Message({
             )}
           </div>
         )}
-        {message.role === 'user' && !message.attachments?.length && (
+        {paths && message.role === 'user' && !message.attachments?.length && (
           <Artifacts text={message.content} />
         )}
         {text && <Markdown text={text} />}
-        {message.role === 'assistant' && <Artifacts text={message.content} />}
+        {paths && message.role === 'assistant' && <Artifacts text={message.content} />}
+        {message.role === 'assistant' && !!message.attachments?.length && (
+          <div className="artifacts">
+            {message.attachments.map((a, i) => (
+              <StoredFile key={a.handle ?? i} file={a} />
+            ))}
+          </div>
+        )}
       </div>
       <div className="message-actions">
         <CopyButton

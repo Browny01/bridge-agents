@@ -154,7 +154,30 @@ pub fn messages_for(events: &[Event], fold_seq: i64, model: Option<&str>) -> Vec
                     text.push_str("\n\n");
                     text.push_str(n);
                 }
-                out.push(Msg::User(text));
+                let mut images = Vec::new();
+                for a in e.data["attachments"].as_array().into_iter().flatten() {
+                    let (name, path) = (
+                        a["name"].as_str().unwrap_or("file"),
+                        a["path"].as_str().unwrap_or(""),
+                    );
+                    text.push_str(&format!(
+                        "\n[Attached: {path} ({}, {})]",
+                        a["mime"].as_str().unwrap_or("file"),
+                        crate::files::size_text(a["size"].as_u64().unwrap_or(0))
+                    ));
+                    if let Some(view) = a["view"].as_str() {
+                        images.push(crate::model::Image {
+                            handle: view.into(),
+                            mime: "image/jpeg".into(),
+                            data: String::new(),
+                        });
+                    } else if a["mime"].as_str().is_some_and(|m| m.starts_with("image/")) {
+                        text.push_str(&format!(
+                            " [{name} can't be shown: unsupported image format]"
+                        ));
+                    }
+                }
+                out.push(Msg::User { text, images });
             }
             "assistant.message" => {
                 flush(&mut out, &mut pending, &toolsets);
@@ -212,10 +235,13 @@ pub fn messages_for(events: &[Event], fold_seq: i64, model: Option<&str>) -> Vec
             "context.omitted" => {
                 flush(&mut out, &mut pending, &toolsets);
                 out.retain(|_| false);
-                out.push(Msg::User(format!(
-                    "[Earlier conversation omitted to stay within the working set: {} turns. Ask the user if you need something from it.]",
-                    e.data["turns"]
-                )));
+                out.push(Msg::User {
+                    text: format!(
+                        "[Earlier conversation omitted to stay within the working set: {} turns. Ask the user if you need something from it.]",
+                        e.data["turns"]
+                    ),
+                    images: vec![],
+                });
                 out.push(Msg::Assistant {
                     text: "Understood.".into(),
                     calls: vec![],
@@ -289,7 +315,9 @@ pub fn episode_tokens(messages: &[Msg]) -> u64 {
     messages
         .iter()
         .map(|m| match m {
-            Msg::User(t) => tokens(t),
+            Msg::User { text, images } => {
+                tokens(text) + 1_000 * images.iter().filter(|i| !i.data.is_empty()).count() as u64
+            }
             Msg::Assistant { text, calls, .. } => {
                 tokens(text) + calls.iter().map(|c| tokens(&c.args)).sum::<u64>()
             }

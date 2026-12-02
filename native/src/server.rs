@@ -196,6 +196,8 @@ async fn connection(engine: Arc<Engine>, stream: TcpStream, token: String) -> Re
     let mut viewers: std::collections::HashSet<String> = Default::default();
     static CONNECTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let conn_id = CONNECTIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    // Attachments arriving in pieces (`blobs.write` with `more`), by upload id.
+    let mut uploads: std::collections::HashMap<String, Vec<u8>> = Default::default();
     while let Some(msg) = source.next().await {
         let msg = msg?;
         let text = match msg {
@@ -230,6 +232,8 @@ async fn connection(engine: Arc<Engine>, stream: TcpStream, token: String) -> Re
             let n = agents.len();
             engine.relay_join(conn_id, agents, out_tx.clone());
             Ok(json!({ "agents": n }))
+        } else if method == "blobs.write" {
+            blob_write(&engine, &params, &mut uploads)
         } else if method == "agents.reply" {
             let id = params["id"].as_str().unwrap_or("");
             let reply = match params["error"].as_str() {
@@ -463,6 +467,47 @@ async fn a2a(engine: Arc<Engine>, mut stream: TcpStream) -> Result<()> {
     respond(&mut stream, "200 OK", &reply(out)).await
 }
 
+/// Stores an attachment: `{data: base64, name?, upload?, more?}`. Large files come in pieces:
+/// each call with `more: true` returns the `upload` id to send the next piece with; the last
+/// piece returns `{handle, size, mime}`.
+fn blob_write(
+    engine: &Arc<Engine>,
+    p: &Value,
+    uploads: &mut std::collections::HashMap<String, Vec<u8>>,
+) -> Result<Value> {
+    use base64::Engine as _;
+    let piece = base64::engine::general_purpose::STANDARD
+        .decode(p["data"].as_str().unwrap_or("").trim())
+        .context("data must be base64")?;
+    let id = p["upload"]
+        .as_str()
+        .map(String::from)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let mut buf = match p["upload"].as_str() {
+        Some(u) => uploads.remove(u).context("unknown or finished upload")?,
+        None => Vec::new(),
+    };
+    buf.extend_from_slice(&piece);
+    if buf.len() > crate::files::MAX_BYTES {
+        bail!(
+            "attachments are limited to {} MB",
+            crate::files::MAX_BYTES / 1024 / 1024
+        );
+    }
+    if p["more"] == true {
+        let size = buf.len();
+        uploads.insert(id.clone(), buf);
+        return Ok(json!({ "upload": id, "size": size }));
+    }
+    let name = crate::files::safe_name(p["name"].as_str().unwrap_or("file"));
+    Ok(json!({
+        "handle": engine.journal.put_blob(&buf, "upload")?,
+        "size": buf.len(),
+        "mime": crate::files::mime_for(&name),
+        "name": name,
+    }))
+}
+
 async fn a2a_send(engine: &Arc<Engine>, agent: &crate::journal::Agent, p: &Value) -> Result<Value> {
     let msg = &p["message"];
     let text: String = msg["parts"]
@@ -475,10 +520,35 @@ async fn a2a_send(engine: &Arc<Engine>, agent: &crate::journal::Agent, p: &Value
                 .join("\n")
         })
         .unwrap_or_default();
-    if text.trim().is_empty() {
+    let j = &engine.journal;
+    // File parts with inline bytes become attachments (URIs are left to the agent to fetch).
+    let mut files = Vec::new();
+    for part in msg["parts"].as_array().into_iter().flatten() {
+        let f = &part["file"];
+        if let Some(b64) = f["bytes"].as_str() {
+            use base64::Engine as _;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(b64.trim())
+                .context("file part bytes must be base64")?;
+            if bytes.len() > crate::files::MAX_BYTES {
+                bail!(
+                    "files are limited to {} MB",
+                    crate::files::MAX_BYTES / 1024 / 1024
+                );
+            }
+            files.push(json!({ "handle": j.put_blob(&bytes, "upload")?, "name": f["name"].as_str().unwrap_or("file"), "mime": f["mimeType"].as_str().unwrap_or("") }));
+        } else if let Some(uri) = f["uri"].as_str() {
+            files.push(json!({ "uri": uri }));
+        }
+    }
+    let mut text = text;
+    for f in files.iter().filter_map(|f| f["uri"].as_str()) {
+        text.push_str(&format!("\n[File: {f}]"));
+    }
+    files.retain(|f| f["handle"].is_string());
+    if text.trim().is_empty() && files.is_empty() {
         bail!("the message has no text");
     }
-    let j = &engine.journal;
     let context = msg["contextId"]
         .as_str()
         .map(String::from)
@@ -501,7 +571,7 @@ async fn a2a_send(engine: &Arc<Engine>, agent: &crate::journal::Agent, p: &Value
     let task_id = uuid::Uuid::new_v4().to_string();
     let mut rx = j.subscribe();
     let from_seq = j.last_seq()?;
-    engine.submit(&session, &text)?;
+    engine.submit_with(&session, &text, &files)?;
     let working = json!({ "kind": "task", "id": task_id, "contextId": context, "contextSession": session, "status": { "state": "working" } });
     j.kv_set("a2a", &format!("task:{task_id}"), &working)?;
     let end = tokio::time::timeout(std::time::Duration::from_secs(20 * 60), async {
@@ -559,8 +629,25 @@ async fn a2a_send(engine: &Arc<Engine>, agent: &crate::journal::Agent, p: &Value
         "contextSession": session,
         "status": { "state": state, "timestamp": crate::journal::now() },
     });
+    // Files the agent shared this turn go back as file parts.
+    let mut parts = Vec::new();
     if !answer.is_empty() {
-        task["artifacts"] = json!([{ "artifactId": uuid::Uuid::new_v4().to_string(), "name": "answer", "parts": [{ "kind": "text", "text": answer }] }]);
+        parts.push(json!({ "kind": "text", "text": answer }));
+    }
+    for e in j
+        .session_events(&session)?
+        .iter()
+        .filter(|e| e.kind == "cell.result" && e.seq > from_seq)
+    {
+        for f in e.data["files"].as_array().into_iter().flatten() {
+            if let Ok(bytes) = j.get_blob(f["handle"].as_str().unwrap_or("")) {
+                use base64::Engine as _;
+                parts.push(json!({ "kind": "file", "file": { "name": f["name"], "mimeType": f["mime"], "bytes": base64::engine::general_purpose::STANDARD.encode(bytes) } }));
+            }
+        }
+    }
+    if !parts.is_empty() {
+        task["artifacts"] = json!([{ "artifactId": uuid::Uuid::new_v4().to_string(), "name": "answer", "parts": parts }]);
     }
     if !note.is_empty() {
         task["status"]["message"] = json!({ "kind": "message", "role": "agent", "messageId": uuid::Uuid::new_v4().to_string(), "parts": [{ "kind": "text", "text": note }] });
@@ -884,7 +971,12 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
             json!({ "session": j.session(id)?, "events": j.session_events(id)?, "running": engine.is_running(id) })
         }
         "turn.submit" => {
-            engine.submit(str_param(p, "session")?, str_param(p, "text")?)?;
+            let attachments = p["attachments"].as_array().cloned().unwrap_or_default();
+            let text = p["text"].as_str().unwrap_or("");
+            if text.trim().is_empty() && attachments.is_empty() {
+                bail!("missing `text`");
+            }
+            engine.submit_with(str_param(p, "session")?, text, &attachments)?;
             json!({ "ok": true })
         }
         "turn.cancel" => json!({ "cancelled": engine.cancel(str_param(p, "session")?) }),
@@ -1163,10 +1255,24 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
         }
         "blobs.read" => {
             let bytes = j.get_blob(str_param(p, "handle")?)?;
-            if p["image"] == true {
-                // Screenshots for Bridge to show next to the step that took them.
+            if let Some(offset) = p["offset"].as_u64() {
+                // A piece of a large file, so downloads fit relays with frame limits.
                 use base64::Engine as _;
-                json!({ "dataUrl": format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes)) })
+                let start = (offset as usize).min(bytes.len());
+                let len = p["length"].as_u64().unwrap_or(4 << 20).min(8 << 20) as usize;
+                let end = start.saturating_add(len).min(bytes.len());
+                return Ok(
+                    json!({ "data": base64::engine::general_purpose::STANDARD.encode(&bytes[start..end]), "size": bytes.len() }),
+                );
+            }
+            if p["image"] == true || p["mime"].is_string() {
+                // Screenshots (JPEG) and attachments, as data URLs for Bridge to show or save.
+                use base64::Engine as _;
+                let mime = p["mime"]
+                    .as_str()
+                    .filter(|m| !m.contains([';', ',']) && m.contains('/'))
+                    .unwrap_or("image/jpeg");
+                json!({ "dataUrl": format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes)) })
             } else {
                 json!({ "text": String::from_utf8_lossy(&bytes) })
             }

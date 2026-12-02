@@ -20,7 +20,7 @@ use crate::skills::Skills;
 use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
@@ -185,41 +185,51 @@ impl Engine {
         })
     }
 
-    /// Loads the newest screenshots for the model and drops older ones, which stay in the
-    /// journal and can be looked at again with a new screenshot.
+    /// Loads the newest images for the model: screenshots from the last two steps that took
+    /// them and images from the last three user messages that had them. Older ones stay in the
+    /// journal (and the workspace) and can be looked at again.
     fn attach_images(&self, messages: &mut [model::Msg], vision: bool) {
-        let mut kept = 0;
+        let (mut shots, mut uploads) = (0, 0);
         for m in messages.iter_mut().rev() {
-            if let model::Msg::Tool {
-                content, images, ..
-            } = m
-            {
-                if images.is_empty() {
-                    continue;
-                }
-                if !vision || kept >= 2 {
-                    content.push_str(&format!(
-                        "\n[{} screenshot{} not shown: {}]",
-                        images.len(),
-                        if images.len() == 1 { "" } else { "s" },
-                        if vision {
-                            "older than the last two"
-                        } else {
-                            "this model can't see images"
-                        }
-                    ));
-                    images.clear();
-                    continue;
-                }
-                for img in images.iter_mut() {
-                    if let Ok(bytes) = self.journal.get_blob(&img.handle) {
-                        use base64::Engine as _;
-                        img.data = base64::engine::general_purpose::STANDARD.encode(bytes);
-                    }
-                }
-                images.retain(|i| !i.data.is_empty());
-                kept += 1;
+            let (content, images, user) = match m {
+                model::Msg::Tool {
+                    content, images, ..
+                } => (content, images, false),
+                model::Msg::User { text, images } => (text, images, true),
+                _ => continue,
+            };
+            if images.is_empty() {
+                continue;
             }
+            let kept = if user { &mut uploads } else { &mut shots };
+            let limit = if user { 3 } else { 2 };
+            if !vision || *kept >= limit {
+                let what = match (user, images.len()) {
+                    (true, 1) => "attached image",
+                    (true, _) => "attached images",
+                    (false, 1) => "screenshot",
+                    (false, _) => "screenshots",
+                };
+                content.push_str(&format!(
+                    "\n[{} {what} not shown: {}]",
+                    images.len(),
+                    match (vision, user) {
+                        (false, _) => "this model can't see images",
+                        (true, true) => "older ones; fs.view(path) to look again",
+                        (true, false) => "older than the last two",
+                    }
+                ));
+                images.clear();
+                continue;
+            }
+            for img in images.iter_mut() {
+                if let Ok(bytes) = self.journal.get_blob(&img.handle) {
+                    use base64::Engine as _;
+                    img.data = base64::engine::general_purpose::STANDARD.encode(bytes);
+                }
+            }
+            images.retain(|i| !i.data.is_empty());
+            *kept += 1;
         }
     }
 
@@ -342,11 +352,53 @@ impl Engine {
 
     /// Records the user's message and starts a turn, or steers the turn already running.
     pub fn submit(self: &Arc<Self>, session: &str, text: &str) -> Result<()> {
+        self.submit_with(session, text, &[])
+    }
+
+    /// A user message with attachments: `[{handle, name, mime?}]` from `blobs.write`. Each is
+    /// copied into the agent's workspace under `uploads/`; images also get a model-sized copy.
+    pub fn submit_with(
+        self: &Arc<Self>,
+        session: &str,
+        text: &str,
+        attachments: &[Value],
+    ) -> Result<()> {
         let s = self.journal.session(session)?;
-        self.journal
-            .append(session, "user.message", json!({ "text": text }))?;
+        let mut files = Vec::new();
+        if !attachments.is_empty() {
+            let agent = self.journal.agent(&s.agent)?;
+            for a in attachments.iter().take(20) {
+                let handle = a["handle"]
+                    .as_str()
+                    .context("attachment without a handle")?;
+                let bytes = self.journal.get_blob(handle)?;
+                let name = crate::files::safe_name(a["name"].as_str().unwrap_or("file"));
+                let mime = a["mime"]
+                    .as_str()
+                    .filter(|m| !m.is_empty() && *m != "application/octet-stream")
+                    .unwrap_or(crate::files::mime_for(&name))
+                    .to_string();
+                let path = crate::files::save_upload(Path::new(&agent.workspace), &name, &bytes)?;
+                let mut f = json!({ "name": name, "mime": mime, "size": bytes.len(), "handle": handle, "path": path });
+                if mime.starts_with("image/")
+                    && let Ok(view) = crate::files::view_image(&bytes)
+                {
+                    f["view"] = json!(self.journal.put_blob(&view, "image")?);
+                }
+                files.push(f);
+            }
+        }
+        let mut data = json!({ "text": text });
+        if !files.is_empty() {
+            data["attachments"] = json!(files);
+        }
+        self.journal.append(session, "user.message", data)?;
         if s.title.is_empty() {
-            let title: String = text
+            let named = match files.first() {
+                Some(f) if text.trim().is_empty() => f["name"].as_str().unwrap_or("").to_string(),
+                _ => text.to_string(),
+            };
+            let title: String = named
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ")
@@ -611,7 +663,13 @@ impl Engine {
         code: String,
         cancel: &watch::Receiver<bool>,
         unsandboxed: bool,
-    ) -> Result<(cells::CellResult, String, Option<String>, Vec<String>)> {
+    ) -> Result<(
+        cells::CellResult,
+        String,
+        Option<String>,
+        Vec<String>,
+        Vec<Value>,
+    )> {
         let journal = self.journal.clone();
         let sid = session.to_string();
         let gate = {
@@ -662,7 +720,8 @@ impl Engine {
             let printed = host.printed.borrow().clone();
             let checkpoint = host.checkpoint.borrow().clone().filter(|c| !c.is_empty());
             let images = host.images.borrow().clone();
-            (result, printed, checkpoint, images)
+            let files = host.files.borrow().clone();
+            (result, printed, checkpoint, images, files)
         })
         .await?;
         Ok(joined)
@@ -693,7 +752,10 @@ impl Engine {
             "You answer one request made by a script. Reply with only the answer, no preamble."
                 .to_string(),
         ];
-        let messages = vec![model::Msg::User(prompt.to_string())];
+        let messages = vec![model::Msg::User {
+            text: prompt.to_string(),
+            images: vec![],
+        }];
         let model_id = agent
             .model
             .split_once('/')
@@ -747,7 +809,7 @@ impl Engine {
             "cell.start",
             json!({ "call": call.id, "code": code }),
         );
-        let (result, printed, checkpoint, images) = match self
+        let (result, printed, checkpoint, images, files) = match self
             .run_code(session, agent, &call.id, code, cancel, false)
             .await
         {
@@ -775,6 +837,9 @@ impl Engine {
         let mut data = self.package(call, body, result.error.is_none(), result.ms);
         if !images.is_empty() {
             data["images"] = json!(images);
+        }
+        if !files.is_empty() {
+            data["files"] = json!(files);
         }
         // Offer undo only when the cell actually changed files.
         if let Some(id) = checkpoint {
@@ -842,7 +907,7 @@ impl Engine {
         let run = self
             .run_code(session, agent, &call.id, code, cancel, false)
             .await;
-        let (result, _printed, _cp, images) = match run {
+        let (result, _printed, _cp, images, _files) = match run {
             Ok(x) => x,
             Err(e) => {
                 return json!({ "call": call.id, "ok": false, "content": format!("computer action crashed: {e}"), "receipt": "computer → crashed", "toolset": toolset });

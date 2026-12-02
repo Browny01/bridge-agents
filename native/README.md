@@ -213,6 +213,18 @@ changes on https://shop.example/:
 
 `bridge browser status` shows the browser and profiles; `bridge browser forget AGENT` signs an agent out of every site.
 
+## Attachments
+
+Attach images and files (up to 25 MB each) to a message in Bridge, or with `bridge chat --attach FILE "message"`.
+
+- Each file is saved in the agent's workspace under `uploads/`, and the message tells the agent its path, type and size.
+- The model sees attached images directly, as a copy at most 1,568 px on the long side. Images from the last three messages that had them are shown; older ones are noted and can be looked at again.
+- `fs.read` reads PDFs as text (needs `pdftotext` from poppler); `fs.view(path, {page?})` shows the agent an image or a PDF page.
+- `fs.share(path, {name?})` sends a file to you with the agent's reply. Bridge shows images inline and other files with a download button. Sharing follows the same read rules as `fs.read`, so credential stores and the runtime's own files can't be shared.
+- Over A2A, file parts with bytes arrive as attachments, and shared files go back as file parts.
+
+Uploads go through `blobs.write` in pieces (`{data, more}`, then `{upload, data}`), so large files fit through relays with frame limits; `blobs.read {handle, offset, length}` reads them back the same way.
+
 ## Compute governor
 
 Each step's model and reasoning effort are chosen per step, inside your budgets.
@@ -387,6 +399,7 @@ OpenClaw maps the same way:
 | `browser`    | Managed Chromium per agent: snapshots, diffs, actions, the network gate     |
 | `browser.js` | The page script: refs, snapshots, actionability, recovery, extraction       |
 | `governor`   | Compute governor: per-step model and effort, escalation with reasons        |
+| `files`      | Attachments: uploads, model-sized images, PDFs, file names and types        |
 | `desktop`    | Agents' desktops: observation, gated actions, leases, takeover recording    |
 | `x11`        | Linux virtual desktop: Xvnc, session bus, window manager, XTEST input       |
 | `atspi`      | Accessibility trees over AT-SPI (D-Bus)                                     |

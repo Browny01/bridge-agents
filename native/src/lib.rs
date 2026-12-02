@@ -11,6 +11,7 @@ pub mod config;
 pub mod context;
 pub mod desktop;
 pub mod engine;
+pub mod files;
 pub mod gate;
 pub mod governor;
 pub mod host;

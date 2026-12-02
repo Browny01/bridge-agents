@@ -26,7 +26,11 @@ pub struct ToolCall {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Msg {
-    User(String),
+    User {
+        text: String,
+        /// Images the user attached (filled in from the blob store just before a call).
+        images: Vec<Image>,
+    },
     Assistant {
         text: String,
         calls: Vec<ToolCall>,
@@ -204,7 +208,16 @@ fn openai_messages(req: &Request) -> Vec<Value> {
             flush(&mut out, &mut pending);
         }
         out.push(match m {
-            Msg::User(t) => json!({"role": "user", "content": t}),
+            Msg::User { text, images } => {
+                let shown: Vec<Value> = images.iter().filter(|i| !i.data.is_empty()).map(|i| json!({"type": "image_url", "image_url": {"url": i.data_url()}})).collect();
+                if shown.is_empty() {
+                    json!({"role": "user", "content": text})
+                } else {
+                    let mut content = vec![json!({"type": "text", "text": text})];
+                    content.extend(shown);
+                    json!({"role": "user", "content": content})
+                }
+            }
             Msg::Assistant { text, calls, .. } => {
                 let mut v = json!({"role": "assistant", "content": if text.is_empty() { Value::Null } else { json!(text) }});
                 if !calls.is_empty() {
@@ -336,8 +349,21 @@ fn responses_input(req: &Request) -> Vec<Value> {
     let mut out = Vec::new();
     for m in req.messages {
         match m {
-            Msg::User(t) => out.push(json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": t}]})),
-            Msg::Assistant { text, calls, replay } => {
+            Msg::User { text, images } => {
+                let mut content = vec![json!({"type": "input_text", "text": text})];
+                content.extend(
+                    images
+                        .iter()
+                        .filter(|i| !i.data.is_empty())
+                        .map(|i| json!({"type": "input_image", "image_url": i.data_url()})),
+                );
+                out.push(json!({"type": "message", "role": "user", "content": content}));
+            }
+            Msg::Assistant {
+                text,
+                calls,
+                replay,
+            } => {
                 out.extend(replay.iter().cloned());
                 if !text.is_empty() {
                     out.push(json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]}));
@@ -362,14 +388,22 @@ fn responses_input(req: &Request) -> Vec<Value> {
                     // The computer call's output is the screenshot after its actions.
                     if let Some(img) = images.iter().find(|i| !i.data.is_empty()) {
                         let mut o = json!({"type": "computer_call_output", "call_id": id, "output": {"type": "computer_screenshot", "image_url": img.data_url(), "detail": "original"}});
-                        if let Some(acks) = content.strip_prefix("[acknowledged] ").and_then(|t| t.lines().next()).and_then(|t| serde_json::from_str::<Value>(t).ok()) {
+                        if let Some(acks) = content
+                            .strip_prefix("[acknowledged] ")
+                            .and_then(|t| t.lines().next())
+                            .and_then(|t| serde_json::from_str::<Value>(t).ok())
+                        {
                             o["acknowledged_safety_checks"] = acks;
                         }
                         out.push(o);
                     } else {
                         out.push(json!({"type": "computer_call_output", "call_id": id, "output": {"type": "computer_screenshot", "image_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="}}));
                     }
-                    let text: String = content.lines().filter(|l| !l.starts_with("[acknowledged] ")).collect::<Vec<_>>().join("\n");
+                    let text: String = content
+                        .lines()
+                        .filter(|l| !l.starts_with("[acknowledged] "))
+                        .collect::<Vec<_>>()
+                        .join("\n");
                     if *error || !text.trim().is_empty() {
                         out.push(json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": if text.trim().is_empty() { "The computer action failed.".to_string() } else { text }}]}));
                     }
@@ -382,7 +416,9 @@ fn responses_input(req: &Request) -> Vec<Value> {
                     .map(|i| json!({"type": "input_image", "image_url": i.data_url()}))
                     .collect();
                 if !parts.is_empty() {
-                    let mut content = vec![json!({"type": "input_text", "text": "Screenshot from the step above."})];
+                    let mut content = vec![
+                        json!({"type": "input_text", "text": "Screenshot from the step above."}),
+                    ];
                     content.extend(parts);
                     out.push(json!({"type": "message", "role": "user", "content": content}));
                 }
@@ -557,7 +593,15 @@ fn anthropic_messages(req: &Request) -> Vec<Value> {
     };
     for m in req.messages {
         match m {
-            Msg::User(t) => push("user", json!({"type": "text", "text": t})),
+            Msg::User { text, images } => {
+                for i in images.iter().filter(|i| !i.data.is_empty()) {
+                    push(
+                        "user",
+                        json!({"type": "image", "source": {"type": "base64", "media_type": i.mime, "data": i.data}}),
+                    );
+                }
+                push("user", json!({"type": "text", "text": text}))
+            }
             Msg::Assistant { text, calls, .. } => {
                 if !text.is_empty() {
                     push("assistant", json!({"type": "text", "text": text}));
@@ -779,7 +823,7 @@ fn mock(
         .messages
         .iter()
         .find_map(|m| match m {
-            Msg::User(t) => Some(t.as_str()),
+            Msg::User { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .unwrap_or("");
@@ -805,8 +849,13 @@ fn mock(
         ..Default::default()
     };
     if let Some(t) = step["text"].as_str() {
-        out.text = t.into();
-        on_text(t);
+        // "{images}": how many images the last user message showed (for tests).
+        let seen = req.messages.iter().rev().find_map(|m| match m {
+            Msg::User { images, .. } => Some(images.iter().filter(|i| !i.data.is_empty()).count()),
+            _ => None,
+        });
+        out.text = t.replace("{images}", &seen.unwrap_or(0).to_string());
+        on_text(&out.text);
     }
     if let Some(code) = step["code"].as_str() {
         out.calls.push(ToolCall {
@@ -858,7 +907,10 @@ mod tests {
     #[test]
     fn anthropic_merges_tool_results_into_one_user_turn() {
         let msgs = vec![
-            Msg::User("hi".into()),
+            Msg::User {
+                text: "hi".into(),
+                images: vec![],
+            },
             Msg::Assistant {
                 text: "".into(),
                 calls: vec![
@@ -912,7 +964,10 @@ mod tests {
     #[test]
     fn responses_input_replays_reasoning_and_pairs_calls() {
         let msgs = vec![
-            Msg::User("hi".into()),
+            Msg::User {
+                text: "hi".into(),
+                images: vec![],
+            },
             Msg::Assistant {
                 text: "Checking.".into(),
                 calls: vec![ToolCall {
@@ -968,7 +1023,10 @@ mod tests {
             data: "QUJD".into(),
         };
         let messages = vec![
-            Msg::User("open it".into()),
+            Msg::User {
+                text: "open it".into(),
+                images: vec![],
+            },
             Msg::Assistant {
                 text: String::new(),
                 calls: vec![
@@ -1098,7 +1156,10 @@ mod tests {
             data: "QUJD".into(),
         };
         let msgs = vec![
-            Msg::User("look".into()),
+            Msg::User {
+                text: "look".into(),
+                images: vec![],
+            },
             Msg::Assistant {
                 text: String::new(),
                 calls: vec![

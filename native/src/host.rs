@@ -194,6 +194,8 @@ pub struct CellHost {
     pub checkpoint: RefCell<Option<String>>,
     /// Screenshots to show the model with this cell's result (blob handles).
     pub images: RefCell<Vec<String>>,
+    /// Files this cell sent to the user with `fs.share` ({name, mime, size, handle, path}).
+    pub files: RefCell<Vec<Value>>,
     vault: RefCell<Option<Vault>>,
     http: reqwest::blocking::Client,
 }
@@ -238,6 +240,7 @@ Typing secret("name") works when the secret allows the host "desktop". Clicks li
 
 pub const API_INDEX: &str = r#"fs.read(path, {from?, lines?}) → string            fs.write(path, text)            fs.edit(path, old, new, {all?}) → string
 fs.list(dir?) → string[]                            fs.find(glob, {path?}) → string[]   fs.grep(regex, {path?, glob?}) → {file,line,text}[]
+fs.view(path, {page?}) shows you an image or PDF page · fs.share(path, {name?}) sends a file to the user with your reply
 sh(cmd, {cwd?, timeout?, env?}) → {code, out, err}  py(code) → {code, out, err}     web.search(query) → {title,url,snippet}[]
 web.fetch(url) → {status, url, title, text}         web.request({url, method?, headers?, body?, json?}) → {status, body}
 secret(name) → placeholder usable in web.request headers/body and sh env; the value is never visible
@@ -291,6 +294,7 @@ impl CellHost {
             gk,
             checkpoint: RefCell::new(None),
             images: RefCell::new(Vec::new()),
+            files: RefCell::new(Vec::new()),
             vault: RefCell::new(None),
             http,
         }
@@ -2062,8 +2066,19 @@ impl CellHost {
             "fs.read" => {
                 let path = self.gate.read_path(&s(0)?)?;
                 self.authorize(Effect::Read, &path.to_string_lossy(), "Read a file")?;
-                let text = std::fs::read_to_string(&path)
-                    .with_context(|| format!("read {}", path.display()))?;
+                let pdf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+                let text = if pdf {
+                    crate::files::pdf_text(&path)?
+                } else {
+                    let bytes = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
+                    String::from_utf8(bytes).map_err(|_| {
+                        anyhow!(
+                            "{} is a binary file ({}); fs.view(path) shows images, py() can open other formats",
+                            path.display(),
+                            crate::files::mime_for(&path.to_string_lossy())
+                        )
+                    })?
+                };
                 let from = opt(1, "from").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize;
                 let lines = opt(1, "lines").and_then(|v| v.as_u64());
                 if from == 1 && lines.is_none() {
@@ -2120,6 +2135,50 @@ impl CellHost {
                     path.display(),
                     if count == 1 { "" } else { "s" }
                 )))
+            }
+            "fs.share" => {
+                // Sends a file to the user with this reply (Bridge shows it; A2A returns it).
+                let path = self.gate.read_path(&s(0)?)?;
+                self.authorize(Effect::Read, &path.to_string_lossy(), "Share a file")?;
+                let meta = std::fs::metadata(&path).with_context(|| format!("read {}", path.display()))?;
+                if !meta.is_file() {
+                    bail!("{} is not a file", path.display());
+                }
+                if meta.len() as usize > crate::files::MAX_BYTES {
+                    bail!("{} is larger than {} MB", path.display(), crate::files::MAX_BYTES / 1024 / 1024);
+                }
+                let bytes = std::fs::read(&path)?;
+                let name = crate::files::safe_name(
+                    opt(1, "name")
+                        .and_then(|v| v.as_str().map(String::from))
+                        .unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+                        .as_str(),
+                );
+                let f = json!({
+                    "name": name,
+                    "mime": crate::files::mime_for(&name),
+                    "size": bytes.len(),
+                    "handle": self.journal.put_blob(&bytes, "file")?,
+                    "path": path.to_string_lossy(),
+                });
+                self.files.borrow_mut().push(f);
+                Ok(json!(format!("shared {name} ({}) with the user; Bridge shows it under your reply, so don't link it or give its path", crate::files::size_text(bytes.len() as u64))))
+            }
+            "fs.view" => {
+                // Shows an image (or a PDF page) to the model with this cell's result.
+                let path = self.gate.read_path(&s(0)?)?;
+                self.authorize(Effect::Read, &path.to_string_lossy(), "Look at a file")?;
+                let pdf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+                let bytes = if pdf {
+                    let page = opt(1, "page").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as u32;
+                    crate::files::pdf_page(&path, page)?
+                } else {
+                    std::fs::read(&path).with_context(|| format!("read {}", path.display()))?
+                };
+                let view = crate::files::view_image(&bytes)?;
+                let handle = self.journal.put_blob(&view, "image")?;
+                self.images.borrow_mut().push(handle.clone());
+                Ok(json!({ "image": handle, "note": "attached for you to look at" }))
             }
             "fs.list" => {
                 let dir = self
