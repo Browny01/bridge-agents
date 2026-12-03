@@ -152,6 +152,7 @@ impl Engine {
     /// One pass over every routine (the loop calls this every few seconds).
     pub async fn tick(self: &Arc<Self>) {
         let now = crate::journal::now();
+        self.learner_tick(now);
         for r in self.routines.list() {
             if !r.enabled || self.routines_running.lock().unwrap().contains(&r.id) {
                 continue;

@@ -246,10 +246,12 @@ impl Display {
             screen.width_in_pixels as u32,
             screen.height_in_pixels as u32,
         );
-        let _ = conn.change_window_attributes(
-            root,
-            &xproto::ChangeWindowAttributesAux::new().background_pixel(0x1f2430),
-        );
+        if paint_wallpaper(&conn, screen, sw, sh).is_err() {
+            let _ = conn.change_window_attributes(
+                root,
+                &xproto::ChangeWindowAttributesAux::new().background_pixel(0x2a2540),
+            );
+        }
         let _ = conn.clear_area(false, root, 0, 0, 0, 0);
         let mut atoms = HashMap::new();
         for name in [
@@ -258,6 +260,9 @@ impl Display {
             "_NET_WM_NAME",
             "UTF8_STRING",
             "_NET_SUPPORTING_WM_CHECK",
+            "_NET_WM_STATE",
+            "_NET_WM_STATE_MAXIMIZED_VERT",
+            "_NET_WM_STATE_MAXIMIZED_HORZ",
         ] {
             atoms.insert(
                 name,
@@ -459,6 +464,14 @@ impl Display {
     /// Adopts an app process so it stops with the desktop.
     pub fn adopt(&self, child: Child) {
         self.apps.lock().unwrap().push(child);
+    }
+
+    /// How an app started with `launch_app` ended, or None while it runs (or isn't ours).
+    pub fn app_exit(&self, pid: u32) -> Option<std::process::ExitStatus> {
+        let mut apps = self.apps.lock().unwrap();
+        apps.iter_mut()
+            .find(|c| c.id() == pid)
+            .and_then(|c| c.try_wait().ok().flatten())
     }
 
     /// Forgets app processes that exited; returns how many are still running.
@@ -774,6 +787,43 @@ impl Display {
     }
 }
 
+impl Display {
+    /// Fills the screen with a window (apps open small; a full-size window is easier to read).
+    /// Window managers ignore this for fixed-size windows such as dialogs.
+    pub fn maximize(&self, id: u32) -> Result<()> {
+        if self.has_wm() {
+            let ev = xproto::ClientMessageEvent::new(
+                32,
+                id,
+                self.atoms["_NET_WM_STATE"],
+                [
+                    1u32,
+                    self.atoms["_NET_WM_STATE_MAXIMIZED_VERT"],
+                    self.atoms["_NET_WM_STATE_MAXIMIZED_HORZ"],
+                    2,
+                    0,
+                ],
+            );
+            self.conn.send_event(
+                false,
+                self.root,
+                xproto::EventMask::SUBSTRUCTURE_REDIRECT | xproto::EventMask::SUBSTRUCTURE_NOTIFY,
+                ev,
+            )?;
+        } else {
+            self.conn.configure_window(
+                id,
+                &xproto::ConfigureWindowAux::new()
+                    .x(0)
+                    .y(0)
+                    .width(self.w)
+                    .height(self.h),
+            )?;
+        }
+        self.sync()
+    }
+}
+
 impl Drop for Display {
     fn drop(&mut self) {
         self.stop();
@@ -793,6 +843,71 @@ fn load_keymap(conn: &RustConnection) -> Result<Keymap> {
         syms: r.keysyms,
         borrowed: Vec::new(),
     })
+}
+
+/// A soft gradient for the desktop background, so an empty desktop reads as a desktop and not
+/// as a stream that hasn't started.
+fn paint_wallpaper(conn: &RustConnection, screen: &xproto::Screen, w: u32, h: u32) -> Result<()> {
+    let depth = screen.root_depth;
+    let bpp = conn
+        .setup()
+        .pixmap_formats
+        .iter()
+        .find(|f| f.depth == depth)
+        .map(|f| f.bits_per_pixel);
+    if depth != 24
+        || bpp != Some(32)
+        || conn.setup().image_byte_order != xproto::ImageOrder::LSB_FIRST
+    {
+        bail!("unusual pixel format");
+    }
+    let pixmap = conn.generate_id()?;
+    conn.create_pixmap(depth, pixmap, screen.root, w as u16, h as u16)?;
+    let gc = conn.generate_id()?;
+    conn.create_gc(gc, pixmap, &xproto::CreateGCAux::new())?;
+    // Deep indigo at the bottom left, a violet glow at the top right.
+    let (a, b, glow) = ([24.0, 22.0, 38.0], [44.0, 36.0, 74.0], [124.0, 88.0, 220.0]);
+    let row_bytes = w as usize * 4;
+    let rows_per = ((conn.maximum_request_bytes() - 64) / row_bytes).clamp(1, h as usize);
+    let mut y = 0;
+    while y < h as usize {
+        let n = rows_per.min(h as usize - y);
+        let mut data = Vec::with_capacity(n * row_bytes);
+        for yy in y..y + n {
+            for x in 0..w as usize {
+                let t = (x as f64 / w as f64 * 0.6 + (1.0 - yy as f64 / h as f64) * 0.4)
+                    .clamp(0.0, 1.0);
+                let dx = x as f64 / w as f64 - 0.85;
+                let dy = yy as f64 / h as f64 - 0.1;
+                let g = (1.0 - (dx * dx + dy * dy).sqrt() / 0.75).max(0.0).powi(2) * 0.22;
+                let c: Vec<u8> = (0..3)
+                    .map(|i| ((a[i] + (b[i] - a[i]) * t) * (1.0 - g) + glow[i] * g).round() as u8)
+                    .collect();
+                data.extend_from_slice(&[c[2], c[1], c[0], 0]);
+            }
+        }
+        conn.put_image(
+            xproto::ImageFormat::Z_PIXMAP,
+            pixmap,
+            gc,
+            w as u16,
+            n as u16,
+            0,
+            y as i16,
+            0,
+            depth,
+            &data,
+        )?;
+        y += n;
+    }
+    conn.change_window_attributes(
+        screen.root,
+        &xproto::ChangeWindowAttributesAux::new().background_pixmap(pixmap),
+    )?;
+    conn.free_gc(gc)?;
+    conn.free_pixmap(pixmap)?;
+    conn.flush()?;
+    Ok(())
 }
 
 /// Display numbers this process has claimed (other processes are caught by Xvnc itself).

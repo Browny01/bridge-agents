@@ -1088,7 +1088,10 @@ impl AgentDesktop {
                 }
                 ocr_all.extend(found);
             } else if surface == "desktop" {
-                lines.push("(no windows open: start an app with desktop.launch)".into());
+                lines.push(format!(
+                    "(no windows open. Open an app with desktop.launch(\"Terminal\"), a name or a command. Installed: {})",
+                    crate::apps::summary(&crate::apps::installed())
+                ));
             }
         }
         let header = match surface {
@@ -2503,7 +2506,24 @@ fn render_window(nodes: &[Node], window: usize, st: &mut State, lines: &mut Vec<
                 && !v.is_empty()
                 && v != &label
             {
-                line.push_str(&format!(" = \"{}\"", clip(&v.replace('\n', "⏎"), 80)));
+                // A terminal's newest output is at the end; blank lines say nothing.
+                let v: Vec<&str> = v
+                    .lines()
+                    .map(str::trim_end)
+                    .filter(|l| !l.is_empty())
+                    .collect();
+                let shown = if role == "terminal" {
+                    let tail = v[v.len().saturating_sub(6)..].join("⏎");
+                    let n = tail.chars().count();
+                    if n > 240 {
+                        format!("…{}", tail.chars().skip(n - 240).collect::<String>())
+                    } else {
+                        tail
+                    }
+                } else {
+                    clip(&v.join("⏎"), 80)
+                };
+                line.push_str(&format!(" = \"{shown}\""));
             }
             lines.push(line);
         } else if TEXTUAL.contains(&role)

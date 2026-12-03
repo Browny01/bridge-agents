@@ -1,6 +1,7 @@
 //! Bridge Native: a local-first agent runtime. See docs/native/architecture.md.
 
 pub mod approvals;
+pub mod apps;
 pub mod atspi;
 pub mod auth;
 pub mod browser;
@@ -17,6 +18,7 @@ pub mod governor;
 pub mod host;
 pub mod import;
 pub mod journal;
+pub mod learner;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub mod macos;
 pub mod mcp;

@@ -311,6 +311,53 @@ impl Memory {
         Ok(true)
     }
 
+    /// Writes a belief without committing, replacing that subject if it exists (the learner
+    /// commits a whole consolidation at once).
+    pub fn stage_replace(&self, b: &Belief) -> Result<()> {
+        let name = slug(&b.subject);
+        if name.is_empty() || b.text.trim().is_empty() {
+            bail!("a memory needs a subject and some text");
+        }
+        let dir = self.scope_dir(&b.scope);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join(format!("{name}.md")), render(b))?;
+        Ok(())
+    }
+
+    /// Removes a belief file without committing.
+    pub fn unstage(&self, scope: &str, subject: &str) -> Result<()> {
+        let path = self.scope_dir(scope).join(format!("{}.md", slug(subject)));
+        if path.exists() {
+            std::fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+
+    /// Beliefs saved in one scope only (`shared` or an agent id).
+    pub fn scope_beliefs(&self, scope: &str) -> Vec<Belief> {
+        let mut out: Vec<Belief> = std::fs::read_dir(self.scope_dir(scope))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "md"))
+            .filter_map(|e| {
+                let stem = e.path().file_stem()?.to_string_lossy().into_owned();
+                let text = std::fs::read_to_string(e.path()).ok()?;
+                Some(parse(scope, &text, &stem))
+            })
+            .collect();
+        out.sort_by(|a, b| a.subject.cmp(&b.subject));
+        out
+    }
+
+    /// The last commit that touched a path in the repository.
+    pub fn last_commit_for(&self, rel: &str) -> Option<String> {
+        self.git(&["log", "-1", "--format=%H", "--", rel])
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
     /// Writes user.md or a persona without committing.
     pub fn stage_file(&self, rel: &str, text: &str) -> Result<()> {
         let path = self.root.join(rel);

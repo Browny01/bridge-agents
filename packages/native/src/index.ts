@@ -320,6 +320,8 @@ export class BridgeNativeProvider implements AgentProvider {
         };
       }
       if (section === 'mcp') return { servers: await this.rpc.call<unknown[]>('mcp.list') };
+      if (section === 'evolution')
+        return this.rpc.call<Record<string, unknown>>('learner.list', { agent: profile });
       if (section === 'tasks') {
         const rows = await this.rpc.call<Routine[]>('routines.list', { agent: profile });
         return { native: true, jobs: rows.map(jobFrom) };
@@ -379,6 +381,18 @@ export class BridgeNativeProvider implements AgentProvider {
           agent: profile,
         });
       }
+      const learner: Record<string, string> = {
+        'evolution.run': 'learner.run',
+        'evolution.approve': 'learner.approve',
+        'evolution.remove': 'learner.remove',
+        'evolution.test': 'learner.test',
+      };
+      if (learner[action])
+        return this.rpc.call<Record<string, unknown>>(
+          learner[action],
+          { agent: profile, ...params },
+          120_000,
+        );
       const mcp: Record<string, string> = {
         'mcp.add': 'add',
         'mcp.remove': 'remove',

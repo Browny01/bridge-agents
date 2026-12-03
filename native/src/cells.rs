@@ -46,13 +46,13 @@ globalThis.fs = __ns("fs", ["read", "write", "edit", "list", "find", "grep", "vi
 globalThis.web = __ns("web", ["search", "fetch", "request"]);
 globalThis.secret = (...a) => __call("secret", a);
 globalThis.memory = __ns("memory", ["search", "read", "save", "forget", "profile"]);
-globalThis.skills = __ns("skills", ["search", "read", "list"]);
+globalThis.skills = Object.freeze({ ...__ns("skills", ["search", "read", "list"]), run: async (name, args = {}) => { const src = await __call("skills.code", [name]); return await new (async () => {}).constructor("args", src)(args); } });
 globalThis.mcp = __ns("mcp", ["servers", "tools", "call"]);
 globalThis.routines = __ns("routines", ["list", "create", "update", "delete", "run", "preview"]);
 globalThis.llm = (...a) => __call("llm", a);
 globalThis.agent = __ns("agent", ["spawn", "all", "race", "ask", "list", "board"]);
 globalThis.ui = __ns("ui", ["show"]);
-globalThis.desktop = __ns("desktop", ["open", "snapshot", "screenshot", "act", "click", "type", "key", "scroll", "focus", "find", "read", "windows", "launch", "handoff", "trajectory", "replay", "run", "stop", "native"]);
+globalThis.desktop = __ns("desktop", ["open", "snapshot", "screenshot", "act", "click", "type", "key", "scroll", "focus", "find", "read", "windows", "apps", "launch", "handoff", "trajectory", "replay", "run", "stop", "native"]);
 globalThis.browser = __ns("browser", ["open", "snapshot", "act", "click", "type", "press", "select", "find", "extract", "screenshot", "tabs", "tab", "closeTab", "downloads", "close", "handoff", "trajectory", "replay", "run"]);
 globalThis.sh = (...a) => __call("sh", a);
 globalThis.py = (...a) => __call("py", a);

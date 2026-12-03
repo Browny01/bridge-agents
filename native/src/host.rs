@@ -47,6 +47,8 @@ pub struct Effects {
     pub browser: Option<Arc<crate::browser::Browsers>>,
     /// The agents' desktops (Linux virtual desktop, or the macOS main display).
     pub desktop: Option<Arc<crate::desktop::Desktops>>,
+    /// Only reading and fetching are allowed (the learner's skill tests).
+    pub read_only: bool,
 }
 
 /// One model call from inside a cell: `(prompt, max_tokens) -> text`.
@@ -66,6 +68,8 @@ pub struct Gatekeeper {
     pub tainted: Arc<AtomicBool>,
     /// Where approval cards go: this conversation, or for a sub-task the one that started it.
     pub cards: String,
+    /// Refuse everything but reading and fetching (no one is there to approve).
+    pub read_only: bool,
 }
 
 impl Gatekeeper {
@@ -86,6 +90,12 @@ impl Gatekeeper {
 
     /// The policy decision for an effect, after taint and your approvals. Errors mean "refused".
     pub fn authorize(&self, effect: Effect, target: &str, title: &str) -> Result<Decision> {
+        if self.read_only && !matches!(effect, Effect::Read | Effect::Fetch) {
+            bail!(
+                "a skill test only reads and fetches; this step needs `{}` permission",
+                effect.name()
+            );
+        }
         let policy = match Policy::load(&self.home) {
             Ok(p) => p,
             Err(_) if effect == Effect::Read => return Ok(Decision::Allow),
@@ -124,6 +134,12 @@ impl Gatekeeper {
         {
             decision = Decision::Ask;
             reason = "This conversation has read web content, and this computer can't cut the command off from the network.".into();
+        }
+        if self.read_only && decision == Decision::Ask {
+            bail!(
+                "a skill test can't ask for approval; this step needs `{}` approval for {target}",
+                effect.name()
+            );
         }
         match decision {
             Decision::Allow | Decision::Undo => Ok(decision),
@@ -234,7 +250,8 @@ desktop.act(actions, {expect?}) → {ok, view}: runs the actions in order, waiti
            {key: "ctrl+s" | "Enter", repeat?} {scroll: "down", at?: t, amount?} {drag: t, to: t} {focus: "window title"} {wait: ms} {waitFor: "text"}
   t is a ref "d3", {text: "Save"}, or a point [x, y] in screen pixels; expect: {text?, gone?, window?, focused?}; again: true repeats an action that changed nothing
 desktop.click(t) · desktop.type(t, text) · desktop.key(keys) · desktop.scroll(direction, {at?})
-desktop.launch("command") starts an app on the desktop (exec permission) and returns the view with its window
+desktop.launch("Terminal" | "Firefox" | "command args", {maximize?: true, wait?: 20}) opens an app on the desktop (exec permission), full-size, and returns the view with its window; names like "Terminal", "browser" or "files" open whichever is installed
+desktop.apps() → [{name, kind?, command}]: the apps installed here (kind: terminal, browser, files, editor). Use these, not commands from other systems
 desktop.screenshot({region?: [x, y, w, h], window?, ref?, marks?}) → shows you the screen (refs in yellow) when lines aren't enough
 desktop.handoff(reason): the user takes over (sign-in, captcha), then hands back; you get what they did (typed text is never recorded)
 desktop.trajectory() · desktop.replay(steps, {params?, allowRisky?, fallback?: "llm"}) · desktop.run(goal, {selector?, maxSteps?}) · desktop.stop()
@@ -259,6 +276,7 @@ secret(name) → placeholder usable in web.request headers/body and sh env; the 
 memory.search(query) → {subject,text,shared}[]   memory.read(subject) → string|null   memory.forget(subject)
 memory.save(subject, text, {shared?}) (replaces that subject)   memory.profile() → user.md   memory.profile(text) (replaces it)
 skills.search(query) → {name,description}[]   skills.read(name) → {dir, instructions, files} (run its scripts from dir)
+skills.run(name, args) → result: runs a learned skill's script in this cell (one step instead of many)
 mcp.tools(server) → {name,params,description}[]   then call one: use("github").create_issue({title: "x"}) or mcp.call(server, tool, args)
 py(code, {deps?}) installs deps with uv when given
 routines.create({name, when, prompt?, script?, watch?}) runs work later or on change ("every weekday at 9am", "every 30 minutes", "tomorrow at 3pm", cron); watch: {url} | {file} | {check: "js returning something to fire"} | {webhook: true}
@@ -297,6 +315,7 @@ impl CellHost {
                 .ok()
                 .and_then(|v| v.as_str().map(String::from))
                 .unwrap_or_else(|| session.clone()),
+            read_only: fx.read_only,
         };
         CellHost {
             journal,
@@ -1369,6 +1388,7 @@ impl CellHost {
                 Ok(json!(r))
             }
             "desktop.windows" => Ok(json!(d.windows())),
+            "desktop.apps" => Ok(json!(crate::apps::installed())),
             "desktop.launch" => self.desktop_launch(
                 &d,
                 arg(0).as_str().context("desktop.launch(command)")?,
@@ -1435,6 +1455,16 @@ impl CellHost {
         opts: &Value,
         hooks: &crate::desktop::Hooks,
     ) -> Result<Value> {
+        let apps = crate::apps::installed();
+        let (cmd, opened) = match crate::apps::resolve(cmd, &apps) {
+            crate::apps::Launch::Command(c) => (c, None),
+            crate::apps::Launch::App(a) => (a.command.clone(), Some(a.name)),
+            crate::apps::Launch::Missing(bin) => bail!(
+                "`{bin}` isn't installed on this computer. Installed: {}. Call desktop.launch with one of these names or commands (desktop.apps() lists them all)",
+                crate::apps::summary(&apps)
+            ),
+        };
+        let cmd = cmd.as_str();
         self.authorize(
             Effect::Exec,
             cmd,
@@ -1442,13 +1472,13 @@ impl CellHost {
         )?;
         let before: Vec<u32> = d.windows().iter().map(|w| w.id).collect();
         #[cfg(target_os = "linux")]
-        {
+        let pid = {
             let display = d.display().context("the desktop has no display")?;
             let extra = vec![d.dir.clone(), display.sockets.clone()];
             let mut c = self.sandboxed_with("sh", &["-c", cmd], &d.app_env(), &extra)?;
             c.current_dir(&self.gate.workspace);
-            crate::x11::launch_app(display, c)?;
-        }
+            Some(crate::x11::launch_app(display, c)?)
+        };
         #[cfg(target_os = "macos")]
         {
             let status = Command::new("/usr/bin/open").args(["-a", cmd]).status()?;
@@ -1459,9 +1489,25 @@ impl CellHost {
         let wait = Duration::from_secs(opts["wait"].as_u64().unwrap_or(20).min(120));
         let start = Instant::now();
         let mut window = None;
+        let mut failed = None;
         while start.elapsed() < wait && !*self.fx.cancel.borrow() {
             if let Some(w) = d.windows().into_iter().find(|w| !before.contains(&w.id)) {
+                #[cfg(target_os = "linux")]
+                if opts["maximize"].as_bool() != Some(false)
+                    && let Some(display) = d.display()
+                {
+                    let _ = display.maximize(w.id);
+                }
                 window = Some(w.name);
+                break;
+            }
+            // An app that already quit with an error won't open a window: say so now.
+            #[cfg(target_os = "linux")]
+            if let (Some(pid), Some(display)) = (pid, d.display())
+                && let Some(status) = display.app_exit(pid)
+                && !status.success()
+            {
+                failed = Some(status);
                 break;
             }
             std::thread::sleep(Duration::from_millis(200));
@@ -1474,6 +1520,9 @@ impl CellHost {
         let view = d.snapshot(hooks)?;
         self.taint("desktop");
         let mut out = json!({ "started": cmd, "window": window, "view": view });
+        if let Some(name) = opened {
+            out["app"] = json!(name);
+        }
         if window.is_none() {
             let log = std::fs::read_to_string(d.dir.join("apps.log")).unwrap_or_default();
             let tail: Vec<&str> = log
@@ -1484,10 +1533,15 @@ impl CellHost {
                 .into_iter()
                 .rev()
                 .collect();
+            let why = match failed {
+                Some(status) => format!("the app quit ({status}) without opening a window"),
+                None => format!("no new window appeared within {} s", wait.as_secs()),
+            };
+            out["ok"] = json!(false);
             out["note"] = json!(format!(
-                "no new window appeared within {} s; the app's last output:\n{}",
-                wait.as_secs(),
-                tail.join("\n")
+                "{why}; the app's last output:\n{}\nInstalled apps: {}",
+                tail.join("\n"),
+                crate::apps::summary(&apps)
             ));
         }
         Ok(out)
@@ -2534,6 +2588,13 @@ impl CellHost {
                     .map(|k| json!({"name": k.name, "description": k.description.chars().take(120).collect::<String>()}))
                     .collect::<Vec<_>>()
             )),
+            "skills.code" => {
+                let name = s(0)?;
+                let skill = self.fx.skills.get(&name)?;
+                std::fs::read_to_string(skill.dir.join("skill.js")).map(|c| json!(c)).map_err(|_| {
+                    anyhow!("skill `{name}` has no script; read its instructions with skills.read(\"{name}\")")
+                })
+            }
             "skills.read" => {
                 let (skill, body, files) = self.fx.skills.read(&s(0)?)?;
                 Ok(json!({"name": skill.name, "dir": skill.dir, "instructions": body, "files": files}))

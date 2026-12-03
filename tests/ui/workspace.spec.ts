@@ -1420,3 +1420,92 @@ test('generative UI: a 10,000-row chart, table, form and diagram fit the screen'
   await page.getByRole('tab', { name: 'Flow' }).click();
   await expect(page.locator('.genui-diagram svg')).toBeVisible({ timeout: 15000 });
 });
+
+test('what an agent learned: approve a tested skill and undo a memory tidy-up', async ({
+  page,
+}, info) => {
+  await page.goto('/');
+  await bots(page);
+  const writes: { action: string; params: Record<string, unknown> }[] = [];
+  await page.exposeFunction('recordLearner', (action: string, params: Record<string, unknown>) =>
+    writes.push({ action, params }),
+  );
+  await page.evaluate(async () => {
+    const source = '/src/lib/store.ts';
+    const { useBridge } = await import(source);
+    const state = useBridge.getState();
+    const w = window as unknown as { recordLearner: (a: string, p: unknown) => void };
+    const evolution = {
+      skills: [
+        {
+          name: 'city-weather',
+          description: 'Get the current weather for a city.',
+          status: 'proposed',
+          uses: 3,
+          first: '2026-12-01',
+          last: '2026-12-03',
+          test: { ok: true, output: 'Perth: ☀️ +31°C' },
+          args: { city: 'Perth' },
+          script:
+            'const r = await web.fetch(`https://wttr.in/${args.city}?format=3`);\nprint(r.text);',
+        },
+      ],
+      memory: [
+        {
+          commit: 'abc123',
+          at: Date.now() - 3_600_000,
+          message: 'Learner: consolidate shared memory (4 → 2 notes)',
+        },
+      ],
+      lastRun: Date.now() - 3_600_000,
+      running: false,
+      nightly: true,
+      hour: 3,
+    };
+    useBridge.setState({
+      connectionId: 'test',
+      connections: [{ id: 'test', name: 'Test', provider: 'native', url: 'http://127.0.0.1' }],
+      provider: {
+        ...state.provider,
+        management: {
+          read: async (section: string, profile: string, params?: Record<string, unknown>) =>
+            section === 'evolution'
+              ? structuredClone(evolution)
+              : state.provider.management.read(section, profile, params),
+          write: async (action: string, _profile: string, params: Record<string, unknown>) => {
+            w.recordLearner(action, params);
+            if (action === 'evolution.approve') evolution.skills[0].status = 'approved';
+            if (action === 'memory.revert') evolution.memory = [];
+            return { ok: true };
+          },
+        },
+      },
+    });
+  });
+  await page.getByRole('button', { name: 'Conversation options' }).click();
+  await page.getByRole('menuitem', { name: 'Agent settings', exact: true }).click();
+  const learned = page.getByRole('region', { name: /What it learned/ });
+  await expect(learned.getByRole('heading')).toHaveText('What it learned · 1 new');
+  await expect(learned).toContainText('Runs nightly at 3 am');
+  const skill = learned.getByRole('list', { name: 'Learned skills' });
+  await expect(skill).toContainText('city-weather');
+  await expect(skill).toContainText('Used 3 times · last 2026-12-03');
+  await expect(skill).toContainText('Test passed');
+  await skill.getByRole('button', { name: 'Show script and test' }).click();
+  await expect(skill.locator('pre').first()).toContainText('args.city');
+  await expect(skill).toContainText('Tested with {"city":"Perth"}');
+  await learned.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: info.outputPath('evolution.png') });
+  await skill.getByRole('button', { name: 'Approve' }).click();
+  await expect(skill).toContainText('On');
+  await expect(skill.getByRole('button', { name: 'Approve' })).toHaveCount(0);
+  await expect(learned.getByRole('heading')).toHaveText('What it learned');
+  const tidy = learned.getByRole('list', { name: 'Memory tidy-ups' });
+  await expect(tidy).toContainText('Tidied shared memory: 4 → 2 notes');
+  await tidy.getByRole('button', { name: 'Undo' }).click();
+  await expect(tidy).toHaveCount(0);
+  expect(writes).toEqual([
+    { action: 'evolution.approve', params: { name: 'city-weather' } },
+    { action: 'memory.revert', params: { commit: 'abc123' } },
+  ]);
+});

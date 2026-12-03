@@ -19,6 +19,9 @@ pub struct Config {
     pub browser: crate::browser::BrowserConfig,
     #[serde(default)]
     pub desktop: crate::desktop::DesktopConfig,
+    /// The nightly learner (skills from repeated steps, memory consolidation).
+    #[serde(default)]
+    pub learner: crate::learner::LearnerConfig,
     /// Remote agents reachable over A2A, by name.
     #[serde(default)]
     pub peers: Vec<PeerConfig>,

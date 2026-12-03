@@ -79,7 +79,7 @@ Cells use `memory.profile()`, `memory.save(subject, text, {shared})`, `memory.se
 **Skills.** Skills use the common `SKILL.md` format (front matter plus instructions, with optional `scripts/`, `references/` and `templates/`). They live in `~/.bridge-native/memory/skills/`, so every change has history.
 
 - The prompt never lists all of them. Before each model call, the runtime suggests up to two skills that match the message, by name, description and tags.
-- The agent reads one with `skills.read(name)`, which returns the instructions, the folder and its files, and runs its scripts from that folder.
+- The agent reads one with `skills.read(name)`, which returns the instructions, the folder and its files, and runs its scripts from that folder. Skills with a `skill.js` (the learner's) run in one step with `skills.run(name, args)`.
 - Skills for another operating system, and skills you turn off in Bridge (Settings → Skills & tools), are never suggested.
 
 **MCP servers.** These are configured in `~/.bridge-native/mcp.toml`, which is owner-only and unreadable from cells. Edits apply on next use.
@@ -343,7 +343,11 @@ changes:
 - Problems before input is sent (element not there yet, covered, disabled) are retried up to three times. Input that was sent is never repeated automatically.
 - `expect` (text present or gone, a window, focus) is checked at the end.
 - `desktop.screenshot()` attaches a small JPEG with refs drawn in yellow, only when lines aren't enough; `{region}`, `{window}` or `{ref}` zoom in. `desktop.read()` returns OCR text with positions.
-- `desktop.launch("command")` opens an app (an `exec` permission, in the same OS sandbox as shell commands, with the desktop's home writable) and waits for its window.
+- `desktop.launch("Terminal")` opens an app (an `exec` permission, in the same OS sandbox as shell commands, with the desktop's home writable), waits for its window and makes it full-size (`{maximize: false}` to keep its own size).
+  - It takes an app name ("Terminal", "Firefox", "Files", "Text editor"), a program, or a command line. Names come from the apps installed here (`.desktop` entries); a kind like "terminal" or "browser", or a program from another system such as `gnome-terminal` or `x-terminal-emulator`, opens whichever one is installed. `desktop.apps()` lists them, and an empty desktop's snapshot names the common ones.
+  - A program that isn't installed fails at once with the apps that are; an app that quits with an error is reported straight away with its last output, instead of after the full wait.
+  - Programs that only work in your own Wayland session (`foot`, `hyprctl`, `uwsm`, …) are left out.
+- An empty desktop shows a soft gradient, so it doesn't look like a stream that hasn't started.
 
 **Safety.**
 
@@ -366,6 +370,30 @@ changes:
 **Trajectories and selectors.** `desktop.trajectory()` returns the agent's and your steps; `desktop.replay(steps, {params, allowRisky})` repeats them by element description without the model, stopping before irreversible steps unless allowed. `desktop.run(goal, {selector})` works step by step with the agent's model or an external decision model under `[[desktop.selectors]]` speaking `bridge.desktop.select/1` (same fields as the browser's, with `screen` instead of `url`).
 
 `bridge desktop status` shows what's installed and which agents have a desktop; `bridge desktop forget AGENT` clears an agent's desktop home (its apps' settings and sign-ins).
+
+## Learner
+
+A nightly pass (3 am by default) that learns from what agents did, as commits in the memory repository that you approve or take back in Bridge (right panel → Agent → **What it learned**). **Learn now** runs it straight away.
+
+**Skills from repeated steps.** A step (one cell) that succeeded in two conversations, or in three turns, with the same code apart from its strings and numbers becomes a skill:
+
+- The literals that changed become inputs; the parts of a string that never changed stay (``web.fetch(`https://wttr.in/${args.city}?format=3`)``). The agent's model names the skill and its inputs in one small call; without one, the name comes from words the requests shared.
+- The skill is `skills/<name>/` with `SKILL.md` (front matter `learned:` with the agent, status, uses and a signature of the step's shape), `skill.js` and `test.json`.
+- **Replay test:** before it is proposed, the script runs once with the inputs of its last use, allowed only to read and fetch. Anything else (writing, shell, sending, a step that would ask for approval) fails the test with the reason; you can still approve it.
+- Proposed skills stay switched off. **Approve** switches one on: the runtime then suggests it like any skill, and the agent runs it in one step with `skills.run(name, args)` instead of re-deriving the steps. **Dismiss** removes it and never proposes the same step again. **Test again** reruns the test.
+- Only steps that do something count: at least two actions (fetching, files, shell, desktop, browser, MCP, …), or one with substantial code around it. Looking around (`help`, snapshots, reading skills) doesn't count, and neither do routines, sub-tasks or steps that already call a skill.
+
+**Memory consolidation.** In each scope (shared, and each agent's own), exact repeats are dropped (keeping the newest), and the agent's model suggests notes that say the same thing; merges are checked (real notes, at least two, no new facts beyond a short margin) and written as one commit per scope, such as "Learner: consolidate shared memory (12 → 9 notes)", with an **Undo** button.
+
+```toml
+[learner]
+enabled = true     # run every night (Learn now always works)
+hour = 3           # local hour
+min_repeats = 2    # conversations a step must succeed in
+days = 30          # how far back to look
+```
+
+RPCs: `learner.list`, `learner.run`, `learner.approve`, `learner.remove`, `learner.test`.
 
 ## Importing Hermes and OpenClaw
 
@@ -415,6 +443,8 @@ OpenClaw maps the same way:
 | `secrets`    | Secret vault, placeholders, substitution and scrubbing                      |
 | `memory`     | Memory repository, beliefs, FTS5 recall and history                         |
 | `skills`     | `SKILL.md` skills: index, suggestions, reading                              |
+| `learner`    | Nightly learner: skills from repeated steps, replay tests, consolidation    |
+| `apps`       | Installed apps (`.desktop` entries) and app names for `desktop.launch`      |
 | `mcp`        | MCP client (stdio and Streamable HTTP) and the connection hub               |
 | `mcp_auth`   | OAuth for HTTP MCP servers (discovery, registration, PKCE, refresh)         |
 | `import`     | Import from Hermes and OpenClaw                                             |

@@ -1062,6 +1062,20 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
         "memory.show" => json!({ "diff": engine.memory.show(str_param(p, "commit")?)? }),
         "memory.revert" => json!({ "files": engine.revert_memory(str_param(p, "commit")?)? }),
         "skills.list" => json!(engine.skills.list()),
+        "learner.list" => engine.learner_list(p["agent"].as_str())?,
+        "learner.run" => {
+            let engine = engine.clone();
+            let agent = p["agent"].as_str().map(String::from);
+            tokio::spawn(async move {
+                if let Err(e) = engine.learn(agent.as_deref()).await {
+                    eprintln!("learner: {e:#}");
+                }
+            });
+            json!({ "started": true })
+        }
+        "learner.approve" => engine.learner_approve(str_param(p, "name")?)?,
+        "learner.remove" => engine.learner_remove(str_param(p, "name")?)?,
+        "learner.test" => engine.learner_test(str_param(p, "name")?).await?,
         "skills.configure" => {
             let disabled: Vec<String> = p["disabled"]
                 .as_array()

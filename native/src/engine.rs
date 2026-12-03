@@ -749,6 +749,22 @@ impl Engine {
         cancel: &watch::Receiver<bool>,
         unsandboxed: bool,
     ) -> Result<CellOutput> {
+        self.run_cell(session, agent, call_id, code, cancel, unsandboxed, false)
+            .await
+    }
+
+    /// `run_code`, optionally allowing only reads and fetches (for the learner's skill tests).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn run_cell(
+        self: &Arc<Self>,
+        session: &str,
+        agent: &Agent,
+        call_id: &str,
+        code: String,
+        cancel: &watch::Receiver<bool>,
+        unsandboxed: bool,
+        read_only: bool,
+    ) -> Result<CellOutput> {
         let journal = self.journal.clone();
         let sid = session.to_string();
         let gate = {
@@ -790,6 +806,7 @@ impl Engine {
             unsandboxed,
             browser: Some(self.browsers.clone()),
             desktop: Some(self.desktops.clone()),
+            read_only,
         };
         let joined = tokio::task::spawn_blocking(move || {
             let host = Rc::new(CellHost::new(journal, sid, gate, fx, tainted));

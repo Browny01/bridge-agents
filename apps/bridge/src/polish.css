@@ -3974,3 +3974,161 @@ kbd {
   flex: 1;
   min-width: 0;
 }
+
+/* What it learned (Bridge Native's learner) */
+.evolution-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.84rem;
+  line-height: 1.5;
+}
+.evolution-list {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.evolution-item {
+  display: grid;
+  gap: 0.55rem;
+  padding: 0.8rem 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 0.9rem;
+  background: color-mix(in srgb, var(--text) 2.5%, var(--bg));
+}
+.evolution-item.proposed {
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
+}
+.evolution-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+.evolution-head > div {
+  min-width: 0;
+}
+.evolution-head strong {
+  font-size: 0.88rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.evolution-head p {
+  margin: 0.2rem 0 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+.evolution-status {
+  flex: none;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+.evolution-status.proposed {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--text);
+}
+.evolution-status.approved {
+  background: color-mix(in srgb, var(--success) 18%, transparent);
+  color: var(--success);
+}
+.evolution-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 0.75rem;
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+.evolution-test {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+.evolution-test.ok {
+  color: var(--success);
+}
+.evolution-test.failed {
+  color: var(--muted);
+}
+.evolution-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+.evolution-toggle:hover {
+  color: var(--text);
+}
+.evolution-toggle svg {
+  transition: transform 0.15s;
+}
+.evolution-toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.evolution-detail {
+  display: grid;
+  gap: 0.45rem;
+  min-width: 0;
+}
+.evolution-detail pre {
+  margin: 0;
+  max-height: 14rem;
+  overflow: auto;
+  padding: 0.6rem 0.7rem;
+  border-radius: 0.7rem;
+  background: var(--rail);
+  font-size: 0.74rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.evolution-detail p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.76rem;
+  overflow-wrap: anywhere;
+}
+.evolution-detail .evolution-error {
+  color: var(--error);
+}
+.evolution-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.evolution-actions .button {
+  min-height: 2rem;
+  padding-inline: 0.75rem;
+  font-size: 0.8rem;
+}
+.evolution-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.45rem 0.1rem;
+  border-top: 1px solid var(--line);
+  font-size: 0.8rem;
+}
+.evolution-row span {
+  display: grid;
+  gap: 0.1rem;
+  min-width: 0;
+}
+.evolution-row small {
+  color: var(--faint);
+  font-size: 0.72rem;
+}

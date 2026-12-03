@@ -8,6 +8,7 @@ import { BotAvatar, defaultLook } from './Brand';
 import { AvatarStudio } from './AvatarStudio';
 import { ModelPicker } from './ModelPicker';
 import { AgentSection, ComputeField, InstructionsField } from './AgentFields';
+import { EvolutionSection } from './Evolution';
 
 /** What Bridge knows about an agent before asking its platform for the rest. */
 export function startingDraft(bot: AgentProfile): BotCustomization {
@@ -232,6 +233,7 @@ export function AgentPanel() {
           )}
         </AgentSection>
       </fieldset>
+      {native && status === 'connected' && <EvolutionSection name={draft.title || bot.name} />}
       {editable && provider?.deleteProfile && (
         <AgentSection
           title="Delete agent"

@@ -82,6 +82,8 @@ Last updated 2026-12-02, after day 11 of 14.
 - ✅ **Sub-agents and agents asking each other.** An agent can split work across sub-agents that run in parallel inside one budget, and ask other agents: other Bridge Native agents, your Hermes or OpenClaw agents through Bridge, or remote agents over A2A. Every agent is also reachable over A2A (`bridge a2a`).
 - ✅ **Files in and out.** Attach images and files (up to 25 MB each) to a message. The model sees attached images directly, every file is saved in the agent's `uploads/` folder for its tools, and it can read PDFs. Agents send files back with `fs.share`, and can look at any image or PDF page with `fs.view`. Files also travel over A2A, and `bridge chat --attach FILE` works in a terminal.
 - ✅ **Generative UI.** Agents put metrics, tables, charts, forms and diagrams in the conversation with `ui.show`, laid out in rows, grids and tabs. Table and chart data never enters the model's context: a 10,000-row chart costs about 60 tokens. Form answers come back to the agent as a message.
+- ✅ **Learner.** Every night, steps an agent repeated in two conversations become skills: the parts that changed become inputs, and each skill is tested once with read-only permissions before you see it. Approved skills run in one step. The learner also merges memory notes that say the same thing. Every change is a commit you approve, dismiss or undo.
+- ✅ **Desktop apps by name.** "Open the terminal" opens whichever terminal is installed, full-size; a program that isn't installed fails at once with the apps that are.
 - ✅ **Secrets the agent can use but never see.** `bridge secret set github --host api.github.com` stores a value; cells use `secret("github")` and only ever see a placeholder.
 
 ### In Bridge
@@ -95,6 +97,7 @@ Last updated 2026-12-02, after day 11 of 14.
 - ✅ **Agent settings in the side panel.** The right panel has three tabs: **Agent** (name, description, instructions with a full-screen editor, model, compute, look, delete), **Screen** and **Routines**. Click the agent's name at the top of the chat to open it.
 - ✅ **New agents start from a template** (Assistant, Researcher, Engineer, Writer, Data analyst, Operator, Tutor, or blank) with a live preview, then everything can be changed.
 - ✅ **Avatar studio:** six shapes, six faces, letters or emoji, twelve colours plus any custom colour, gradients, Shuffle, and (Bridge Native) a photo.
+- ✅ **What it learned** (right panel → Agent, Bridge Native): proposed skills with their script, test result and uses; **Approve**, **Test again**, **Dismiss**; memory tidy-ups with **Undo**; **Learn now**.
 - ✅ **Delete agents** made in Bridge, with their conversations and routines. Files in the agent's workspace stay on disk.
 - ✅ **Approval cards:** allow once, allow for this conversation, always allow (saved as a rule), or deny.
 - ✅ **Send cards** with a countdown, **Send now** and **Undo**.
@@ -117,9 +120,8 @@ Last updated 2026-12-02, after day 11 of 14.
 
 | #   | Feature                                                                                                                                                                           | Plan day |
 | --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| 1   | ⬜ **Learner:** a nightly pass that tidies memory and proposes new skills as commits you approve or revert                                                                        | 12       |
-| 2   | ⬜ **Arena:** 20 everyday tasks against Hermes and OpenClaw with the same model, results published in [benchmarks.md](docs/native/benchmarks.md)                                  | 13       |
-| 3   | ⬜ **1.0 release:**<br>• crash and reconnect hardening<br>• a security review of the permission gate<br>• Linux and macOS binaries<br>• a Bridge release with the Native platform | 14       |
+| 1   | ⬜ **Arena:** 20 everyday tasks against Hermes and OpenClaw with the same model, results published in [benchmarks.md](docs/native/benchmarks.md)                                  | 13       |
+| 2   | ⬜ **1.0 release:**<br>• crash and reconnect hardening<br>• a security review of the permission gate<br>• Linux and macOS binaries<br>• a Bridge release with the Native platform | 14       |
 
 ## After 1.0
 
