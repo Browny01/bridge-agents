@@ -1489,7 +1489,8 @@ impl CellHost {
         let wait = Duration::from_secs(opts["wait"].as_u64().unwrap_or(20).min(120));
         let start = Instant::now();
         let mut window = None;
-        let mut failed = None;
+        #[allow(unused_mut)]
+        let mut failed: Option<std::process::ExitStatus> = None;
         while start.elapsed() < wait && !*self.fx.cancel.borrow() {
             if let Some(w) = d.windows().into_iter().find(|w| !before.contains(&w.id)) {
                 #[cfg(target_os = "linux")]
