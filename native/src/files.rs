@@ -15,6 +15,25 @@ pub const MAX_BYTES: usize = 25 * 1024 * 1024;
 const VIEW_EDGE: u32 = 1568;
 const VIEW_PIXELS: u64 = 1_200_000;
 
+/// Writes a file only you can read (mode 0600 from the start, never briefly wider), whole or
+/// not at all: the bytes go to a temporary file that then replaces the old one.
+pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, path)
+}
+
 /// The MIME type for a file name, from its extension.
 pub fn mime_for(name: &str) -> &'static str {
     let ext = name
@@ -170,6 +189,28 @@ pub fn size_text(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_files_are_only_yours_and_replaced_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("vault.toml");
+        write_private(&p, b"first").unwrap();
+        write_private(&p, b"second").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"second");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "no temp file left"
+        );
+    }
 
     #[test]
     fn names_and_uploads() {

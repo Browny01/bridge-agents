@@ -255,6 +255,29 @@ fn expand_home(s: &str) -> String {
 
 /// Whether a URL points at this computer or the local network (where Bridge, routers, NAS
 /// admin pages and dev servers live). Fetching these needs approval unless a rule allows it.
+/// An address on this computer or its network: loopback, private, link-local (including
+/// cloud metadata at 169.254.169.254), carrier-grade NAT, or unspecified.
+pub fn private_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => {
+            ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || (ip.octets()[0] == 100 && (ip.octets()[1] & 0xc0) == 64)
+        }
+        std::net::IpAddr::V6(ip) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || (ip.segments()[0] & 0xffc0) == 0xfe80
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| private_ip(std::net::IpAddr::V4(v4)))
+        }
+    }
+}
+
 pub fn private_url(url: &str) -> bool {
     let Ok(u) = reqwest::Url::parse(url) else {
         return false;
@@ -265,18 +288,7 @@ pub fn private_url(url: &str) -> bool {
         .trim_start_matches('[')
         .trim_end_matches(']');
     match host.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(ip)) => {
-            ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
-        }
-        Ok(std::net::IpAddr::V6(ip)) => {
-            ip.is_loopback()
-                || ip.is_unspecified()
-                || (ip.segments()[0] & 0xfe00) == 0xfc00
-                || (ip.segments()[0] & 0xffc0) == 0xfe80
-                || ip
-                    .to_ipv4_mapped()
-                    .is_some_and(|v4| v4.is_loopback() || v4.is_private())
-        }
+        Ok(ip) => private_ip(ip),
         Err(_) => {
             let d = host.trim_end_matches('.').to_lowercase();
             d == "localhost"
@@ -337,14 +349,18 @@ impl Policy {
     }
 
     /// The decision for one effect, before taint and approvals are considered.
+    /// The decision of the first rule in policy.toml that matches, if any.
+    pub fn rule(&self, agent: &str, effect: Effect, target: &str) -> Option<Decision> {
+        self.rules
+            .iter()
+            .filter(|r| r.effect == effect && r.agent.as_deref().is_none_or(|a| a == agent))
+            .find(|r| r.target.as_deref().is_none_or(|p| glob(p, target)))
+            .map(|r| r.decision)
+    }
+
     pub fn decide(&self, agent: &str, effect: Effect, target: &str) -> Decision {
-        for rule in &self.rules {
-            if rule.effect != effect || rule.agent.as_deref().is_some_and(|a| a != agent) {
-                continue;
-            }
-            if rule.target.as_deref().is_none_or(|p| glob(p, target)) {
-                return rule.decision;
-            }
+        if let Some(d) = self.rule(agent, effect, target) {
+            return d;
         }
         let d = &self.defaults;
         // Services on this computer or network (including Bridge itself) are opt-in.

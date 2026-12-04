@@ -21,10 +21,10 @@ Last updated 2026-12-02, after day 11 of 14.
   - `expand` to read a stored output
   - per-conversation `store`/`load`
 - ✅ **Low token use.**
-  - About 735 fixed tokens per model call; Hermes uses about 12,000.
+  - About 1,240 fixed tokens per model call; Hermes uses about 12,000.
   - Long outputs are stored and replaced by short receipts.
   - Old steps are folded only when that saves money.
-  - A working-set cap applies.
+  - A working-set cap applies: past it, the oldest turns are left out and the agent keeps a one-line list of what you asked in them. Long conversations no longer grow until the model's window overflows.
 - ✅ **Steering and cancel.** A message sent mid-task steers the running task. Stop cancels it.
 - ✅ **Models:**
   - OpenAI (Chat Completions and Responses)
@@ -41,6 +41,7 @@ Last updated 2026-12-02, after day 11 of 14.
   - Credential stores (`~/.ssh`, cloud keys, other agents' tokens) and the runtime's own files are always off limits.
 - ✅ **Outbox.** POST, PUT, DELETE and other sends wait 60 seconds so you can undo them before they leave your computer.
 - ✅ **Undo for file changes.** The workspace is checkpointed in a shadow git repository before each change; your own git history isn't touched.
+- ✅ **Resilient model calls.** Rate limits, overload and dropped connections are retried with backoff; a stalled stream ends the turn instead of hanging it; steps reuse one warm connection.
 - ✅ **Prompt-injection defence.** Once a conversation has read web content, sends, secret use and memory writes need your approval, and shell commands lose network access.
 - ✅ **Sandboxed shell and Python.**
   - Landlock on Linux and Seatbelt on macOS.
@@ -48,7 +49,7 @@ Last updated 2026-12-02, after day 11 of 14.
   - They never see your API keys.
 - ✅ **Memory** in a git repository at `~/.bridge-native/memory/`.
   - `user.md` holds lasting preferences shared by every agent, such as "use metric units". Tell an agent once and every later conversation follows it.
-  - Saved facts are recalled automatically when a message is about them: up to three short notes, with no extra model call, and never repeated within a conversation.
+  - Saved facts are recalled automatically when a message is about them: up to three short notes, with no extra model call, and never repeated within a conversation. A note must plainly share the message's topic, so everyday words like "open" or "run" no longer pull in unrelated notes.
   - Each fact records where it came from. Saving a subject again replaces it, and the old version stays in git.
 - ✅ **Skills** in the common `SKILL.md` format.
   - The runtime suggests the one or two that fit a message, so the prompt never lists them all.
@@ -129,7 +130,8 @@ These deepen the version-1 features. Each is measured before and after with the 
 
 - Full replay of browser and desktop routines, including teach-by-takeover (takeovers are already recorded as steps).
 - Live viewing and accessibility trees on macOS without Cua Driver; Windows desktops.
-- Value-level taint tracking, and a Windows sandbox.
+- Value-level taint tracking (so private data can't leave in a web address after a page is read), DNS-rebinding protection for the managed browser, and a Windows sandbox.
+- A model-written summary of turns the working-set cap leaves out, and a marker in Bridge where the agent's view starts.
 - A personal replay suite for the learner.
 - MCP and ACP server endpoints; Claude Code, Codex and Gemini CLI as contractors.
 - Push notifications with approve and deny buttons on iPhone.

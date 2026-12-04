@@ -45,12 +45,11 @@ fn http() -> reqwest::blocking::Client {
 fn store(home: &Path, name: &str, s: &Saved) -> Result<()> {
     let p = path(home, name);
     std::fs::create_dir_all(p.parent().unwrap())?;
-    std::fs::write(&p, serde_json::to_vec_pretty(s)?)?;
+    crate::files::write_private(&p, &serde_json::to_vec_pretty(s)?)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(p.parent().unwrap(), std::fs::Permissions::from_mode(0o700))?;
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600))?;
     }
     Ok(())
 }

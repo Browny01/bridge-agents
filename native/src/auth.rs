@@ -68,7 +68,7 @@ fn account_id(jwt: &str) -> Option<String> {
 fn save(home: &Path, tokens: &Tokens) -> Result<()> {
     let path = own_path(home);
     std::fs::create_dir_all(path.parent().unwrap())?;
-    std::fs::write(&path, serde_json::to_vec_pretty(tokens)?)?;
+    crate::files::write_private(&path, &serde_json::to_vec_pretty(tokens)?)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -76,7 +76,6 @@ fn save(home: &Path, tokens: &Tokens) -> Result<()> {
             path.parent().unwrap(),
             std::fs::Permissions::from_mode(0o700),
         )?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     }
     Ok(())
 }

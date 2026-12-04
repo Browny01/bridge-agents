@@ -67,6 +67,8 @@ CREATE TABLE IF NOT EXISTS events (
   at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_session ON events(session, seq);
+CREATE INDEX IF NOT EXISTS events_kind ON events(session, kind, seq);
+CREATE INDEX IF NOT EXISTS events_spend ON events(at) WHERE kind IN ('assistant.message', 'llm.call');
 CREATE TABLE IF NOT EXISTS agents (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -157,16 +159,19 @@ impl Journal {
     pub fn append(&self, session: &str, kind: &str, data: Value) -> Result<Event> {
         let at = now();
         let seq = {
-            let db = self.db();
-            db.execute(
+            let mut db = self.db();
+            let tx = db.transaction()?;
+            tx.execute(
                 "INSERT INTO events (session, kind, data, at) VALUES (?1, ?2, ?3, ?4)",
                 params![session, kind, data.to_string(), at],
             )?;
-            db.execute(
+            let seq = tx.last_insert_rowid();
+            tx.execute(
                 "UPDATE sessions SET updated = ?2 WHERE id = ?1",
                 params![session, at],
             )?;
-            db.last_insert_rowid()
+            tx.commit()?;
+            seq
         };
         let event = Event {
             seq,
@@ -218,10 +223,24 @@ impl Journal {
     }
 
     pub fn session_events(&self, session: &str) -> Result<Vec<Event>> {
+        self.session_events_from(session, 0)
+    }
+
+    /// A session's events from `seq` on.
+    pub fn session_events_from(&self, session: &str, seq: i64) -> Result<Vec<Event>> {
         self.rows(
-            "SELECT seq, session, kind, data, at FROM events WHERE session = ?1 ORDER BY seq",
-            &[&session],
+            "SELECT seq, session, kind, data, at FROM events WHERE session = ?1 AND seq >= ?2 ORDER BY seq",
+            &[&session, &seq],
         )
+    }
+
+    /// Whether a session has an event of `kind` after `seq` (an index lookup, no parsing).
+    pub fn has_event(&self, session: &str, kind: &str, seq: i64) -> Result<bool> {
+        Ok(self.db().query_row(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE session = ?1 AND kind = ?2 AND seq > ?3)",
+            params![session, kind, seq],
+            |r| r.get(0),
+        )?)
     }
 
     /// Text of the newest assistant reply in a session, for previews.
@@ -469,9 +488,13 @@ impl Journal {
     pub fn put_blob(&self, bytes: &[u8], kind: &str) -> Result<String> {
         let hash = hex::encode(Sha256::digest(bytes));
         let path = self.blobs.join(&hash[..2]).join(&hash);
+        // Written whole or not at all: a crash mid-write must not leave a short blob that
+        // later looks complete.
         if !path.exists() {
             std::fs::create_dir_all(path.parent().unwrap())?;
-            std::fs::write(&path, bytes)?;
+            let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+            std::fs::write(&tmp, bytes)?;
+            std::fs::rename(&tmp, &path)?;
         }
         let db = self.db();
         for len in [8usize, 12, 16, 64] {

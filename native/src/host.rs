@@ -14,11 +14,12 @@ use crate::skills::Skills;
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
@@ -70,6 +71,133 @@ pub struct Gatekeeper {
     pub cards: String,
     /// Refuse everything but reading and fetching (no one is there to approve).
     pub read_only: bool,
+    /// Public host names that resolve to this computer or network and were approved like a
+    /// local address. Connections to others that resolve there are refused (DNS rebinding).
+    pub local_names: Arc<Mutex<HashSet<String>>>,
+}
+
+/// Whether a host name resolves to an address on this computer or network.
+fn resolves_local(host: &str, port: u16) -> bool {
+    use std::net::ToSocketAddrs;
+    (host, port)
+        .to_socket_addrs()
+        .is_ok_and(|mut a| a.any(|a| crate::policy::private_ip(a.ip())))
+}
+
+/// Resolves names for cells' HTTP requests, refusing local addresses for names that weren't
+/// approved as local (a public name can point at 127.0.0.1 or the router at any time).
+struct GuardedDns(Arc<Mutex<HashSet<String>>>);
+
+impl reqwest::dns::Resolve for GuardedDns {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_lowercase();
+        let local_ok = crate::policy::private_url(&format!("http://{host}/"))
+            || self.0.lock().unwrap().contains(&host);
+        Box::pin(async move {
+            let all: Vec<std::net::SocketAddr> =
+                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            let ok: Vec<std::net::SocketAddr> = all
+                .into_iter()
+                .filter(|a| local_ok || !crate::policy::private_ip(a.ip()))
+                .collect();
+            if ok.is_empty() {
+                return Err(format!(
+                    "{host} points to this computer or network; fetch it again so it can be approved"
+                )
+                .into());
+            }
+            Ok(Box::new(ok.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+/// Why a redirect from the chain `previous` (the first is the address that was approved) to
+/// `to` isn't followed, if it isn't.
+fn redirect_refused(
+    previous: &[reqwest::Url],
+    to: &reqwest::Url,
+    policy: &Policy,
+    agent: &str,
+) -> Option<String> {
+    let from_local = previous
+        .first()
+        .is_some_and(|u| crate::policy::private_url(u.as_str()));
+    if previous.len() >= 10 {
+        Some("too many redirects".into())
+    } else if crate::gate::runtime_address(to) {
+        Some("redirected to the runtime's own address".into())
+    } else if !from_local && crate::policy::private_url(to.as_str()) {
+        Some(format!(
+            "redirected to {} on this computer or network; fetch that address directly so it can be approved",
+            crate::browser::origin_of(to.as_str())
+        ))
+    } else if policy.decide(agent, Effect::Fetch, to.as_str()) == Decision::Deny {
+        Some(format!("redirected to {to}, which policy.toml refuses"))
+    } else {
+        None
+    }
+}
+
+/// Follows redirects only where a direct request could go without asking (`redirect_refused`).
+pub fn guarded_redirects(home: &std::path::Path, agent: &str) -> reqwest::redirect::Policy {
+    let (home, agent) = (home.to_path_buf(), agent.to_string());
+    reqwest::redirect::Policy::custom(move |attempt| {
+        let policy = Policy::load(&home).unwrap_or_default();
+        match redirect_refused(attempt.previous(), attempt.url(), &policy, &agent) {
+            Some(why) => attempt.error(why),
+            None => attempt.follow(),
+        }
+    })
+}
+
+/// An HTTP client for fetches no one is there to approve (routine watches): the redirect
+/// rules of cells, and names that point to this computer or network connect only if
+/// policy.toml allows them by a rule.
+pub fn unattended_client(
+    home: &std::path::Path,
+    agent: &str,
+    url: &str,
+) -> Result<reqwest::Client> {
+    let u = reqwest::Url::parse(url)?;
+    if crate::gate::runtime_address(&u) {
+        bail!("the runtime's own address is off limits");
+    }
+    let policy = Policy::load(home).unwrap_or_default();
+    let approved: HashSet<String> = match policy.decide(agent, Effect::Fetch, url) {
+        Decision::Deny => bail!("policy.toml refuses {url}"),
+        Decision::Ask => bail!(
+            "{url} needs approval, and no one is there to give it; allow it in policy.toml (effect = \"fetch\") to watch it"
+        ),
+        _ if policy.rule(agent, Effect::Fetch, url).is_some() => {
+            u.host_str().map(str::to_lowercase).into_iter().collect()
+        }
+        _ => HashSet::new(),
+    };
+    Ok(reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (compatible; bridge-native)")
+        .timeout(Duration::from_secs(30))
+        .redirect(guarded_redirects(home, agent))
+        .dns_resolver(Arc::new(GuardedDns(Arc::new(Mutex::new(approved)))))
+        .build()?)
+}
+
+/// The HTTP client for cells. Redirects are followed only where a direct request could go
+/// without asking: never to the runtime itself, to a denied address, or from a public address
+/// to this computer or network. With `follow` false, redirects come back as they are (for
+/// requests that carry secrets, which go only to the hosts they're for).
+fn http_client(gk: &Gatekeeper, follow: bool) -> reqwest::blocking::Client {
+    let redirects = if follow {
+        guarded_redirects(&gk.home, &gk.agent)
+    } else {
+        reqwest::redirect::Policy::none()
+    };
+    reqwest::blocking::Client::builder()
+        .user_agent("Mozilla/5.0 (compatible; bridge-native)")
+        .timeout(Duration::from_secs(30))
+        .redirect(redirects)
+        .dns_resolver(Arc::new(GuardedDns(gk.local_names.clone())))
+        .build()
+        .expect("http client")
 }
 
 impl Gatekeeper {
@@ -103,6 +231,44 @@ impl Gatekeeper {
         };
         let mut decision = policy.decide(&self.agent, effect, target);
         let mut reason = String::new();
+        // A public name that points to this computer or network is asked about like a local
+        // address (unless a rule in policy.toml decides it), and only then may it connect.
+        let local_name = (effect == Effect::Fetch && !crate::policy::private_url(target))
+            .then(|| reqwest::Url::parse(target).ok())
+            .flatten()
+            .filter(|u| {
+                u.domain().is_some()
+                    && resolves_local(
+                        u.host_str().unwrap_or(""),
+                        u.port_or_known_default().unwrap_or(80),
+                    )
+            })
+            .and_then(|u| u.host_str().map(str::to_lowercase));
+        if let Some(host) = &local_name
+            && policy.rule(&self.agent, effect, target).is_none()
+            && decision < Decision::Ask
+        {
+            decision = Decision::Ask;
+            reason = format!("{host} points to this computer or network.");
+        }
+        let decision = self.decide_with(decision, reason, policy, effect, target, title)?;
+        if let Some(host) = local_name
+            && decision != Decision::Deny
+        {
+            self.local_names.lock().unwrap().insert(host);
+        }
+        Ok(decision)
+    }
+
+    fn decide_with(
+        &self,
+        mut decision: Decision,
+        mut reason: String,
+        policy: Policy,
+        effect: Effect,
+        target: &str,
+        title: &str,
+    ) -> Result<Decision> {
         let tainted = self.is_tainted();
         if tainted
             && matches!(
@@ -296,11 +462,6 @@ impl CellHost {
         fx: Effects,
         tainted: bool,
     ) -> CellHost {
-        let http = reqwest::blocking::Client::builder()
-            .user_agent("Mozilla/5.0 (compatible; bridge-native)")
-            .timeout(Duration::from_secs(30))
-            .build()
-            .expect("http client");
         let gk = Gatekeeper {
             home: fx.home.clone(),
             agent: fx.agent.clone(),
@@ -316,7 +477,9 @@ impl CellHost {
                 .and_then(|v| v.as_str().map(String::from))
                 .unwrap_or_else(|| session.clone()),
             read_only: fx.read_only,
+            local_names: Default::default(),
         };
+        let http = http_client(&gk, true);
         CellHost {
             journal,
             session,
@@ -414,12 +577,14 @@ impl CellHost {
         let host = url.host_str().unwrap_or("").to_string();
         let method = spec["method"].as_str().unwrap_or("GET").to_uppercase();
         let mut headers = Vec::new();
+        let mut carries_secrets = false;
         if let Some(h) = spec["headers"].as_object() {
             for (k, v) in h {
                 let v = v
                     .as_str()
                     .map(String::from)
                     .unwrap_or_else(|| v.to_string());
+                carries_secrets |= !secrets::referenced(&v).is_empty();
                 headers.push((k.clone(), self.with_secrets(&v, Some(&host))?));
             }
         }
@@ -435,6 +600,7 @@ impl CellHost {
             spec["body"].as_str().unwrap_or("").to_string()
         };
         let body = self.with_secrets(&raw_body, Some(&host))?;
+        carries_secrets |= !secrets::referenced(&raw_body).is_empty();
         let read = matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS");
         if read {
             self.authorize(Effect::Fetch, url.as_str(), "Fetch from the web")?;
@@ -461,9 +627,15 @@ impl CellHost {
                 }
             }
         }
-        let mut req = self
-            .http
-            .request(reqwest::Method::from_bytes(method.as_bytes())?, url.clone());
+        // Secrets go only to the host they're for, so a redirect elsewhere isn't followed.
+        let pinned;
+        let http = if carries_secrets {
+            pinned = http_client(&self.gk, false);
+            &pinned
+        } else {
+            &self.http
+        };
+        let mut req = http.request(reqwest::Method::from_bytes(method.as_bytes())?, url.clone());
         for (k, v) in headers {
             req = req.header(k, v);
         }
@@ -803,8 +975,8 @@ impl CellHost {
         // A child that read untrusted content passes its taint up with its answer.
         if self
             .journal
-            .session_events(&r.session)
-            .is_ok_and(|ev| ev.iter().any(|e| e.kind == "session.tainted"))
+            .has_event(&r.session, "session.tainted", 0)
+            .unwrap_or(false)
         {
             self.taint(&format!("agent {from}"));
         }
@@ -2817,6 +2989,67 @@ mod tests {
         );
         assert_eq!(t, "Hi & bye");
         assert_eq!(x, "One\nTwo");
+    }
+
+    #[test]
+    fn redirects_go_only_where_a_request_could() {
+        let u = |s: &str| reqwest::Url::parse(s).unwrap();
+        let policy: Policy = toml::from_str(
+            "[[rules]]\neffect = \"fetch\"\ntarget = \"https://bad.example/**\"\ndecision = \"deny\"\n",
+        )
+        .unwrap();
+        let public = [u("https://news.example/a")];
+        let refused =
+            |from: &[reqwest::Url], to: &str| redirect_refused(from, &u(to), &policy, "a");
+        assert_eq!(refused(&public, "https://other.example/b"), None);
+        for local in [
+            "http://127.0.0.1:8080/",
+            "http://192.168.1.1/admin",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::1]/",
+            "http://printer.local/",
+            "http://100.64.0.7/",
+        ] {
+            let why = refused(&public, local).unwrap_or_default();
+            assert!(why.contains("this computer or network"), "{local}: {why}");
+        }
+        assert!(
+            refused(&public, "https://bad.example/x")
+                .unwrap()
+                .contains("refuses")
+        );
+        // A local address that was approved may redirect within the network.
+        assert_eq!(
+            refused(
+                &[u("http://127.0.0.1:3000/")],
+                "http://127.0.0.1:3000/login"
+            ),
+            None
+        );
+        let long: Vec<reqwest::Url> = (0..10)
+            .map(|i| u(&format!("https://e.example/{i}")))
+            .collect();
+        assert!(
+            refused(&long, "https://e.example/x")
+                .unwrap()
+                .contains("too many")
+        );
+    }
+
+    #[test]
+    fn unattended_fetches_reach_this_network_only_by_a_rule() {
+        let home = tempfile::tempdir().unwrap();
+        let err = unattended_client(home.path(), "a", "http://192.168.1.1/status")
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("needs approval"), "{err}");
+        assert!(unattended_client(home.path(), "a", "https://example.com/").is_ok());
+        std::fs::write(
+            home.path().join("policy.toml"),
+            "[[rules]]\neffect = \"fetch\"\ntarget = \"http://192.168.1.1/**\"\ndecision = \"allow\"\n",
+        )
+        .unwrap();
+        assert!(unattended_client(home.path(), "a", "http://192.168.1.1/status").is_ok());
     }
 
     #[test]

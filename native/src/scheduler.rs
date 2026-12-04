@@ -236,10 +236,8 @@ impl Engine {
         let Some(w) = &r.watch else { return Ok(None) };
         let mut st = self.routine_state(&r.id);
         let current = if let Some(url) = &w.url {
-            let resp = reqwest::Client::builder()
-                .user_agent("Mozilla/5.0 (compatible; bridge-native)")
-                .timeout(Duration::from_secs(30))
-                .build()?
+            // The same rules as an agent's own fetch, with no one there to approve.
+            let resp = crate::host::unattended_client(&self.config.home, &r.agent, url)?
                 .get(url)
                 .send()
                 .await?;

@@ -72,8 +72,114 @@ const STOP: &[&str] = &[
     "then", "than", "some", "also", "one", "two", "now", "today", "tomorrow", "yes", "okay",
 ];
 
-/// An FTS5 query matching any meaningful word of free text.
-pub fn fts_query(text: &str) -> Option<String> {
+/// Words too common in requests to show that a note is about the same thing. They still
+/// count for explicit searches; automatic recall ignores them.
+const VAGUE: &[&str] = &[
+    "open",
+    "run",
+    "use",
+    "used",
+    "using",
+    "does",
+    "did",
+    "done",
+    "show",
+    "see",
+    "look",
+    "find",
+    "check",
+    "help",
+    "know",
+    "thing",
+    "things",
+    "something",
+    "new",
+    "old",
+    "good",
+    "put",
+    "try",
+    "start",
+    "stop",
+    "keep",
+    "said",
+    "say",
+    "says",
+    "time",
+    "way",
+    "lot",
+    "really",
+    "very",
+    "still",
+    "back",
+    "again",
+    "first",
+    "last",
+    "next",
+    "more",
+    "most",
+    "much",
+    "many",
+    "here",
+    "these",
+    "those",
+    "she",
+    "her",
+    "his",
+    "him",
+    "they",
+    "their",
+    "been",
+    "were",
+    "being",
+    "doing",
+    "going",
+    "come",
+    "take",
+    "work",
+    "works",
+    "working",
+    "thanks",
+    "thank",
+    "hey",
+    "hello",
+    "sure",
+    "fine",
+    "right",
+    "well",
+    "maybe",
+    "only",
+    "same",
+    "other",
+    "each",
+    "every",
+    "reply",
+    "word",
+    "words",
+    "just",
+    "exactly",
+    "call",
+    "return",
+    "report",
+    "line",
+    "https",
+    "http",
+    "www",
+    "com",
+    "org",
+    "net",
+    "html",
+];
+
+/// Meaningful words for recall: no filler, nothing vague.
+pub(crate) fn topic_words(text: &str) -> Vec<String> {
+    query_words(text)
+        .into_iter()
+        .filter(|w| !VAGUE.contains(&w.as_str()))
+        .collect()
+}
+
+/// The meaningful words of free text, lowercased, sorted, at most 24.
+fn query_words(text: &str) -> Vec<String> {
     let mut words: Vec<String> = text
         .split(|c: char| !c.is_alphanumeric())
         .map(str::to_lowercase)
@@ -82,6 +188,12 @@ pub fn fts_query(text: &str) -> Option<String> {
     words.sort();
     words.dedup();
     words.truncate(24);
+    words
+}
+
+/// An FTS5 query matching any meaningful word of free text.
+pub fn fts_query(text: &str) -> Option<String> {
+    let words = query_words(text);
     if words.is_empty() {
         None
     } else {
@@ -404,6 +516,65 @@ impl Memory {
         out
     }
 
+    /// Notes worth putting in front of the agent for a message, unasked. Search alone matches
+    /// any shared word, so long notes match almost anything. A note is recalled only when it
+    /// plainly shares the topic: it has at least half of the message's meaningful words, or the
+    /// message has at least half of the note's subject.
+    pub fn recall(&self, agent: &str, text: &str, limit: usize) -> Result<Vec<Belief>> {
+        let words = topic_words(text);
+        if words.is_empty() {
+            return Ok(vec![]);
+        }
+        let q = words
+            .iter()
+            .map(|w| format!("\"{w}\""))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let kept: Vec<(String, String)> = {
+            let db = self.index.lock().unwrap();
+            let scope = slug(agent);
+            let ids = |m: &str| -> Result<std::collections::HashSet<i64>> {
+                let mut stmt = db.prepare(
+                    "SELECT rowid FROM beliefs WHERE beliefs MATCH ?1 AND (scope = 'shared' OR scope = ?2)",
+                )?;
+                Ok(stmt
+                    .query_map(params![m, scope], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?)
+            };
+            // Which notes have each word (stemmed, as search matches it), anywhere and in the
+            // subject.
+            let mut anywhere = Vec::new();
+            let mut in_subject = Vec::new();
+            for w in &words {
+                anywhere.push(ids(&format!("\"{w}\""))?);
+                in_subject.push(ids(&format!("subject : \"{w}\""))?);
+            }
+            let mut stmt = db.prepare(
+                "SELECT rowid, scope, slug, subject FROM beliefs WHERE beliefs MATCH ?1 AND (scope = 'shared' OR scope = ?2)
+                 ORDER BY bm25(beliefs, 0.0, 0.0, 4.0, 1.0) LIMIT ?3",
+            )?;
+            let hits: Vec<(i64, String, String, String)> = stmt
+                .query_map(params![q, scope, (limit * 4) as i64], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?
+                .collect::<Result<_, _>>()?;
+            hits.into_iter()
+                .filter(|(id, _, _, subject)| {
+                    let shared = anywhere.iter().filter(|s| s.contains(id)).count();
+                    let named = in_subject.iter().filter(|s| s.contains(id)).count();
+                    let subject_words = topic_words(subject).len();
+                    shared * 2 >= words.len() || (subject_words > 0 && named * 2 >= subject_words)
+                })
+                .take(limit)
+                .map(|(_, scope, name, _)| (scope, name))
+                .collect()
+        };
+        Ok(kept
+            .into_iter()
+            .filter_map(|(scope, name)| self.read(&scope, &name))
+            .collect())
+    }
+
     /// Best matches for free text among this agent's beliefs.
     pub fn search(&self, agent: &str, text: &str, limit: usize) -> Result<Vec<Belief>> {
         let Some(q) = fts_query(text) else {
@@ -502,7 +673,16 @@ pub fn notes(hits: &[Belief]) -> String {
         } else {
             format!(" (saved {})", b.observed)
         };
-        s.push_str(&format!("\n- {}: {text}{when}", b.subject));
+        // Imported notes take their subject from their first words; don't say them twice.
+        let subject = b
+            .subject
+            .trim_end_matches(['.', ':', '…', ' '])
+            .to_lowercase();
+        if !subject.is_empty() && text.to_lowercase().starts_with(&subject) {
+            s.push_str(&format!("\n- {text}{when}"));
+        } else {
+            s.push_str(&format!("\n- {}: {text}{when}", b.subject));
+        }
         if s.len() > 1200 {
             break;
         }
@@ -586,6 +766,66 @@ mod tests {
         assert!(m.set_profile(&"word ".repeat(800), "t").is_err());
         m.set_persona("alpha", "You are terse.", "t").unwrap();
         assert_eq!(m.persona("alpha").as_deref(), Some("You are terse."));
+    }
+
+    #[test]
+    fn recall_brings_only_notes_on_the_same_topic() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = Memory::open(dir.path()).unwrap();
+        let long = format!(
+            "Weekly log. {} We run the open-source build, listed the tasks and ran the checks.",
+            "Lorem ipsum dolor sit amet. ".repeat(30)
+        );
+        for (subject, text) in [
+            ("coffee order", "Likes flat whites with oat milk."),
+            (
+                "work hours",
+                "Usually free after 10; no meetings before then.",
+            ),
+            ("project log", long.as_str()),
+            ("sister", "Anna's birthday is on 3 March."),
+            ("dentist", "Dr Lee at Smile Clinic, Tuesdays."),
+        ] {
+            m.stage(&belief("shared", subject, text)).unwrap();
+        }
+        m.reindex().unwrap();
+        let recall = |q: &str| -> Vec<String> {
+            m.recall("a", q, 3)
+                .unwrap()
+                .into_iter()
+                .map(|b| b.subject)
+                .collect()
+        };
+        // A long note that shares only everyday words isn't recalled; a search still finds it.
+        assert!(
+            recall("Open the terminal on your desktop and run ls, then echo listed").is_empty()
+        );
+        assert!(!m.search("a", "open the desktop", 3).unwrap().is_empty());
+        // The note's subject, half the message's words, a one-word question.
+        assert_eq!(recall("book the dentist for me"), vec!["dentist"]);
+        assert_eq!(
+            recall("what should I get my sister for her birthday?"),
+            vec!["sister"]
+        );
+        assert_eq!(recall("when am I free for meetings?"), vec!["work hours"]);
+        // One shared word out of several is a coincidence, not a topic.
+        assert!(recall("schedule a budget review meeting with Sam").is_empty());
+        assert_eq!(recall("coffee?"), vec!["coffee order"]);
+        assert!(recall("thanks!").is_empty());
+        assert!(recall("Reply with just the word pong").is_empty());
+    }
+
+    #[test]
+    fn note_lines_dont_repeat_a_subject_taken_from_the_text() {
+        let n = notes(&[
+            belief("shared", "The build uses", "The build uses cargo and npm."),
+            belief("shared", "coffee", "Flat white."),
+        ]);
+        assert!(
+            n.contains("\n- The build uses cargo and npm. (saved"),
+            "{n}"
+        );
+        assert!(n.contains("\n- coffee: Flat white."), "{n}");
     }
 
     #[test]

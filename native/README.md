@@ -13,28 +13,34 @@ cargo build --release
 
 `~/.bridge-native/runtime.toml` holds providers, agents and hard budgets (`[limits]`). API keys go in `~/.bridge-native/env` as `KEY=value` lines; each provider names its key in `api_key_env`. For a ChatGPT subscription, run `bridge login chatgpt`.
 
+**Long conversations.** The prompt stays under `working_set_tokens` (48,000 by default, in `[limits]`). Past it, the oldest turns are left out of what the agent sees, and it keeps a one-line list of what you asked in them. Bridge still shows the whole conversation.
+
+**Provider hiccups.** Rate limits, overload and dropped connections are retried up to three times with backoff, and steps reuse one warm connection. A stream that goes quiet for three minutes ends the turn with an error instead of hanging it. The agent sees today's date in your time zone (`timezone` in `runtime.toml`, else this computer's).
+
 **Agents.** Make, edit and delete agents in Bridge (right panel → Agent), or list them under `[[agents]]` in `runtime.toml`. Agents from `runtime.toml` are re-created at start, so delete those there. Deleting an agent removes its conversations and routines; its workspace folder stays on disk.
 
 ## Permissions
 
 Every action a cell takes is checked against `~/.bridge-native/policy.toml`. Edits apply immediately. `bridge policy test` checks the file and its examples.
 
-| Effect     | What it covers                                                            | Default                       |
-| ---------- | ------------------------------------------------------------------------- | ----------------------------- |
-| `read`     | reading local files (credential stores are always off limits)             | allow                         |
-| `write`    | changing files in the agent's workspace                                   | allow, with undo in Bridge    |
-| `exec`     | `sh` and `py`, inside the OS sandbox                                      | allow                         |
-| `fetch`    | web search, page fetch, GET requests                                      | allow                         |
-| `send`     | POST, PUT, DELETE and anything else that leaves your computer             | wait 60 s for undo, then send |
-| `secret`   | using a stored secret in a request or command                             | allow, to its declared hosts  |
-| `computer` | clicking and typing on the agent's desktop (your real screen always asks) | allow                         |
-| `agent`    | asking another agent (native, in Bridge, or over A2A)                     | allow                         |
+| Effect     | What it covers                                                            | Default                                               |
+| ---------- | ------------------------------------------------------------------------- | ----------------------------------------------------- |
+| `read`     | reading local files (credential stores are always off limits)             | allow                                                 |
+| `write`    | changing files in the agent's workspace                                   | allow, with undo in Bridge                            |
+| `exec`     | `sh` and `py`, inside the OS sandbox                                      | allow                                                 |
+| `fetch`    | web search, page fetch, GET requests                                      | allow; asks for addresses on this computer or network |
+| `send`     | POST, PUT, DELETE and anything else that leaves your computer             | wait 60 s for undo, then send                         |
+| `secret`   | using a stored secret in a request or command                             | allow, to its declared hosts                          |
+| `computer` | clicking and typing on the agent's desktop (your real screen always asks) | allow                                                 |
+| `agent`    | asking another agent (native, in Bridge, or over A2A)                     | allow                                                 |
 
 **Decisions.**
 
 - Each effect can be `allow`, `undo` (sends wait out the undo window), `ask` (a card in Bridge: allow once, for this conversation, always, or deny) or `deny`.
 - "Always allow" writes a rule into `policy.toml` that you can read and remove.
 - A policy whose examples don't hold is rejected as a whole. Until it's fixed, only reads are allowed.
+
+**Your computer and network are opt-in.** Fetching `localhost`, a private or link-local address (including cloud metadata) or a `.local` name asks first, unless a `fetch` rule allows it. That holds when a public page redirects there, when a public name resolves there (checked again at connect time, against DNS rebinding), and for routine page watches, which need a rule because no one is there to ask. Requests that carry secrets don't follow redirects.
 
 **Undo.** Before a cell changes anything, the runtime checkpoints the workspace in a shadow git repository under `~/.bridge-native/snapshots/`. Your own git history isn't touched. Bridge shows **Undo file changes** under any step that changed files.
 
@@ -68,6 +74,7 @@ Memory is a git repository at `~/.bridge-native/memory/`, so every change has hi
 
 - `user.md` and the persona are part of the cached prompt prefix.
 - Saved facts are recalled automatically. Before each model call the runtime searches them (SQLite FTS5) for the newest message and attaches up to three as notes to that message. Recall costs no model call, and a fact isn't repeated within one conversation.
+- A note is recalled only when it plainly shares the message's topic: it has at least half of the message's meaningful words, or the message has at least half of the note's subject. Everyday words ("open", "run", "check") don't count. `memory.search` still finds anything that matches.
 - Each saved fact records where it came from: you, the agent, or the agent with your approval.
 - Saving a subject again replaces it; the old text stays in git.
 - Once a conversation has read web content, saving to memory needs your approval.
@@ -78,7 +85,7 @@ Cells use `memory.profile()`, `memory.save(subject, text, {shared})`, `memory.se
 
 **Skills.** Skills use the common `SKILL.md` format (front matter plus instructions, with optional `scripts/`, `references/` and `templates/`). They live in `~/.bridge-native/memory/skills/`, so every change has history.
 
-- The prompt never lists all of them. Before each model call, the runtime suggests up to two skills that match the message, by name, description and tags.
+- The prompt never lists all of them. Before each model call, the runtime suggests up to two skills that match the message, by name, description and tags. A skill must share the message's topic (half its meaningful words, or half the skill's name), as for memory; `skills.search` finds the rest.
 - The agent reads one with `skills.read(name)`, which returns the instructions, the folder and its files, and runs its scripts from that folder. Skills with a `skill.js` (the learner's) run in one step with `skills.run(name, args)`.
 - Skills for another operating system, and skills you turn off in Bridge (Settings → Skills & tools), are never suggested.
 
@@ -122,12 +129,12 @@ tomorrow at 3pm                in 2 hours                     30 7 * * *
 
 **Only when** (optional). These checks run on the schedule without the model, so an idle routine spends nothing:
 
-| Watch            | Fires when                                                            |
-| ---------------- | --------------------------------------------------------------------- |
-| `url`            | the page's text changes; the agent gets the added and removed lines   |
-| `file`           | a file, or anything in a folder, changes                              |
-| `check = "…"`    | a JavaScript check returns something; the agent gets what it returned |
-| `webhook = true` | something POSTs to `http://127.0.0.1:9150/hooks/<id>?key=…`           |
+| Watch            | Fires when                                                                                                                    |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `url`            | the page's text changes; the agent gets the added and removed lines (a page on this computer or network needs a `fetch` rule) |
+| `file`           | a file, or anything in a folder, changes                                                                                      |
+| `check = "…"`    | a JavaScript check returns something; the agent gets what it returned                                                         |
+| `webhook = true` | something POSTs to `http://127.0.0.1:9150/hooks/<id>?key=…`                                                                   |
 
 **Do.**
 

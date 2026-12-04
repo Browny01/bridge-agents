@@ -80,12 +80,7 @@ pub fn save(home: &Path, config: &McpConfig) -> Result<()> {
         "# MCP servers for Bridge Native. Edits apply on next use.\n# Keys: command/args/env (stdio) or url/headers/auth = \"oauth\" (HTTP), enabled, trusted, tools, timeout.\n\n{}",
         toml::to_string(config)?
     );
-    std::fs::write(&path, text)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    }
+    crate::files::write_private(&path, text.as_bytes())?;
     Ok(())
 }
 

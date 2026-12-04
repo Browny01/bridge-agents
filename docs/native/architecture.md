@@ -104,6 +104,10 @@ Cells, drivers, connectors and the UI spec are capabilities behind the gate.
 - A state machine with explicit states: `waiting` → `calling` → `acting` → `observing` → `waiting`, plus `blocked(approval|budget|takeover)` and `done`.
 - Steering messages from the user are queued and applied at the next safe point, after the current action finishes, as a first-class event rather than prose markers.
 - Turns end when the model replies without an action. No mandatory "response tool" is needed, which avoids Agent Zero's extra calls.
+- **Model calls ride out a provider's bad moments.**
+  - All calls share one warm connection pool, which saves a TLS handshake per step (about 0.2 s to a distant provider).
+  - Connection failures, rate limits (429) and overload (5xx, 529) are tried again up to 3 more times. The wait is the provider's `retry-after`, else 1, 2 and 4 s. Nothing has streamed yet, so a retry is invisible.
+  - A request the provider rejects (400, 401) fails at once. A stream that goes quiet for 3 minutes ends the turn with an error instead of hanging it.
 - **Verification is part of finishing.**
   - When a task has a checkable result (tests, a file, a page state, a sent draft), the engine asks the model for a check, or runs a skill's built-in check, before marking it done.
   - A failed check is a signal to the compute governor (§4.4).
@@ -144,10 +148,16 @@ Worked example at Anthropic-style pricing (r = 0.1×, w = 1.25× base input), wi
 
 There is also a hard **quality ceiling**: a working-set cap (default 48k tokens, set per model from evals). Long contexts lose accuracy even when the window is much larger.
 
+- When the prompt is still over the cap after folding, the compiler leaves out the oldest whole turns, so the rest fits in half the cap. The current turn always stays.
+- A `context.omitted` event records the cut, how many turns are out, and the user's last eight requests from them. That list leads the first kept message, so the agent can pick threads back up without a summarising model call.
+- Cutting to half the cap means the cache prefix is rewritten rarely, not every step.
+- Each step reads only events newer than the last step. The working set bounds the rest of the per-step work.
+
 **Prefetch by code, not by the model.**
 
 - Before each call, the compiler extracts the entities in the newest message and the active task: files, people, projects, URLs and dates.
 - It queries memory and the world index (§4.6), and attaches at most a few high-scoring hits as turn notes.
+- A hit must plainly share the topic: the note has at least half of the message's meaningful words, or the message has at least half of the note's subject. Everyday verbs ("open", "run", "check") don't count. Skill suggestions follow the same rule, by name and description. A ranked search alone matched long notes to almost any message; on a real home this rule cut memory notes from 39 of 41 messages to 5 (95% fewer tokens) and skill suggestions by half.
 - This costs no model call. Every hit is logged so the learner can measure whether it helped.
 
 **Cache discipline.**
@@ -277,9 +287,18 @@ Every capability call from a cell passes through one gate. The gate checks, in o
 
 **Taint tracking.**
 
-- Values that came from untrusted sources carry a taint label inside the cell runtime: web pages, email bodies, files from outside the workspace, other agents' replies.
-- An effect whose destination or content derives from tainted data, and which leaves the machine or touches secrets, is escalated to approval. This happens whatever its class.
-- It is a practical, coarse version of "defeating prompt injection by design" (CaMeL). Code cells make data flow visible, which JSON tool calling doesn't.
+- Today taint is per conversation. Once it reads untrusted content (web pages, search results, untrusted MCP servers, other agents' replies), sends, secrets, memory writes, tools, routines and sub-agents need approval, and so do irreversible screen actions and shell commands that can't be cut off from the network.
+- Reading more of the web stays allowed, since that is the point of browsing. The known gap: an injected page could ask the agent to put private data in a GET address. Value-level taint labels inside the cell runtime (CaMeL-style data flow) close it after 1.0.
+- Code cells make data flow visible, which JSON tool calling doesn't.
+
+**Addresses on this computer or network are opt-in.**
+
+- Fetching a private, loopback, link-local (cloud metadata) or `.local` address asks first, or needs a `fetch` rule in policy.toml.
+- The same holds wherever a request could slip past the check:
+  - Redirects are followed only where a direct request could go without asking. A public page can't bounce a fetch to `127.0.0.1` or the router, and a redirect never reaches the runtime itself or a denied address.
+  - A public host name that resolves to a local address is asked about like one, and connections check the address again when they are made, which stops DNS rebinding.
+  - Requests that carry secrets don't follow redirects, so the secret reaches only the host it is for.
+  - Routine page watches run with no one to ask, so a local address needs a policy rule.
 
 **Secrets never enter context.**
 

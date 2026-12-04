@@ -49,6 +49,12 @@ fn engine(script: Value) -> (Arc<Engine>, tempfile::TempDir) {
         ),
     )
     .unwrap();
+    // Watching a page on this computer is opt-in, as for any fetch.
+    std::fs::write(
+        home.join("policy.toml"),
+        "[[rules]]\neffect = \"fetch\"\ntarget = \"http://127.0.0.1:**\"\ndecision = \"allow\"\n",
+    )
+    .unwrap();
     (Engine::open(Config::load(&home).unwrap()).unwrap(), dir)
 }
 

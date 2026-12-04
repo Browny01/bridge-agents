@@ -145,12 +145,53 @@ fn api_key(provider: &ProviderConfig) -> Result<Option<String>> {
     }
 }
 
+/// One client for all model calls, so steps reuse warm connections instead of paying a new
+/// TCP and TLS handshake each time (about 0.2 s to a distant provider). Connections belong to
+/// the async runtime that opened them, so there is one client per runtime (the service has one).
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
+    static CLIENTS: std::sync::Mutex<Vec<(tokio::runtime::Id, reqwest::Client)>> =
+        std::sync::Mutex::new(Vec::new());
+    let id = tokio::runtime::Handle::current().id();
+    let mut clients = CLIENTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, c)) = clients.iter().find(|(r, _)| *r == id) {
+        return c.clone();
+    }
+    let c = reqwest::Client::builder()
         .user_agent(concat!("bridge-native/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(std::time::Duration::from_secs(20))
+        .tcp_keepalive(std::time::Duration::from_secs(30))
         .build()
-        .expect("http client")
+        .expect("http client");
+    clients.push((id, c.clone()));
+    c
+}
+
+/// A stream that sends nothing for this long has stalled.
+const STALL: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// The next chunk of a model stream, or an error if the provider went quiet.
+async fn next_chunk<S: futures_util::Stream + Unpin>(stream: &mut S) -> Result<Option<S::Item>> {
+    tokio::time::timeout(STALL, stream.next())
+        .await
+        .map_err(|_| anyhow::anyhow!("the model stopped responding for {} s", STALL.as_secs()))
+}
+
+/// Statuses worth another try: rate limits, overload and gateway errors.
+fn transient(status: reqwest::StatusCode) -> bool {
+    matches!(
+        status.as_u16(),
+        408 | 409 | 425 | 429 | 500 | 502 | 503 | 504 | 520..=529
+    )
+}
+
+/// How long to wait before try `n` (0-based): the server's `retry-after` if it gave one (up to
+/// a minute), else 1, 2, 4 s.
+fn retry_delay(n: u32, retry_after: Option<&str>) -> std::time::Duration {
+    retry_after
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|s| s.is_finite() && *s >= 0.0)
+        .map(|s| std::time::Duration::from_secs_f64(s.min(60.0)))
+        .unwrap_or(std::time::Duration::from_secs(1 << n.min(5)))
 }
 
 /// Splits a byte stream of server-sent events into `data:` payloads.
@@ -174,20 +215,46 @@ impl Sse {
     }
 }
 
+/// Sends a model request. Connection failures, rate limits and overload are tried again up
+/// to 3 more times with backoff; nothing has streamed yet, so a retry is invisible.
 async fn send(builder: reqwest::RequestBuilder) -> Result<reqwest::Response> {
-    let resp = builder
-        .send()
-        .await
-        .context("model request failed to send")?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        bail!(
-            "model API returned {status}: {}",
-            body.chars().take(800).collect::<String>()
-        );
+    const RETRIES: u32 = 3;
+    let mut n = 0;
+    loop {
+        let attempt = builder
+            .try_clone()
+            .context("model request can't be retried")?;
+        let (wait, error) = match attempt.send().await {
+            Ok(resp) if resp.status().is_success() => return Ok(resp),
+            Ok(resp) => {
+                let status = resp.status();
+                let after = resp
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .map(String::from);
+                let body = resp.text().await.unwrap_or_default();
+                let error = anyhow::anyhow!(
+                    "model API returned {status}: {}",
+                    body.chars().take(800).collect::<String>()
+                );
+                if !transient(status) {
+                    return Err(error);
+                }
+                (retry_delay(n, after.as_deref()), error)
+            }
+            Err(e) if e.is_connect() || e.is_timeout() || e.is_request() => (
+                retry_delay(n, None),
+                anyhow::Error::new(e).context("model request failed to send"),
+            ),
+            Err(e) => return Err(anyhow::Error::new(e).context("model request failed to send")),
+        };
+        if n >= RETRIES {
+            return Err(error.context(format!("gave up after {} tries", n + 1)));
+        }
+        tokio::time::sleep(wait).await;
+        n += 1;
     }
-    Ok(resp)
 }
 
 // ---------------- OpenAI Chat Completions ----------------
@@ -277,7 +344,7 @@ async fn openai(
     let mut sse = Sse { buf: Vec::new() };
     let mut out = Response::default();
     let mut calls: BTreeMap<u64, ToolCall> = BTreeMap::new();
-    while let Some(chunk) = stream.next().await {
+    while let Some(chunk) = next_chunk(&mut stream).await? {
         for data in sse.push(&chunk.context("model stream interrupted")?) {
             if data == "[DONE]" {
                 continue;
@@ -494,7 +561,7 @@ async fn responses(
     let mut stream = resp.bytes_stream();
     let mut sse = Sse { buf: Vec::new() };
     let mut out = Response::default();
-    while let Some(chunk) = stream.next().await {
+    while let Some(chunk) = next_chunk(&mut stream).await? {
         for data in sse.push(&chunk.context("model stream interrupted")?) {
             let Ok(v) = serde_json::from_str::<Value>(&data) else {
                 continue;
@@ -728,7 +795,7 @@ async fn anthropic(
     let mut sse = Sse { buf: Vec::new() };
     let mut out = Response::default();
     let mut blocks: BTreeMap<u64, ToolCall> = BTreeMap::new();
-    while let Some(chunk) = stream.next().await {
+    while let Some(chunk) = next_chunk(&mut stream).await? {
         for data in sse.push(&chunk.context("model stream interrupted")?) {
             let Ok(v) = serde_json::from_str::<Value>(&data) else {
                 continue;

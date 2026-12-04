@@ -188,7 +188,16 @@ pub fn route(rungs: &[(String, Option<String>)], turn: &[Event]) -> Route {
             "assistant.message" => {
                 seen_reply = true;
                 steps += 1;
-                let code = e.data["calls"].to_string();
+                // What the calls do, not their ids (every call gets a new id).
+                let code = e.data["calls"]
+                    .as_array()
+                    .map(|c| {
+                        c.iter()
+                            .map(|c| format!("{}\u{1f}{}", c["name"], c["args"]))
+                            .collect::<Vec<_>>()
+                            .join("\u{1e}")
+                    })
+                    .unwrap_or_default();
                 if e.data["calls"].as_array().is_some_and(|c| !c.is_empty()) {
                     if last_code.as_deref() == Some(code.as_str()) {
                         climb(&mut rung, "it repeated the same step", &mut reason);
@@ -394,15 +403,18 @@ mod tests {
             route(&r, &corrected).reason,
             "you corrected the last answer"
         );
-        let call = ev(
-            "assistant.message",
-            json!({"calls": [{"id": "1", "name": "run", "args": "same"}]}),
-        );
+        // Providers give every call a new id; the same code is still the same step.
+        let call = |id: &str| {
+            ev(
+                "assistant.message",
+                json!({"calls": [{"id": id, "name": "run", "args": "same"}]}),
+            )
+        };
         let repeated = vec![
             ev("user.message", json!({"text": "go"})),
-            call.clone(),
+            call("call_a1"),
             ev("cell.result", json!({"ok": true, "content": "ok"})),
-            call.clone(),
+            call("call_b2"),
         ];
         assert_eq!(route(&r, &repeated).reason, "it repeated the same step");
         let steered = vec![

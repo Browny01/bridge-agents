@@ -17,6 +17,11 @@ struct Rig {
 }
 
 fn rig() -> Rig {
+    rig_with("")
+}
+
+/// A rig with extra `runtime.toml` settings (top-level tables such as `[limits]`).
+fn rig_with(extra: &str) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -25,7 +30,7 @@ fn rig() -> Rig {
     std::fs::write(
         home.join("runtime.toml"),
         format!(
-            "[[providers]]\nid = \"mock\"\nkind = \"mock\"\nbase_url = \"{}\"\n[[agents]]\nid = \"a\"\nname = \"A\"\nmodel = \"mock/scripted\"\nworkspace = \"{}\"\npersona = \"You are helpful.\"\n",
+            "{extra}\n[[providers]]\nid = \"mock\"\nkind = \"mock\"\nbase_url = \"{}\"\n[[agents]]\nid = \"a\"\nname = \"A\"\nmodel = \"mock/scripted\"\nworkspace = \"{}\"\npersona = \"You are helpful.\"\n",
             script.display(),
             dir.path().join("ws").display()
         ),
@@ -238,5 +243,41 @@ fn fixed_overhead_stays_small() {
     assert!(
         prefix + tool <= 2_000,
         "runtime overhead stays within the plan's 2,000 tokens"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn long_conversations_stay_inside_the_working_set() {
+    let r = rig_with("[limits]\nworking_set_tokens = 4000");
+    let s = r.engine.journal.create_session("a").unwrap().id;
+    // Every reply is ~600 tokens, so a dozen turns are well over the cap.
+    let reply = json!([{ "text": "z".repeat(2_400) }]);
+    let replies: Vec<Value> = std::iter::repeat_n(reply[0].clone(), 50).collect();
+    for i in 0..12 {
+        r.say(&s, &format!("question number {i}"), json!(replies), None)
+            .await;
+    }
+    let events = r.engine.journal.session_events(&s).unwrap();
+    let cuts: Vec<&Value> = events
+        .iter()
+        .filter(|e| e.kind == "context.omitted")
+        .map(|e| &e.data)
+        .collect();
+    assert!(!cuts.is_empty(), "the cap left out old turns");
+    // Rarely: each cut makes room for several more turns.
+    assert!(cuts.len() <= 3, "{cuts:?}");
+    let msgs = context::messages(&events, 0);
+    assert!(
+        context::episode_tokens(&msgs) <= 4_000,
+        "{}",
+        context::episode_tokens(&msgs)
+    );
+    let bridge_native::model::Msg::User { text, .. } = &msgs[0] else {
+        panic!("{msgs:?}")
+    };
+    assert!(text.contains("- question number 0"), "{text}");
+    assert!(
+        events.iter().all(|e| e.kind != "turn.error"),
+        "no turn failed"
     );
 }

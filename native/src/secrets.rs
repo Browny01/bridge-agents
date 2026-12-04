@@ -42,12 +42,11 @@ pub fn load(home: &Path) -> Result<Vault> {
 pub fn save(home: &Path, vault: &Vault) -> Result<()> {
     let p = path(home);
     std::fs::create_dir_all(p.parent().unwrap())?;
-    std::fs::write(&p, toml::to_string(vault)?)?;
+    crate::files::write_private(&p, toml::to_string(vault)?.as_bytes())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(p.parent().unwrap(), std::fs::Permissions::from_mode(0o700))?;
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600))?;
     }
     Ok(())
 }

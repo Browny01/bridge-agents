@@ -194,6 +194,60 @@ impl Skills {
         Ok(())
     }
 
+    /// Skills worth suggesting for a message, unasked: the same topic rule as memory recall.
+    /// A skill must have at least half of the message's meaningful words in its name or
+    /// description, or the message at least half of the words in its name.
+    pub fn recall(&self, text: &str, limit: usize) -> Result<Vec<Skill>> {
+        let words = crate::memory::topic_words(text);
+        if words.is_empty() {
+            return Ok(vec![]);
+        }
+        let quoted = |w: &String| format!("\"{w}\"");
+        let q = words.iter().map(quoted).collect::<Vec<_>>().join(" OR ");
+        let names: Vec<String> = {
+            let db = self.index.lock().unwrap();
+            let ids = |m: &str| -> Result<std::collections::HashSet<i64>> {
+                let mut stmt = db.prepare("SELECT rowid FROM skills WHERE skills MATCH ?1")?;
+                Ok(stmt
+                    .query_map(params![m], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?)
+            };
+            let mut anywhere = Vec::new();
+            let mut in_name = Vec::new();
+            for w in &words {
+                anywhere.push(ids(&quoted(w))?);
+                in_name.push(ids(&format!("name : {}", quoted(w)))?);
+            }
+            let mut stmt = db.prepare(
+                "SELECT rowid, name FROM skills WHERE skills MATCH ?1 ORDER BY bm25(skills, 3.0, 1.0) LIMIT ?2",
+            )?;
+            let hits: Vec<(i64, String)> = stmt
+                .query_map(params![q, (limit * 4) as i64], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?
+                .collect::<Result<_, _>>()?;
+            hits.into_iter()
+                .filter(|(id, name)| {
+                    let shared = anywhere.iter().filter(|s| s.contains(id)).count();
+                    let named = in_name.iter().filter(|s| s.contains(id)).count();
+                    let name_words = crate::memory::topic_words(name).len();
+                    shared * 2 >= words.len() || (name_words > 0 && named * 2 >= name_words)
+                })
+                .take(limit)
+                .map(|(_, n)| n)
+                .collect()
+        };
+        let all = self.list();
+        Ok(names
+            .iter()
+            .filter_map(|n| {
+                all.iter()
+                    .find(|s| s.name.replace(['-', '_'], " ") == *n)
+                    .cloned()
+            })
+            .collect())
+    }
+
     /// Best-matching usable skills for free text.
     pub fn search(&self, text: &str, limit: usize) -> Result<Vec<Skill>> {
         let Some(q) = crate::memory::fts_query(text) else {
@@ -361,6 +415,18 @@ mod tests {
                 "macOS only"
             );
         }
+        // Suggestions unasked need the topic, not one shared word.
+        let recall = |q: &str| -> Vec<String> {
+            skills
+                .recall(q, 2)
+                .unwrap()
+                .into_iter()
+                .map(|k| k.name)
+                .collect()
+        };
+        assert_eq!(recall("split this PDF in two"), vec!["pdf-tools"]);
+        assert_eq!(recall("review my pull requests"), vec!["github-pr"]);
+        assert!(recall("open the terminal and review the build log").is_empty());
         let (_, body, files) = skills.read("pdf-tools").unwrap();
         assert!(body.starts_with("# pdf-tools"));
         assert_eq!(files, vec!["scripts/go.sh"]);

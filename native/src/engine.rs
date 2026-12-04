@@ -136,6 +136,7 @@ impl Engine {
         let journal = Arc::new(Journal::open(&config.home)?);
         let memory = Arc::new(Memory::open(&config.home)?);
         let skills = Arc::new(Skills::open(memory.root())?);
+        crate::context::set_zone(config.timezone.as_deref());
         let routines = Routines::new(memory.clone(), config.timezone.clone())?;
         let browsers = crate::browser::Browsers::new(&config.home, config.browser.clone());
         let desktops =
@@ -288,14 +289,14 @@ impl Engine {
                 .collect();
             let hits: Vec<_> = self
                 .memory
-                .search(agent, &text, 6)?
+                .recall(agent, &text, 6)?
                 .into_iter()
                 .filter(|b| !seen.contains(&format!("{}/{}", b.scope, b.subject)))
                 .take(3)
                 .collect();
             let skills: Vec<_> = self
                 .skills
-                .search(&text, 4)?
+                .recall(&text, 4)?
                 .into_iter()
                 .filter(|k| !seen.contains(&format!("skill/{}", k.name)))
                 .take(2)
@@ -592,17 +593,28 @@ impl Engine {
             limits.turn_usd = Some(limits.turn_usd.map_or(u, |c| c.min(u)));
         }
         let (mut turn_usd, mut turn_tokens) = (0.0f64, 0u64);
+        // The journal is append-only, so each step reads only what's new since the last.
+        let mut events: Vec<Event> = Vec::new();
+        let newer = |events: &mut Vec<Event>| -> Result<()> {
+            let next = events.last().map_or(0, |e| e.seq + 1);
+            events.extend(self.journal.session_events_from(session, next)?);
+            Ok(())
+        };
         for step in 0..self.config.limits.max_steps_per_turn {
             if *cancel.borrow() {
                 return Ok(Outcome::Cancelled);
             }
-            let mut events = self.journal.session_events(session)?;
+            newer(&mut events)?;
+            // A routine run is a capsule: it sees only this run, not earlier ones. Turns left
+            // out by the working-set cap are out too.
+            let start = events
+                .iter()
+                .rposition(|e| e.kind == "routine.run")
+                .unwrap_or(0)
+                .max(events.len() - context::window(&events).len());
+            events.drain(..start);
             if self.recall(session, &agent.id, &events)? {
-                events = self.journal.session_events(session)?;
-            }
-            // A routine run is a capsule: it sees only this run, not earlier ones.
-            if let Some(i) = events.iter().rposition(|e| e.kind == "routine.run") {
-                events.drain(..i);
+                newer(&mut events)?;
             }
             let route = crate::governor::route(&rungs, crate::governor::current_turn(&events));
             if rungs.len() > 1 && last_route.as_ref() != Some(&route) {
@@ -629,6 +641,14 @@ impl Engine {
                 .unwrap_or(&route.model)
                 .to_string();
             let mut messages = context::messages_for(&events, fold_seq, Some(&route.model));
+            // The working-set cap: still too big after folding, so the oldest turns go.
+            if context::episode_tokens(&messages) > cap
+                && let Some(cut) = context::plan_omit(&events, fold_seq, cap)
+            {
+                self.journal.append(session, "context.omitted", cut)?;
+                newer(&mut events)?;
+                messages = context::messages_for(&events, fold_seq, Some(&route.model));
+            }
             self.attach_images(&mut messages, provider_vision(&model_cfg));
             self.journal.ephemeral(
                 session,
@@ -705,12 +725,7 @@ impl Engine {
                 json!({ "text": resp.text, "calls": resp.calls, "replay": resp.replay, "usage": resp.usage, "cost": cost, "model": route.model, "effort": effort, "stop": resp.stop }),
             )?;
             if resp.calls.is_empty() {
-                let steered = self
-                    .journal
-                    .session_events(session)?
-                    .iter()
-                    .any(|e| e.kind == "user.message" && e.seq > reply.seq);
-                if steered {
+                if self.journal.has_event(session, "user.message", reply.seq)? {
                     continue;
                 }
                 return Ok(Outcome::Done);
@@ -778,8 +793,7 @@ impl Engine {
         let timeout = Duration::from_secs(self.config.limits.cell_timeout_seconds);
         let tainted = self
             .journal
-            .session_events(session)
-            .map(|ev| ev.iter().any(|e| e.kind == "session.tainted"))
+            .has_event(session, "session.tainted", 0)
             .unwrap_or(false);
         let paused = Arc::new(AtomicU64::new(0));
         let llm: crate::host::LlmFn = {
