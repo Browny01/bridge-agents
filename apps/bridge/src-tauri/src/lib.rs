@@ -1055,12 +1055,16 @@ const AGENT_HEADERS: [&str; 6] = [
     "x-openclaw-agent-id",
 ];
 fn agent_path_ok(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
     path.starts_with('/')
         && !path.starts_with("//")
         && path.len() <= 2048
         && !path.contains(['?', '#', '\\'])
         && !path.split('/').any(|part| part == "..")
         && path.chars().all(|c| !c.is_control())
+        // Encoded dots, slashes and backslashes are how `..` and `//` get past a plain check and
+        // are decoded later by the server or a proxy in front of it.
+        && !["%2e", "%2f", "%5c"].iter().any(|bad| lower.contains(bad))
 }
 fn agent_headers_ok(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
@@ -1316,6 +1320,10 @@ mod tests {
             "/x#f",
             "/a\\b",
             "/a\nb",
+            "/a/%2e%2e/b",
+            "/a/%2E./b",
+            "/a%2Fb",
+            "/a%5cb",
         ] {
             assert!(!agent_path_ok(bad), "{bad}");
         }

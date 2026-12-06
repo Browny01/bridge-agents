@@ -42,6 +42,9 @@ export default {
     const allowedOrigin = env.BRIDGE_WEB_ORIGIN === request.headers.get('Origin');
     const headers = {
       'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
       Vary: 'Origin',
       ...(allowedOrigin ? { 'Access-Control-Allow-Origin': env.BRIDGE_WEB_ORIGIN } : {}),
     };
