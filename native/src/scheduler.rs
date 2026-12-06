@@ -606,7 +606,7 @@ impl Engine {
             && st
                 .webhook_key
                 .as_deref()
-                .is_some_and(|k| !k.is_empty() && k == key);
+                .is_some_and(|k| !k.is_empty() && crate::server::ct_eq(k, key));
         if !ok {
             bail!("unknown routine or wrong key");
         }

@@ -58,6 +58,14 @@ pub async fn serve(engine: Arc<Engine>) -> Result<()> {
         crate::gate::set_runtime_port(addr.port());
     }
     eprintln!("bridge-native listening on ws://{}", engine.config.listen);
+    if !loopback_listen(&engine.config.listen) {
+        eprintln!(
+            "warning: {} is not a loopback address. This server speaks plain ws://, so the token and \
+             everything the agents say would cross the network unencrypted. Keep `listen` on \
+             127.0.0.1 and publish it through TLS (a reverse proxy, Tailscale Serve, or an SSH tunnel).",
+            engine.config.listen
+        );
+    }
     loop {
         let (stream, _) = listener.accept().await?;
         let (engine, token) = (engine.clone(), token.clone());
@@ -69,6 +77,26 @@ pub async fn serve(engine: Arc<Engine>) -> Result<()> {
     }
 }
 
+/// Whether a `listen` setting (`host:port`) only accepts connections from this computer.
+pub fn loopback_listen(listen: &str) -> bool {
+    match listen.parse::<std::net::SocketAddr>() {
+        Ok(addr) => addr.ip().is_loopback(),
+        Err(_) => listen
+            .rsplit_once(':')
+            .is_some_and(|(host, _)| host.eq_ignore_ascii_case("localhost")),
+    }
+}
+
+/// Compares two secrets without stopping at the first differing byte, so response timing does not
+/// reveal how much of a guessed token was right. Lengths are not secret (tokens have a fixed size).
+pub fn ct_eq(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
+}
+
 fn authorized(req: &Request, token: &str) -> (bool, bool) {
     let offered: Vec<String> = req
         .headers()
@@ -77,14 +105,17 @@ fn authorized(req: &Request, token: &str) -> (bool, bool) {
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(',').map(|p| p.trim().to_string()))
         .collect();
-    let by_protocol = offered
-        .iter()
-        .any(|p| p == &format!("bridge-native.token.{token}"));
-    let by_query = req
-        .uri()
-        .query()
-        .map(|q| q.split('&').any(|kv| kv == format!("token={token}")))
-        .unwrap_or(false);
+    // Check every offer (no early exit on the first match) with constant-time comparisons.
+    let by_protocol = offered.iter().fold(false, |found, p| {
+        found
+            | p.strip_prefix("bridge-native.token.")
+                .is_some_and(|t| ct_eq(t, token))
+    });
+    let by_query = req.uri().query().is_some_and(|q| {
+        q.split('&').fold(false, |found, kv| {
+            found | kv.strip_prefix("token=").is_some_and(|t| ct_eq(t, token))
+        })
+    });
     (
         by_protocol || by_query,
         offered.iter().any(|p| p == PROTOCOL),
@@ -394,12 +425,7 @@ async fn a2a(engine: Arc<Engine>, mut stream: TcpStream) -> Result<()> {
         .find(|(k, _)| k == "authorization")
         .and_then(|(_, v)| v.strip_prefix("Bearer ").map(str::trim))
         .unwrap_or("");
-    let ok_token = given.len() == token.len()
-        && given
-            .bytes()
-            .zip(token.bytes())
-            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-            == 0;
+    let ok_token = ct_eq(given, &token);
     if !ok_token {
         return respond(
             &mut stream,
@@ -1363,4 +1389,70 @@ fn slug(name: &str, j: &crate::journal::Journal) -> String {
         n += 1;
     }
     id
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio_tungstenite::tungstenite::http;
+
+    #[test]
+    fn only_loopback_listen_addresses_are_quiet() {
+        for ok in [
+            "127.0.0.1:9150",
+            "[::1]:9150",
+            "localhost:9150",
+            "127.1.2.3:80",
+        ] {
+            assert!(loopback_listen(ok), "{ok}");
+        }
+        for warn in [
+            "0.0.0.0:9150",
+            "[::]:9150",
+            "192.168.1.5:9150",
+            "example.com:9150",
+            "9150",
+        ] {
+            assert!(!loopback_listen(warn), "{warn}");
+        }
+    }
+
+    #[test]
+    fn secrets_compare_exactly() {
+        assert!(ct_eq("abc123", "abc123"));
+        assert!(!ct_eq("abc123", "abc124"));
+        assert!(!ct_eq("abc123", "abc12"));
+        assert!(!ct_eq("", "x"));
+        assert!(ct_eq("", ""));
+    }
+
+    fn request(uri: &str, protocols: &[&str]) -> Request {
+        let mut builder = http::Request::builder().uri(uri);
+        for p in protocols {
+            builder = builder.header("sec-websocket-protocol", *p);
+        }
+        builder.body(()).unwrap()
+    }
+
+    #[test]
+    fn the_token_is_accepted_by_subprotocol_or_query_only_when_exact() {
+        let token = "t".repeat(64);
+        let by_protocol = request(
+            "/",
+            &[&format!("bridge-native-v1, bridge-native.token.{token}")],
+        );
+        assert_eq!(authorized(&by_protocol, &token), (true, true));
+        let by_query = request(&format!("/?x=1&token={token}"), &[]);
+        assert_eq!(authorized(&by_query, &token), (true, false));
+        let wrong = format!("{}x", "t".repeat(63));
+        for bad in [
+            request("/", &["bridge-native-v1"]),
+            request("/", &[&format!("bridge-native.token.{wrong}")]),
+            request("/", &[&format!("bridge-native.token.{token}x")]),
+            request(&format!("/?token={wrong}"), &[]),
+            request(&format!("/?mytoken={token}"), &[]),
+        ] {
+            assert!(!authorized(&bad, &token).0);
+        }
+    }
 }

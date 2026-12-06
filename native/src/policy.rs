@@ -260,22 +260,39 @@ fn expand_home(s: &str) -> String {
 pub fn private_ip(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(ip) => {
+            let o = ip.octets();
             ip.is_loopback()
                 || ip.is_private()
                 || ip.is_link_local()
                 || ip.is_unspecified()
-                || (ip.octets()[0] == 100 && (ip.octets()[1] & 0xc0) == 64)
+                || ip.is_multicast()
+                || ip.is_broadcast()
+                || o[0] == 0 // 0.0.0.0/8 ("this network"; Linux routes 0.x.y.z to this host)
+                || (o[0] == 100 && (o[1] & 0xc0) == 64) // carrier-grade NAT, also Tailscale
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0) // IETF protocol assignments
+                || (o[0] == 198 && (o[1] & 0xfe) == 18) // benchmarking
         }
         std::net::IpAddr::V6(ip) => {
+            let s = ip.segments();
             ip.is_loopback()
                 || ip.is_unspecified()
-                || (ip.segments()[0] & 0xfe00) == 0xfc00
-                || (ip.segments()[0] & 0xffc0) == 0xfe80
-                || ip
-                    .to_ipv4_mapped()
-                    .is_some_and(|v4| private_ip(std::net::IpAddr::V4(v4)))
+                || ip.is_multicast()
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                // IPv4 inside IPv6: mapped (::ffff:a.b.c.d) and the deprecated compatible form.
+                || ip.to_ipv4().is_some_and(|v4| private_ip(std::net::IpAddr::V4(v4)))
+                // NAT64 (64:ff9b::/96) and 6to4 (2002::/16) carry an IPv4 address that a gateway
+                // will connect to, so judge that address.
+                || (s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] && private_v4_from(s[6], s[7]))
+                || (s[0] == 0x2002 && private_v4_from(s[1], s[2]))
         }
     }
+}
+
+fn private_v4_from(high: u16, low: u16) -> bool {
+    let [a, b] = high.to_be_bytes();
+    let [c, d] = low.to_be_bytes();
+    private_ip(std::net::IpAddr::V4(std::net::Ipv4Addr::new(a, b, c, d)))
 }
 
 pub fn private_url(url: &str) -> bool {
@@ -443,6 +460,17 @@ mod tests {
             "http://nas.local/",
             "http://[::1]:8080/",
             "http://router.lan/",
+            // Other spellings of this computer and its network.
+            "http://0.0.0.0:80/",
+            "http://0.1.2.3/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://198.18.0.1/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://[::127.0.0.1]/",
+            "http://[64:ff9b::7f00:1]/",
+            "http://[64:ff9b::a9fe:a9fe]/",
+            "http://[2002:7f00:1::]/",
+            "http://[ff02::1]/",
         ] {
             assert!(private_url(u), "{u}");
         }
@@ -450,6 +478,9 @@ mod tests {
             "https://example.com/",
             "https://8.8.8.8/",
             "https://localhost.example.com/",
+            "http://[64:ff9b::808:808]/",
+            "http://[2002:808:808::]/",
+            "http://[2606:4700:4700::1111]/",
         ] {
             assert!(!private_url(u), "{u}");
         }
