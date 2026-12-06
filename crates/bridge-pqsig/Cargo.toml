@@ -1,0 +1,26 @@
+[package]
+name = "bridge-pqsig"
+version = "0.1.0"
+description = "Hybrid Ed25519 + ML-DSA-65 detached signatures for Bridge update packages"
+license = "MIT"
+edition = "2021"
+
+[lib]
+name = "bridge_pqsig"
+path = "src/lib.rs"
+
+# The release tool: `bridge-pqsig keygen | sign | verify`. Not part of the shipped app.
+[[bin]]
+name = "bridge-pqsig"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.23"
+ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
+getrandom = { version = "0.4", features = ["sys_rng"] }
+hex = "0.4"
+ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc", "getrandom"] }
+sha2 = "0.11"
+
+[profile.release]
+strip = true

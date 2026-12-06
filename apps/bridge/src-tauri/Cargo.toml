@@ -37,3 +37,9 @@ android-native-keyring-store = "1.0"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"
+# TLS provider with the X25519MLKEM768 post-quantum hybrid key exchange (installed in `run`). Every
+# TLS client in this app (reqwest, tokio-tungstenite, the updater) picks up the installed provider;
+# without it they fall back to `ring`, which has no ML-KEM.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std", "tls12"] }
+# Hybrid Ed25519 + ML-DSA-65 check on update packages, on top of the Tauri updater's own signature.
+bridge-pqsig = { path = "../../../crates/bridge-pqsig" }
