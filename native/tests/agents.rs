@@ -177,6 +177,68 @@ async fn a_message_submitted_on_completion_starts_another_turn() {
     }
 }
 
+#[tokio::test]
+async fn steering_stays_in_the_active_turn_and_stop_cancels_a_waiting_effect() {
+    let r = rig(
+        "",
+        "[[rules]]\neffect = \"write\"\ntarget = \"**\"\ndecision = \"ask\"\n",
+    );
+    r.script(json!([
+        { "code": "fs.write('first.txt', 'approved')" },
+        { "code": "fs.write('second.txt', 'cancelled')" },
+        { "text": "Should never run." }
+    ]));
+    let session = r.engine.journal.create_session("a").unwrap().id;
+    let mut events = r.engine.journal.subscribe();
+    r.engine.submit(&session, "Start.").unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut cards = 0;
+        loop {
+            let event = events.recv().await.unwrap();
+            match event.kind.as_str() {
+                "approval.request" => {
+                    cards += 1;
+                    if cards == 1 {
+                        r.engine
+                            .submit(&session, "Continue with my update.")
+                            .unwrap();
+                        r.engine
+                            .approvals
+                            .answer(event.data["id"].as_str().unwrap(), "once")
+                            .unwrap();
+                    } else {
+                        assert_eq!(cards, 2);
+                        assert!(r.engine.cancel(&session));
+                    }
+                }
+                "turn.cancelled" => {
+                    assert_eq!(cards, 2);
+                    break;
+                }
+                "turn.done" | "turn.error" => panic!("unexpected end: {event:?}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("Stop ended the active turn");
+
+    let journal = r.engine.journal.session_events(&session).unwrap();
+    assert!(
+        journal
+            .iter()
+            .any(|e| { e.kind == "user.message" && e.data["text"] == "Continue with my update." })
+    );
+    assert!(
+        journal
+            .iter()
+            .any(|e| { e.kind == "approval.settled" && e.data["choice"] == "cancelled" })
+    );
+    let workspace = r._dir.path().join("ws");
+    assert!(workspace.join("first.txt").is_file());
+    assert!(!workspace.join("second.txt").exists());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_parent_fans_out_to_two_children_within_one_budget() {
     let r = rig("[limits]\nturn_tokens = 200000\n", "");
