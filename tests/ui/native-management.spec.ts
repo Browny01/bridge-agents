@@ -2,7 +2,9 @@ import { Buffer } from 'node:buffer';
 import { expect, test } from '@playwright/test';
 import { connectNative, openSettings } from './native-fixture';
 
-test('Native routines preview plain English, pause, resume and run now', async ({ page }) => {
+test('Native routines preview plain English, pause, resume, run and show history', async ({
+  page,
+}) => {
   const when = 'every weekday at 9am';
   let routine = {
     id: 'daily',
@@ -25,6 +27,16 @@ test('Native routines preview plain English, pause, resume and run now', async (
       routine.running = true;
       return { ok: true };
     },
+    'routines.runs': () => [
+      {
+        run: 1,
+        started: 1794396840000,
+        status: 'done',
+        mode: 'script',
+        tokens: 12,
+        summary: 'Fixture output',
+      },
+    ],
   });
   await openSettings(page, 'Routines & tasks');
   await page.getByRole('button', { name: 'Create routine' }).click();
@@ -43,6 +55,9 @@ test('Native routines preview plain English, pause, resume and run now', async (
   page.once('dialog', (dialog) => void dialog.accept());
   await row.getByRole('button', { name: 'Run now' }).click();
   await expect(row).toContainText('Running');
+  await row.getByRole('button', { name: 'History' }).click();
+  await expect(page.getByRole('heading', { name: 'Execution history' })).toBeVisible();
+  await expect(page.getByText('script · 12 tokens · Fixture output')).toBeVisible();
   expect(native.calls).toEqual(
     expect.arrayContaining([
       { method: 'routines.preview', params: { when } },
@@ -58,21 +73,24 @@ test('Native routines preview plain English, pause, resume and run now', async (
       { method: 'routines.save', params: { id: 'daily', enabled: false } },
       { method: 'routines.save', params: { id: 'daily', enabled: true } },
       { method: 'routines.trigger', params: { id: 'daily' } },
+      { method: 'routines.runs', params: { id: 'daily' } },
     ]),
   );
 });
 
 test('Native memory edits, forgets, shows a diff and undoes the change', async ({ page }) => {
   let belief = { scope: 'shared', subject: 'Units', text: 'Use imperial units' };
+  const fields = { profile: '', persona: '' };
   let forgotten = false;
   const native = await connectNative(page, {
-    'memory.list': () => ({ profile: '', persona: '', beliefs: forgotten ? [] : [belief] }),
+    'memory.list': () => ({ ...fields, beliefs: forgotten ? [] : [belief] }),
     'memory.history': () =>
       forgotten
         ? [{ commit: 'removed', at: Date.now(), message: 'Forget Units', files: ['units.md'] }]
         : [],
-    'memory.write': ({ text }) => {
-      belief = { ...belief, text: String(text) };
+    'memory.write': ({ kind, text }) => {
+      if (kind === 'profile' || kind === 'persona') fields[kind] = String(text);
+      else belief = { ...belief, text: String(text) };
       return { ok: true };
     },
     'memory.forget': () => {
@@ -86,6 +104,24 @@ test('Native memory edits, forgets, shows a diff and undoes the change', async (
     },
   });
   await openSettings(page, 'Memory');
+  const settings = [
+    ['About you (user.md)', 'profile', 'Keep replies short'],
+    ['Persona', 'persona', 'Use a plain voice'],
+  ];
+  for (const [index, [label, kind, text]] of settings.entries()) {
+    const editor = page.getByRole('textbox', { name: label, exact: true });
+    const save = page
+      .locator('.memory-editor + .memory-actions')
+      .nth(index)
+      .getByRole('button', { name: 'Save' });
+    await editor.fill(text);
+    await save.click();
+    await expect(save).toBeDisabled();
+    expect(native.calls).toContainEqual({
+      method: 'memory.write',
+      params: { agent: 'fixture', kind, text },
+    });
+  }
   const memory = page.locator('.memory-item', { hasText: 'Units' });
   await expect(memory).toContainText('Use imperial units');
   await memory.getByRole('button', { name: 'Edit' }).click();
