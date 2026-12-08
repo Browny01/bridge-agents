@@ -1292,13 +1292,20 @@ test('generative UI: a 10,000-row chart, table, form and diagram fit the screen'
               note: `${picked.length} of 10000 points, chosen to keep the shape`,
             };
           }
+          let selected = q.filter
+            ? rows.filter((r) => r.some((value) => String(value).includes(String(q.filter))))
+            : rows;
+          if (q.sort === 'revenue')
+            selected = selected.toSorted(
+              (a, b) => (Number(a[1]) - Number(b[1])) * (q.desc ? -1 : 1),
+            );
           const offset = Number(q.offset ?? 0);
           return {
             columns,
             kinds: ['date', 'number', 'number'],
-            total: rows.length,
+            total: selected.length,
             offset,
-            rows: rows.slice(offset, offset + Number(q.limit ?? 20)),
+            rows: selected.slice(offset, offset + Number(q.limit ?? 20)),
           };
         },
         uiSubmit: async (...args: unknown[]) => {
@@ -1401,6 +1408,15 @@ test('generative UI: a 10,000-row chart, table, form and diagram fit the screen'
   await expect(page.getByText('1–20 of 10,000')).toBeVisible();
   await page.getByRole('button', { name: 'Next rows' }).click();
   await expect(page.getByText('21–40 of 10,000')).toBeVisible();
+  const revenue = page.getByRole('columnheader', { name: 'revenue' });
+  await revenue.getByRole('button').click();
+  await expect(revenue).toHaveAttribute('aria-sort', 'ascending');
+  await revenue.getByRole('button').click();
+  await expect(revenue).toHaveAttribute('aria-sort', 'descending');
+  await expect(page.locator('.genui-table-wrap tbody tr').first()).toContainText('51,070');
+  await page.getByRole('searchbox', { name: 'Filter rows' }).fill('2000-01-02');
+  await expect(page.locator('.genui-table-wrap tbody tr')).toHaveCount(1);
+  await expect(page.getByRole('cell', { name: '2000-01-02', exact: true })).toBeVisible();
   // Forms check required fields in the browser and send typed values.
   await page.getByLabel('city').fill('Paris');
   await page.getByLabel('nights').fill('3');

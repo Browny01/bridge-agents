@@ -242,9 +242,9 @@ async fn connection(engine: Arc<Engine>, stream: TcpStream, token: String) -> Re
         let method = req["method"].as_str().unwrap_or("").to_string();
         let params = req.get("params").cloned().unwrap_or(json!({}));
         let reply = if method == "events.subscribe" {
-            subscribe(&engine, &params, out_tx.clone()).map(|(handle, seq)| {
+            subscribe(&engine, &params, out_tx.clone()).map(|(handle, reply)| {
                 subscriptions.push(handle);
-                json!({ "seq": seq })
+                reply
             })
         } else if matches!(
             method.as_str(),
@@ -815,18 +815,57 @@ async fn display_socket(engine: Arc<Engine>, stream: TcpStream) -> Result<()> {
     result
 }
 
+/// Events read from the journal per query while replaying a backlog.
+const REPLAY_PAGE: i64 = 2_000;
+
+/// Sends every durable event after `from` through `notify`, a page at a time, and returns the
+/// last `seq` sent (or `from`). `None` means the client went away. Paging matters: one capped
+/// read used to stop at 100,000 events and the rest of a long absence was never replayed.
+pub fn replay(
+    journal: &crate::journal::Journal,
+    from: i64,
+    page: i64,
+    notify: &mut dyn FnMut(&crate::journal::Event) -> bool,
+) -> Option<i64> {
+    let mut last = from;
+    loop {
+        let rows = journal.since(last, page).unwrap_or_default();
+        let n = rows.len() as i64;
+        for e in &rows {
+            last = e.seq;
+            if !notify(e) {
+                return None;
+            }
+        }
+        if n < page {
+            return Some(last);
+        }
+    }
+}
+
+/// Where a subscription starts. A `fromSeq` beyond the newest event (the client remembers a
+/// journal that was replaced or restored) starts live from now and says so with `reset`, so the
+/// client reloads instead of silently dropping every event until `seq` catches up.
+pub fn subscription_start(from: Option<i64>, latest: i64) -> (i64, bool) {
+    match from {
+        Some(f) if f > latest => (latest, true),
+        Some(f) => (f.max(0), false),
+        None => (latest, false),
+    }
+}
+
 fn subscribe(
     engine: &Arc<Engine>,
     params: &Value,
     out: mpsc::UnboundedSender<String>,
-) -> Result<(tokio::task::JoinHandle<()>, i64)> {
+) -> Result<(tokio::task::JoinHandle<()>, Value)> {
+    // Subscribe to the live feed before reading the backlog, so nothing falls in between.
     let mut rx = engine.journal.subscribe();
     let journal = engine.journal.clone();
     let latest = journal.last_seq()?;
-    let from = params["fromSeq"].as_i64().unwrap_or(latest);
+    let (from, reset) = subscription_start(params["fromSeq"].as_i64(), latest);
     let filter = params["session"].as_str().map(String::from);
-    let backlog = journal.since(from, 100_000)?;
-    let notify = move |e: &crate::journal::Event| -> bool {
+    let mut notify = move |e: &crate::journal::Event| -> bool {
         if filter.as_deref().is_some_and(|s| s != e.session) {
             return true;
         }
@@ -834,13 +873,9 @@ fn subscribe(
             .is_ok()
     };
     let handle = tokio::spawn(async move {
-        let mut last = from;
-        for e in &backlog {
-            last = e.seq;
-            if !notify(e) {
-                return;
-            }
-        }
+        let Some(mut last) = replay(&journal, from, REPLAY_PAGE, &mut notify) else {
+            return;
+        };
         loop {
             match rx.recv().await {
                 Ok(e) => {
@@ -856,18 +891,20 @@ fn subscribe(
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     // Too slow for the live feed: catch up from the journal instead.
-                    for e in journal.since(last, 100_000).unwrap_or_default() {
-                        last = e.seq;
-                        if !notify(&e) {
-                            return;
-                        }
+                    match replay(&journal, last, REPLAY_PAGE, &mut notify) {
+                        Some(l) => last = l,
+                        None => return,
                     }
                 }
                 Err(broadcast::error::RecvError::Closed) => return,
             }
         }
     });
-    Ok((handle, from))
+    let id = engine.journal.id()?;
+    Ok((
+        handle,
+        json!({ "seq": from, "latest": latest, "journal": id, "reset": reset }),
+    ))
 }
 
 fn str_param<'a>(p: &'a Value, key: &str) -> Result<&'a str> {
@@ -885,6 +922,7 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
             "version": env!("CARGO_PKG_VERSION"),
             "protocol": PROTOCOL,
             "seq": j.last_seq()?,
+            "journal": j.id()?,
             "providers": engine.config.providers.iter().map(|p| json!({"id": p.id, "kind": format!("{:?}", p.kind).to_lowercase(), "models": p.models.iter().map(|m| &m.id).collect::<Vec<_>>()})).collect::<Vec<_>>(),
             "sandbox": crate::sandbox::support(),
             "desktop": crate::desktop::support(),
@@ -1395,6 +1433,57 @@ fn slug(name: &str, j: &crate::journal::Journal) -> String {
 mod tests {
     use super::*;
     use tokio_tungstenite::tungstenite::http;
+
+    fn journal_with(n: usize) -> (crate::journal::Journal, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let j = crate::journal::Journal::open(dir.path()).unwrap();
+        for i in 0..n {
+            j.append("s", "user.message", json!({ "text": i })).unwrap();
+        }
+        (j, dir)
+    }
+
+    #[test]
+    fn replay_pages_through_a_backlog_larger_than_one_read() {
+        let (j, _dir) = journal_with(23);
+        let mut seen = vec![];
+        let last = replay(&j, 0, 5, &mut |e| {
+            seen.push(e.seq);
+            true
+        });
+        assert_eq!(last, Some(23));
+        assert_eq!(
+            seen,
+            (1..=23).collect::<Vec<i64>>(),
+            "every event once, in order"
+        );
+        // From the middle, and exactly on a page boundary.
+        let mut seen = vec![];
+        replay(&j, 10, 5, &mut |e| {
+            seen.push(e.seq);
+            true
+        });
+        assert_eq!(seen, (11..=23).collect::<Vec<i64>>());
+        // A client that goes away stops the replay.
+        let mut count = 0;
+        assert_eq!(
+            replay(&j, 0, 5, &mut |_| {
+                count += 1;
+                count < 7
+            }),
+            None
+        );
+        assert_eq!(count, 7);
+    }
+
+    #[test]
+    fn a_seq_from_another_journal_resets_instead_of_stalling() {
+        assert_eq!(subscription_start(Some(50), 12), (12, true));
+        assert_eq!(subscription_start(Some(12), 12), (12, false));
+        assert_eq!(subscription_start(Some(3), 12), (3, false));
+        assert_eq!(subscription_start(Some(-4), 12), (0, false));
+        assert_eq!(subscription_start(None, 12), (12, false));
+    }
 
     #[test]
     fn only_loopback_listen_addresses_are_quiet() {

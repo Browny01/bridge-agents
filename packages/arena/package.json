@@ -1,0 +1,14 @@
+{
+  "name": "@bridge/arena",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@bridge/agents": "*",
+    "@bridge/core": "*",
+    "@bridge/hermes": "*",
+    "@bridge/native": "*"
+  },
+  "license": "MIT"
+}

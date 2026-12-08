@@ -1264,6 +1264,54 @@ fn use_hybrid_tls() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
+/// Text for a system notification: control characters removed (no forged extra lines), whitespace
+/// collapsed, and lengths capped, because the text comes from agent and profile names.
+fn notification_text(text: &str, max: usize) -> String {
+    let clean: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if clean.chars().count() <= max {
+        clean
+    } else {
+        format!("{}…", clean.chars().take(max - 1).collect::<String>())
+    }
+}
+
+/// The in-app alert toggle's system notifications. `request` asks the OS for permission when it
+/// hasn't been decided; with `title` it shows one notification (only after permission). Returns
+/// `granted`, `denied` or `prompt`. The web view gets this one command, not the plugin's API.
+#[tauri::command]
+fn system_notification(
+    app: tauri::AppHandle,
+    request: bool,
+    title: Option<String>,
+    body: Option<String>,
+) -> Result<String, String> {
+    use tauri_plugin_notification::{NotificationExt, PermissionState};
+    let n = app.notification();
+    let mut state = n.permission_state().map_err(|e| e.to_string())?;
+    if request && state != PermissionState::Granted && state != PermissionState::Denied {
+        state = n.request_permission().map_err(|e| e.to_string())?;
+    }
+    let answer = match state {
+        PermissionState::Granted => "granted",
+        PermissionState::Denied => "denied",
+        _ => "prompt",
+    };
+    if let (Some(title), "granted") = (title, answer) {
+        n.builder()
+            .title(notification_text(&title, 80))
+            .body(notification_text(body.as_deref().unwrap_or(""), 200))
+            .show()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(answer.into())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(desktop)]
@@ -1277,6 +1325,7 @@ pub fn run() {
         builder
     };
     builder
+        .plugin(tauri_plugin_notification::init())
         .manage(Transport::default())
         .manage(AgentRequests::default())
         .invoke_handler(tauri::generate_handler![
@@ -1294,7 +1343,8 @@ pub fn run() {
             forget_credential,
             account_key,
             account_request,
-            desktop_update
+            desktop_update,
+            system_notification
         ])
         .run(context)
         .expect("error running Bridge");
@@ -1303,6 +1353,18 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn notification_text_is_one_short_line() {
+        assert_eq!(
+            notification_text("Bot\nFAKE: approve\r\u{7}x", 80),
+            "Bot FAKE: approve x"
+        );
+        assert_eq!(notification_text("  a   b  ", 80), "a b");
+        let long = notification_text(&"é".repeat(300), 80);
+        assert_eq!(long.chars().count(), 80);
+        assert!(long.ends_with('…'));
+    }
+
     #[test]
     fn agent_request_policy() {
         for ok in [

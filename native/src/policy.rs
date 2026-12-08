@@ -196,7 +196,8 @@ approval_minutes = 30
 # writable = ["~/code"]     # extra directories shell commands may write to
 
 # Rules are checked in order; the first match wins. `match` and `not_match` are examples
-# that must hold, so a typo can't silently widen a rule.
+# that must hold, so a typo can't silently widen a rule. Exec rules match the command's text:
+# they steer an honest agent but are not a security boundary (the OS sandbox is).
 #
 # [[rules]]
 # effect = "send"
@@ -214,34 +215,63 @@ approval_minutes = 30
 
 /// Glob match where `*` stays within a `/` segment, `**` crosses them, `?` is one character and
 /// `\` escapes the next character.
+///
+/// Targets come from the agent (commands, URLs, paths), so matching must stay fast whatever they
+/// contain: this fills one row per pattern token over the text, O(pattern × text). The earlier
+/// recursive matcher backtracked exponentially on patterns with several `**`, so a long crafted
+/// command could stall the gate.
 pub fn glob(pattern: &str, text: &str) -> bool {
-    fn go(p: &[char], t: &[char]) -> bool {
-        match p.first() {
-            None => t.is_empty(),
-            Some('\\') if p.len() > 1 => t.first() == Some(&p[1]) && go(&p[2..], &t[1..]),
-            Some('*') if p.get(1) == Some(&'*') => {
-                let rest = &p[2..];
-                (0..=t.len()).any(|i| go(rest, &t[i..]))
-            }
-            Some('*') => {
-                let rest = &p[1..];
-                for i in 0..=t.len() {
-                    if go(rest, &t[i..]) {
-                        return true;
-                    }
-                    if i < t.len() && t[i] == '/' {
-                        return false;
-                    }
-                }
-                false
-            }
-            Some('?') => !t.is_empty() && t[0] != '/' && go(&p[1..], &t[1..]),
-            Some(c) => t.first() == Some(c) && go(&p[1..], &t[1..]),
-        }
+    enum Tok {
+        Lit(char),
+        One,
+        Star,
+        Any,
     }
     let p: Vec<char> = expand_home(pattern).chars().collect();
+    let mut toks = Vec::with_capacity(p.len());
+    let mut i = 0;
+    while i < p.len() {
+        match p[i] {
+            '\\' if i + 1 < p.len() => {
+                toks.push(Tok::Lit(p[i + 1]));
+                i += 2;
+            }
+            '*' if p.get(i + 1) == Some(&'*') => {
+                toks.push(Tok::Any);
+                i += 2;
+            }
+            '*' => {
+                toks.push(Tok::Star);
+                i += 1;
+            }
+            '?' => {
+                toks.push(Tok::One);
+                i += 1;
+            }
+            c => {
+                toks.push(Tok::Lit(c));
+                i += 1;
+            }
+        }
+    }
     let t: Vec<char> = text.chars().collect();
-    go(&p, &t)
+    let n = t.len();
+    // `next[j]`: whether the tokens after the current one match `t[j..]`.
+    let mut next = vec![false; n + 1];
+    next[n] = true;
+    let mut row = vec![false; n + 1];
+    for tok in toks.iter().rev() {
+        for j in (0..=n).rev() {
+            row[j] = match tok {
+                Tok::Lit(c) => j < n && t[j] == *c && next[j + 1],
+                Tok::One => j < n && t[j] != '/' && next[j + 1],
+                Tok::Star => next[j] || (j < n && t[j] != '/' && row[j + 1]),
+                Tok::Any => next[j] || (j < n && row[j + 1]),
+            };
+        }
+        std::mem::swap(&mut next, &mut row);
+    }
+    next[0]
 }
 
 fn expand_home(s: &str) -> String {
@@ -510,6 +540,26 @@ mod tests {
         assert!(glob(&literal("rm *.txt"), "rm *.txt"));
         assert!(!glob(&literal("rm *.txt"), "rm a.txt"));
         assert!(glob("a?c", "abc") && !glob("a?c", "a/c"));
+        assert!(glob("a\\", "a\\") && glob("x***y", "x/a/y") && glob("", ""));
+        assert!(glob("**", "") && !glob("*", "a/b") && glob("*/b", "a/b"));
+        assert!(!glob("https://*.com/**", "https://a.b/c.com/x"));
+    }
+
+    /// Review finding G3: agent-controlled targets against patterns with several `**` used to
+    /// backtrack exponentially. This took minutes before; it must now be instant.
+    #[test]
+    fn matching_stays_fast_on_hostile_targets() {
+        let start = std::time::Instant::now();
+        let pattern = "**a**a**a**a**a**a**a**a**b";
+        let text = "a".repeat(5_000);
+        assert!(!glob(pattern, &text));
+        let long_cmd = format!("{}git push", "git pus".repeat(20_000));
+        assert!(glob("**git push**", &long_cmd));
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     #[test]

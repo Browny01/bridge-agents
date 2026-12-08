@@ -142,7 +142,12 @@ fn redirect_refused(
 pub fn guarded_redirects(home: &std::path::Path, agent: &str) -> reqwest::redirect::Policy {
     let (home, agent) = (home.to_path_buf(), agent.to_string());
     reqwest::redirect::Policy::custom(move |attempt| {
-        let policy = Policy::load(&home).unwrap_or_default();
+        // A broken policy.toml refuses (only reads are allowed until it is fixed); falling back
+        // to the defaults would follow redirects its deny rules exist to stop.
+        let policy = match Policy::load(&home) {
+            Ok(p) => p,
+            Err(e) => return attempt.error(format!("{e:#}")),
+        };
         match redirect_refused(attempt.previous(), attempt.url(), &policy, &agent) {
             Some(why) => attempt.error(why),
             None => attempt.follow(),
@@ -162,7 +167,8 @@ pub fn unattended_client(
     if crate::gate::runtime_address(&u) {
         bail!("the runtime's own address is off limits");
     }
-    let policy = Policy::load(home).unwrap_or_default();
+    let policy = Policy::load(home)
+        .map_err(|e| anyhow!("{e:#}. Watches can't fetch until policy.toml is fixed."))?;
     let approved: HashSet<String> = match policy.decide(agent, Effect::Fetch, url) {
         Decision::Deny => bail!("policy.toml refuses {url}"),
         Decision::Ask => bail!(

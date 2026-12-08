@@ -17,6 +17,7 @@ export interface ConnectionConfig {
 }
 export interface AgentCapabilities {
   chat: boolean;
+  steering?: boolean;
   computer: boolean;
   attachments: boolean;
   approvals: boolean;

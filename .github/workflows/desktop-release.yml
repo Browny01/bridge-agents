@@ -12,12 +12,49 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   BRIDGE_RELEASE_VERSION: ${{ inputs.version }}
-  BRIDGE_UPDATE_URL: ${{ secrets.BRIDGE_UPDATE_URL }}
+  # docs/desktop-updates.md documents this as a repository variable; a secret still works.
+  BRIDGE_UPDATE_URL: ${{ vars.BRIDGE_UPDATE_URL || secrets.BRIDGE_UPDATE_URL }}
 
 jobs:
+  # Fails in a minute, before four platform builds, when something the release needs is missing.
+  preflight:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Required settings
+        shell: bash
+        env:
+          HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          HAS_PUBKEY: ${{ vars.BRIDGE_UPDATER_PUBKEY != '' }}
+          HAS_PQ_PUBKEY: ${{ vars.BRIDGE_PQ_UPDATE_PUBKEY != '' }}
+          HAS_PQ_KEY: ${{ secrets.BRIDGE_PQ_SIGNING_KEY != '' }}
+        run: |
+          missing=()
+          [ "$HAS_SIGNING_KEY" = true ] || missing+=("secret TAURI_SIGNING_PRIVATE_KEY")
+          [ "$HAS_PUBKEY" = true ] || missing+=("variable BRIDGE_UPDATER_PUBKEY")
+          [ -n "$BRIDGE_UPDATE_URL" ] || missing+=("variable BRIDGE_UPDATE_URL")
+          if [ "$HAS_PQ_PUBKEY" = true ] && [ "$HAS_PQ_KEY" != true ]; then
+            missing+=("secret BRIDGE_PQ_SIGNING_KEY (BRIDGE_PQ_UPDATE_PUBKEY is set)")
+          fi
+          if [ ${#missing[@]} -gt 0 ]; then
+            printf '::error::Missing %s\n' "${missing[@]}"
+            exit 1
+          fi
+      - name: Version and update URL
+        env:
+          BRIDGE_UPDATER_PUBKEY: ${{ vars.BRIDGE_UPDATER_PUBKEY }}
+        run: node scripts/releases/desktop.mjs config "$RUNNER_TEMP/overlay.json"
   build:
+    needs: preflight
     strategy:
       fail-fast: false
       matrix:

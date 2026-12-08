@@ -1,0 +1,155 @@
+# UNSIGNED desktop release: macOS .dmg (ad-hoc signed, not notarized) and Linux .deb/.AppImage.
+#
+# No secrets are used. The app is built without the updater overlay, so it has no update feed,
+# no Tauri updater signature and no post-quantum update signature. The signed path for
+# `desktop-v*` tags is desktop-release.yml and is unchanged.
+#
+# Triggers:
+#   - push of a `v*` tag (for example v0.2.0): build, then publish a GitHub release for that tag.
+#   - workflow_dispatch: build; publish only when `publish` is true (the tag must already exist).
+#   - pull_request touching this file: build only (dry run). Nothing is published.
+name: Unsigned desktop release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to build and release (vX.Y.Z)'
+        required: true
+        type: string
+      publish:
+        description: 'Create the GitHub release (otherwise build only)'
+        required: false
+        default: false
+        type: boolean
+  pull_request:
+    paths:
+      - .github/workflows/release-unsigned.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-unsigned-${{ github.event.pull_request.number || inputs.tag || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Empty on a pull request: the dry run builds the checked-out commit.
+  RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag || '' }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            platform: macos
+          - os: ubuntu-24.04
+            platform: linux
+    timeout-minutes: 75
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || '' }}
+      - name: Version
+        shell: bash
+        run: |
+          version=$(node -p "require('./apps/bridge/src-tauri/tauri.conf.json').version")
+          echo "App version: $version"
+          if [ -n "$RELEASE_TAG" ] && [ "$RELEASE_TAG" != "v$version" ]; then
+            echo "::error::Tag $RELEASE_TAG does not match tauri.conf.json version $version"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Unsigned mode
+        run: |
+          echo "UNSIGNED BUILD: no Apple Developer ID, no notarization, no Windows certificate."
+          echo "UNSIGNED BUILD: updater signing and post-quantum update signing are skipped; the updater is not configured in this build."
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos' && 'aarch64-apple-darwin,x86_64-apple-darwin' || 'x86_64-unknown-linux-gnu' }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev patchelf
+      - run: npm ci
+      # `app` keeps Bridge.app next to the dmg so its ad-hoc signature can be checked below.
+      - name: Build macOS dmg (arm64 and x86_64)
+        if: runner.os == 'macOS'
+        env:
+          # Ad-hoc signature only ('-'): no certificate, no notarization.
+          APPLE_SIGNING_IDENTITY: '-'
+        run: |
+          npm run tauri -- build --bundles app,dmg --target aarch64-apple-darwin
+          npm run tauri -- build --bundles app,dmg --target x86_64-apple-darwin
+      - name: Build Linux deb and AppImage
+        if: runner.os == 'Linux'
+        env:
+          # linuxdeploy's bundled strip cannot read Ubuntu 24.04's newer ELF sections.
+          NO_STRIP: 'true'
+        run: npm run tauri -- build --bundles deb,appimage --target x86_64-unknown-linux-gnu
+      - name: Collect assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          t=apps/bridge/src-tauri/target
+          mkdir -p dist-release
+          one() { local f; f=$(compgen -G "$1" | head -n1); [ -n "$f" ] || { echo "::error::No file matches $1"; exit 1; }; cp "$f" "dist-release/$2"; cp "$f" "dist-release/$3"; }
+          if [ "$RUNNER_OS" = macOS ]; then
+            codesign --verify --strict --verbose=2 $t/aarch64-apple-darwin/release/bundle/macos/Bridge.app
+            codesign --verify --strict --verbose=2 $t/x86_64-apple-darwin/release/bundle/macos/Bridge.app
+            one "$t/aarch64-apple-darwin/release/bundle/dmg/*.dmg" Bridge-macOS-arm64.dmg "Bridge-$VERSION-macOS-arm64.dmg"
+            one "$t/x86_64-apple-darwin/release/bundle/dmg/*.dmg" Bridge-macOS-x86_64.dmg "Bridge-$VERSION-macOS-x86_64.dmg"
+            hdiutil verify dist-release/Bridge-macOS-arm64.dmg
+            hdiutil verify dist-release/Bridge-macOS-x86_64.dmg
+          else
+            one "$t/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb" Bridge-linux-amd64.deb "Bridge-$VERSION-linux-amd64.deb"
+            one "$t/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage" Bridge-linux-amd64.AppImage "Bridge-$VERSION-linux-amd64.AppImage"
+          fi
+          cd dist-release
+          ls -l
+          shasum -a 256 *
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-${{ matrix.platform }}
+          if-no-files-found: error
+          path: dist-release/*
+
+  publish:
+    needs: build
+    # Only a v* tag push, or a dispatch with publish: true. Never on a pull request.
+    if: github.event_name != 'pull_request' && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: unsigned-*
+          path: assets
+          merge-multiple: true
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          notes="docs/releases/$RELEASE_TAG.md"
+          [ -f "$notes" ] || { echo "::error::Missing release notes $notes"; exit 1; }
+          cd assets
+          shasum -a 256 * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          cd ..
+          gh release create "$RELEASE_TAG" assets/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "Bridge $RELEASE_TAG (unsigned)" \
+            --notes-file "$notes" \
+            --latest

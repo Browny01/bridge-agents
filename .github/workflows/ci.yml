@@ -1,10 +1,16 @@
 name: CI
 on:
+  # Branch pushes are covered by their pull request; running both doubled the macOS jobs, and
+  # macOS runners are scarce (jobs were cancelled after waiting 15 minutes for one).
   push:
-    branches: ['**']
+    branches: [master]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   frontend:
     runs-on: ubuntu-24.04
@@ -76,6 +82,7 @@ jobs:
       - run: cargo clippy --locked --manifest-path crates/bridge-pqsig/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --locked --manifest-path crates/bridge-pqsig/Cargo.toml
       - run: node --test scripts/releases/desktop.test.mjs
+      - run: node --test scripts/releases/native.test.mjs
   rust-audit:
     # Known-vulnerable or yanked crates in the three lockfiles (unmaintained-crate warnings do not fail).
     runs-on: ubuntu-24.04

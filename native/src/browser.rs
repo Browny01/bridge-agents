@@ -796,9 +796,17 @@ impl AgentBrowser {
                 .send(Some(&session), "Fetch.failRequest", blocked("AccessDenied"));
             return;
         }
-        if kind == "Document"
-            && let Ok(policy) = Policy::load(&self.home)
-        {
+        if kind == "Document" {
+            // A broken policy.toml blocks page loads (only reads are allowed until it is fixed)
+            // instead of letting them through unchecked.
+            let Ok(policy) = Policy::load(&self.home) else {
+                self.cdp.send(
+                    Some(&session),
+                    "Fetch.failRequest",
+                    blocked("BlockedByClient"),
+                );
+                return;
+            };
             match policy.decide(&self.agent, Effect::Fetch, &url) {
                 Decision::Deny => {
                     self.cdp.send(

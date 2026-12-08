@@ -1,0 +1,85 @@
+name: Bridge Native binaries
+# Builds reproducible `bridge` binaries for Linux and macOS and uploads them as workflow artifacts
+# with SHA256SUMS. It never creates a GitHub release or uploads anywhere else; publishing is a
+# manual step (docs/release-checklist.md). Binaries are not codesigned or notarized.
+on:
+  push:
+    tags: ['native-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # One pinned toolchain: the same commit and toolchain give the same bytes.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          targets: ${{ matrix.target }}
+      - name: Version
+        run: node scripts/releases/native.mjs version
+      - name: Build
+        run: node scripts/releases/native.mjs build ${{ matrix.target }}
+      - name: Smoke test
+        # x86_64 macOS binaries run under Rosetta on Apple Silicon runners.
+        run: native/target/${{ matrix.target }}/release/bridge --version
+      - name: Package
+        run: node scripts/releases/native.mjs package ${{ matrix.target }} native/target/${{ matrix.target }}/release/bridge dist
+      - name: Build record
+        shell: bash
+        run: |
+          {
+            echo "commit: $GITHUB_SHA"
+            echo "target: ${{ matrix.target }}"
+            rustc -V
+            cargo -V
+            echo "runner: ${{ matrix.os }}"
+          } > dist/BUILDINFO-${{ matrix.target }}.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bridge-native-${{ matrix.target }}
+          if-no-files-found: error
+          path: dist/
+  checksums:
+    runs-on: ubuntu-24.04
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bridge-native-*
+          path: dist
+          merge-multiple: true
+      - run: node scripts/releases/native.mjs checksums dist
+      - run: cd dist && sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bridge-native-release
+          path: dist/
