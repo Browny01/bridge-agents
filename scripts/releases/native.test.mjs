@@ -76,3 +76,11 @@ test('reproducible build settings strip local paths and pin time', () => {
   assert.match(env.RUSTFLAGS, new RegExp(`--remap-path-prefix=${root.replace(/\/$/, '')}`));
   assert.match(env.CFLAGS, /-ffile-prefix-map=/);
 });
+
+test('native compiler flags remap generated sources in a custom target directory', () => {
+  const target = path.join(root, 'target', 'custom');
+  const env = buildEnv({ CARGO_TARGET_DIR: target, SOURCE_DATE_EPOCH: '1700000000' });
+  const mapping = `-ffile-prefix-map=${target}=/target`;
+  assert.ok(env.CFLAGS.endsWith(mapping));
+  assert.ok(env.CXXFLAGS.endsWith(mapping));
+});

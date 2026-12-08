@@ -53,6 +53,9 @@ export function buildEnv(base = env) {
     ...(base.HOME ? [`--remap-path-prefix=${base.HOME}=/home`] : []),
   ];
   const cmaps = [`-ffile-prefix-map=${root}=/build`, `-ffile-prefix-map=${home}=/cargo`];
+  // QuickJS compiles generated sources from Cargo's output directory.
+  if (base.CARGO_TARGET_DIR)
+    cmaps.push(`-ffile-prefix-map=${path.resolve(base.CARGO_TARGET_DIR)}=/target`);
   return {
     ...base,
     SOURCE_DATE_EPOCH: sourceDateEpoch(base),
