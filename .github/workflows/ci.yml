@@ -1,10 +1,16 @@
 name: CI
 on:
+  # Branch pushes are covered by their pull request; running both doubled the macOS jobs, and
+  # macOS runners are scarce (jobs were cancelled after waiting 15 minutes for one).
   push:
-    branches: ['**']
+    branches: [master]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   frontend:
     runs-on: ubuntu-24.04
