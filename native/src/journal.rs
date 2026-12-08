@@ -110,6 +110,10 @@ CREATE TABLE IF NOT EXISTS routine_runs (
   cost REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS routine_runs_by ON routine_runs(routine, run);
+CREATE TABLE IF NOT EXISTS meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 "#;
 
 /// One routine run, for history in Bridge.
@@ -156,23 +160,25 @@ impl Journal {
     }
 
     /// Writes a durable event, then broadcasts it.
+    ///
+    /// The broadcast happens while the database lock is still held, so live subscribers receive
+    /// durable events in `seq` order. Broadcasting after the lock let two concurrent appends (two
+    /// agents, sub-agents, a routine) arrive as 6 then 5; a subscriber that had moved on to 6
+    /// then dropped 5 as already seen, and that event was missing until the next reconnect.
     pub fn append(&self, session: &str, kind: &str, data: Value) -> Result<Event> {
         let at = now();
-        let seq = {
-            let mut db = self.db();
-            let tx = db.transaction()?;
-            tx.execute(
-                "INSERT INTO events (session, kind, data, at) VALUES (?1, ?2, ?3, ?4)",
-                params![session, kind, data.to_string(), at],
-            )?;
-            let seq = tx.last_insert_rowid();
-            tx.execute(
-                "UPDATE sessions SET updated = ?2 WHERE id = ?1",
-                params![session, at],
-            )?;
-            tx.commit()?;
-            seq
-        };
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute(
+            "INSERT INTO events (session, kind, data, at) VALUES (?1, ?2, ?3, ?4)",
+            params![session, kind, data.to_string(), at],
+        )?;
+        let seq = tx.last_insert_rowid();
+        tx.execute(
+            "UPDATE sessions SET updated = ?2 WHERE id = ?1",
+            params![session, at],
+        )?;
+        tx.commit()?;
         let event = Event {
             seq,
             session: session.into(),
@@ -180,7 +186,9 @@ impl Journal {
             data,
             at,
         };
+        // `broadcast::Sender::send` never blocks, so holding the lock here is cheap.
         let _ = self.tx.send(event.clone());
+        drop(db);
         Ok(event)
     }
 
@@ -213,6 +221,22 @@ impl Journal {
             })
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// A random id made when this journal was created. Clients compare it across reconnects: a
+    /// different id means the runtime's home was replaced or restored, so `seq` numbers they
+    /// remember mean nothing here.
+    pub fn id(&self) -> Result<String> {
+        let db = self.db();
+        db.execute(
+            "INSERT OR IGNORE INTO meta (key, value) VALUES ('journal', ?1)",
+            [uuid::Uuid::new_v4().simple().to_string()],
+        )?;
+        Ok(
+            db.query_row("SELECT value FROM meta WHERE key = 'journal'", [], |r| {
+                r.get(0)
+            })?,
+        )
     }
 
     pub fn since(&self, seq: i64, limit: i64) -> Result<Vec<Event>> {
@@ -344,10 +368,16 @@ impl Journal {
         Ok(())
     }
 
+    /// The newest `seq` this journal has handed out. Deleting an agent removes its events, so
+    /// `MAX(seq)` can go down; the AUTOINCREMENT counter never does, and a client that saw a
+    /// higher `seq` than this is talking to a different (replaced or restored) journal.
     pub fn last_seq(&self) -> Result<i64> {
-        Ok(self
-            .db()
-            .query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0))?)
+        Ok(self.db().query_row(
+            "SELECT MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'events'), 0),
+                        COALESCE((SELECT MAX(seq) FROM events), 0))",
+            [],
+            |r| r.get(0),
+        )?)
     }
 
     // ---- agents ----
@@ -583,5 +613,63 @@ mod tests {
         assert_eq!(j.sessions("a").unwrap().len(), 1);
         let h = j.put_blob(b"hello", "t").unwrap();
         assert_eq!(j.get_blob(&format!("[{h}]")).unwrap(), b"hello");
+    }
+
+    #[test]
+    fn live_events_arrive_in_seq_order_under_concurrent_appends() {
+        let dir = tempfile::tempdir().unwrap();
+        let j = std::sync::Arc::new(Journal::open(dir.path()).unwrap());
+        let mut rx = j.subscribe();
+        let writers: Vec<_> = (0..4)
+            .map(|w| {
+                let j = j.clone();
+                std::thread::spawn(move || {
+                    for i in 0..200 {
+                        j.append(&format!("s{w}"), "step", json!({ "i": i }))
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+        let mut last = 0;
+        for _ in 0..800 {
+            let e = rx.try_recv().expect("every append is broadcast");
+            assert!(e.seq > last, "{} arrived after {last}", e.seq);
+            last = e.seq;
+        }
+    }
+
+    #[test]
+    fn last_seq_never_goes_down_and_the_id_is_stable() {
+        let dir = tempfile::tempdir().unwrap();
+        let j = Journal::open(dir.path()).unwrap();
+        j.upsert_agent(&Agent {
+            id: "gone".into(),
+            name: "Gone".into(),
+            model: "p/m".into(),
+            workspace: "/tmp".into(),
+            persona: "".into(),
+            meta: json!({}),
+        })
+        .unwrap();
+        let s = j.create_session("gone").unwrap();
+        j.append("other", "x", json!({})).unwrap();
+        j.append(&s.id, "x", json!({})).unwrap();
+        assert_eq!(j.last_seq().unwrap(), 2);
+        j.delete_agent("gone").unwrap();
+        assert_eq!(
+            j.last_seq().unwrap(),
+            2,
+            "deleting the newest events doesn't look like a different journal"
+        );
+        let id = j.id().unwrap();
+        assert_eq!(id.len(), 32);
+        drop(j);
+        assert_eq!(Journal::open(dir.path()).unwrap().id().unwrap(), id);
+        let other = tempfile::tempdir().unwrap();
+        assert_ne!(Journal::open(other.path()).unwrap().id().unwrap(), id);
     }
 }

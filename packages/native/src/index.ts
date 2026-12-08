@@ -57,6 +57,10 @@ interface NativeCall {
 }
 
 const EPOCH = 'bridge-native';
+/** Replay epoch for one journal: `seq` numbers only compare within the same journal. */
+export function epochFor(journal?: string) {
+  return journal ? `${EPOCH}:${journal}` : EPOCH;
+}
 
 /** A Bridge Native agent asking an agent on another platform, through Bridge. */
 export interface AgentRequest {
@@ -160,6 +164,7 @@ export function snapshotFromEvents(
   id: string,
   events: NativeEvent[],
   running: boolean,
+  epoch = EPOCH,
 ): SessionSnapshot {
   const messages: AgentMessage[] = [];
   const code = new Map<string, string>();
@@ -254,7 +259,7 @@ export function snapshotFromEvents(
     running,
     approvals: running ? [...pending.values()] : [],
     lastSeq,
-    epoch: EPOCH,
+    epoch,
   };
 }
 
@@ -442,6 +447,8 @@ export class BridgeNativeProvider implements AgentProvider {
   private rpc = new RpcClient();
   private listeners = new Set<(event: AgentEvent) => void>();
   private lastSeq = 0;
+  private journal?: string;
+  private epoch = EPOCH;
   private code = new Map<string, string>();
   private finalText = new Map<string, string>();
 
@@ -460,9 +467,24 @@ export class BridgeNativeProvider implements AgentProvider {
 
   async connect() {
     await this.rpc.connect(this.factory);
-    const described = await this.rpc.call<{ seq: number }>('runtime.describe');
+    const described = await this.rpc.call<{ seq: number; journal?: string }>('runtime.describe');
+    // A different journal (the runtime's home was replaced or restored) or one that is behind
+    // what we saw: the `seq` we remember means nothing there. Start live and have Bridge reload,
+    // instead of replaying from a number that would hide every new event.
+    const replaced =
+      this.lastSeq > 0 &&
+      ((this.journal !== undefined && described.journal !== this.journal) ||
+        described.seq < this.lastSeq);
+    if (replaced) this.lastSeq = 0;
+    this.journal = described.journal;
+    this.epoch = epochFor(described.journal);
     // After a reconnect, replay everything durable that happened while away.
-    await this.rpc.call('events.subscribe', { fromSeq: this.lastSeq || described.seq });
+    const sub = await this.rpc.call<{ reset?: boolean }>('events.subscribe', {
+      fromSeq: this.lastSeq || described.seq,
+    });
+    if (sub?.reset) this.lastSeq = 0;
+    if (replaced || sub?.reset)
+      this.emit({ type: 'sessions.changed', payload: { reason: 'runtime-reset' } });
   }
 
   disconnect() {
@@ -482,8 +504,13 @@ export class BridgeNativeProvider implements AgentProvider {
 
   /** Maps journal events onto the event vocabulary Bridge's conversation reducer uses. */
   handle(e: NativeEvent) {
-    if (e.seq) this.lastSeq = Math.max(this.lastSeq, e.seq);
-    const base = { sessionId: e.session, ...(e.seq ? { seq: e.seq, epoch: EPOCH } : {}) };
+    if (e.seq) {
+      // Each durable event once: overlapping subscriptions (a reconnect racing a slow close)
+      // replay events already delivered.
+      if (e.seq <= this.lastSeq) return;
+      this.lastSeq = e.seq;
+    }
+    const base = { sessionId: e.session, ...(e.seq ? { seq: e.seq, epoch: this.epoch } : {}) };
     switch (e.kind) {
       case 'turn.state':
         if (e.data.state === 'thinking') this.emit({ type: 'message.start', ...base, payload: {} });
@@ -675,14 +702,14 @@ export class BridgeNativeProvider implements AgentProvider {
 
   async create(profile: string): Promise<SessionSnapshot> {
     const s = await this.rpc.call<NativeSession>('sessions.create', { agent: profile });
-    return { id: s.id, messages: [], running: false, approvals: [], epoch: EPOCH };
+    return { id: s.id, messages: [], running: false, approvals: [], epoch: this.epoch };
   }
 
   async resume(id: string): Promise<SessionSnapshot> {
     const r = await this.rpc.call<{ events: NativeEvent[]; running: boolean }>('sessions.get', {
       id,
     });
-    return snapshotFromEvents(id, r.events, r.running);
+    return snapshotFromEvents(id, r.events, r.running, this.epoch);
   }
 
   async submit(id: string, _profile: string, text: string, attachments: AgentAttachment[] = []) {

@@ -255,6 +255,252 @@ async fn chat_runs_cells_and_survives_kill_9_mid_cell() {
     let _ = server.wait();
 }
 
+/// Day-14 crash fuzzing: `kill -9` at pseudo-random moments while a multi-step turn runs, again
+/// and again, until it finishes. Every restart must resume; no step's side effect may happen
+/// twice; the replayed journal must be ordered with exactly one result per step.
+/// `BRIDGE_CRASH_ROUNDS` sets how many kills to attempt (default 6) and `BRIDGE_CRASH_SEED` the
+/// pseudo-random kill times.
+#[cfg(unix)]
+#[tokio::test]
+async fn crash_resume_fuzz_never_repeats_an_effect() {
+    let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u64>().ok());
+    let rounds = env("BRIDGE_CRASH_ROUNDS").unwrap_or(6) as usize;
+    // Enough steps that every round can land mid-turn.
+    let steps = (rounds * 2).max(12);
+    let dir = tempfile::tempdir().unwrap();
+    let (home, ws, port) = (dir.path().join("home"), dir.path().join("ws"), free_port());
+    let mut script: Vec<Value> = (0..steps)
+        .map(
+            |i| json!({"code": format!("sh('echo step-{i} >> log.txt; sleep 0.4'); print('{i}')")}),
+        )
+        .collect();
+    script.push(json!({"text": "Finished."}));
+    setup(&home, &ws, port, Value::Array(script));
+
+    let mut server = start(&home);
+    let mut sock = connect(&home, port).await;
+    let mut events = vec![];
+    let session = call(
+        &mut sock,
+        1,
+        "sessions.create",
+        json!({"agent": "default"}),
+        &mut events,
+    )
+    .await;
+    let sid = session["id"].as_str().unwrap().to_string();
+    call(
+        &mut sock,
+        2,
+        "turn.submit",
+        json!({"session": sid, "text": "go"}),
+        &mut events,
+    )
+    .await;
+
+    // A small deterministic generator, so a failure can be reproduced.
+    let mut seed: u64 = env("BRIDGE_CRASH_SEED").unwrap_or(0x5eed_b41d);
+    let mut kills = 0;
+    let mut finished = false;
+    for _ in 0..rounds {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let wait = Duration::from_millis(150 + (seed >> 33) % 700);
+        tokio::time::sleep(wait).await;
+        let mut probe = connect(&home, port).await;
+        let mut seen = vec![];
+        call(
+            &mut probe,
+            1,
+            "events.subscribe",
+            json!({"session": sid, "fromSeq": 0}),
+            &mut seen,
+        )
+        .await;
+        // Give the backlog a moment to arrive, then see whether the turn is already over.
+        let _ = tokio::time::timeout(Duration::from_millis(200), async {
+            while let Some(Ok(Message::Text(t))) = probe.next().await {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                seen.push(v["params"].clone());
+            }
+        })
+        .await;
+        if seen.iter().any(|e| e["kind"] == "turn.done") {
+            finished = true;
+            break;
+        }
+        unsafe { libc_kill(server.id() as i32) };
+        let _ = server.wait();
+        kills += 1;
+        server = start(&home);
+    }
+    let mut sock = connect(&home, port).await;
+    let mut events = vec![];
+    call(
+        &mut sock,
+        1,
+        "events.subscribe",
+        json!({"session": sid, "fromSeq": 0}),
+        &mut events,
+    )
+    .await;
+    // After the last kill the restarted runtime finishes the turn on its own.
+    wait_event(&mut sock, &mut events, |e| e["kind"] == "turn.done").await;
+    let _ = finished;
+    eprintln!("crash fuzz: {kills} kills");
+    assert!(kills >= 3, "only {kills} kills landed while the turn ran");
+
+    let durable: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["seq"].as_i64().unwrap_or(0) > 0)
+        .collect();
+    let seqs: Vec<i64> = durable.iter().map(|e| e["seq"].as_i64().unwrap()).collect();
+    assert!(
+        seqs.windows(2).all(|w| w[0] < w[1]),
+        "replay is ordered with no duplicates"
+    );
+    // Exactly one result per call the model made.
+    let mut calls = std::collections::HashMap::<String, usize>::new();
+    for e in &durable {
+        if e["kind"] == "assistant.message" {
+            for c in e["data"]["calls"].as_array().into_iter().flatten() {
+                calls
+                    .entry(c["id"].as_str().unwrap().to_string())
+                    .or_insert(0);
+            }
+        }
+    }
+    for e in &durable {
+        if e["kind"] == "cell.result" {
+            *calls
+                .get_mut(e["data"]["call"].as_str().unwrap())
+                .expect("a result for a known call") += 1;
+        }
+    }
+    assert!(
+        calls.values().all(|n| *n == 1),
+        "one result per call: {calls:?}"
+    );
+    let reply = durable
+        .iter()
+        .rev()
+        .find(|e| e["kind"] == "assistant.message")
+        .unwrap();
+    assert_eq!(reply["data"]["text"], "Finished.");
+    // At most once: an interrupted step is reported, never re-run.
+    let log = std::fs::read_to_string(ws.join("log.txt")).unwrap_or_default();
+    let mut lines: Vec<&str> = log.lines().collect();
+    let total = lines.len();
+    lines.sort();
+    lines.dedup();
+    assert_eq!(lines.len(), total, "a step ran twice after a crash:\n{log}");
+    assert!(total <= steps);
+    server.kill().unwrap();
+    let _ = server.wait();
+}
+
+/// Reconnect reconciliation: a client that remembers a `seq` from a journal that was replaced
+/// (a restored or wiped runtime home) is told to reset instead of silently missing events.
+#[tokio::test]
+async fn a_stale_seq_after_the_journal_is_replaced_resets() {
+    let dir = tempfile::tempdir().unwrap();
+    let (home, ws, port) = (dir.path().join("home"), dir.path().join("ws"), free_port());
+    setup(
+        &home,
+        &ws,
+        port,
+        json!([{"text": "One."}, {"text": "Two."}]),
+    );
+    let mut server = start(&home);
+    let mut sock = connect(&home, port).await;
+    let mut events = vec![];
+    let described = call(&mut sock, 1, "runtime.describe", json!({}), &mut events).await;
+    let journal = described["journal"].as_str().unwrap().to_string();
+    let session = call(
+        &mut sock,
+        2,
+        "sessions.create",
+        json!({"agent": "default"}),
+        &mut events,
+    )
+    .await;
+    let sid = session["id"].as_str().unwrap().to_string();
+    let sub = call(
+        &mut sock,
+        3,
+        "events.subscribe",
+        json!({"session": sid}),
+        &mut events,
+    )
+    .await;
+    assert_eq!(sub["reset"], false);
+    assert_eq!(sub["journal"], journal.as_str());
+    call(
+        &mut sock,
+        4,
+        "turn.submit",
+        json!({"session": sid, "text": "hi"}),
+        &mut events,
+    )
+    .await;
+    let done = wait_event(&mut sock, &mut events, |e| e["kind"] == "turn.done").await;
+    let remembered = done["seq"].as_i64().unwrap();
+    server.kill().unwrap();
+    let _ = server.wait();
+
+    // The runtime home is replaced: a fresh journal starts from seq 1 again.
+    std::fs::remove_dir_all(&home).unwrap();
+    setup(&home, &ws, port, json!([{"text": "Fresh."}]));
+    let mut server = start(&home);
+    let mut sock = connect(&home, port).await;
+    let mut events = vec![];
+    let described = call(&mut sock, 1, "runtime.describe", json!({}), &mut events).await;
+    assert_ne!(
+        described["journal"],
+        journal.as_str(),
+        "a new journal has a new id"
+    );
+    let sub = call(
+        &mut sock,
+        2,
+        "events.subscribe",
+        json!({"fromSeq": remembered}),
+        &mut events,
+    )
+    .await;
+    assert_eq!(sub["reset"], true);
+    let latest = sub["latest"].as_i64().unwrap();
+    assert!(latest < remembered);
+    assert_eq!(
+        sub["seq"], latest,
+        "starts live from now, not from the stale seq"
+    );
+    // Events from the new journal reach the client although their seq is below the old one.
+    let session = call(
+        &mut sock,
+        3,
+        "sessions.create",
+        json!({"agent": "default"}),
+        &mut events,
+    )
+    .await;
+    let sid = session["id"].as_str().unwrap().to_string();
+    call(
+        &mut sock,
+        4,
+        "turn.submit",
+        json!({"session": sid, "text": "again"}),
+        &mut events,
+    )
+    .await;
+    let msg = wait_event(&mut sock, &mut events, |e| e["kind"] == "assistant.message").await;
+    assert_eq!(msg["data"]["text"], "Fresh.");
+    assert!(msg["seq"].as_i64().unwrap() <= remembered);
+    server.kill().unwrap();
+    let _ = server.wait();
+}
+
 #[cfg(unix)]
 unsafe extern "C" {
     #[link_name = "kill"]

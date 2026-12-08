@@ -218,4 +218,111 @@ describe('Bridge Native provider', () => {
     });
     expect(snap.messages.at(-1)).toMatchObject({ role: 'user', content: 'Form — city: Paris' });
   });
+
+  describe('reconnect reconciliation', () => {
+    /** A fake runtime: answers describe/subscribe from `state` and records subscribe params. */
+    function runtime(state: { journal?: string; seq: number; reset?: boolean }) {
+      const subscribes: Record<string, unknown>[] = [];
+      let current: WireSocket | undefined;
+      const factory = async () => {
+        const socket: WireSocket = {
+          send(text: string) {
+            const req = JSON.parse(text);
+            let result: unknown = { ok: true };
+            if (req.method === 'runtime.describe')
+              result = { seq: state.seq, ...(state.journal ? { journal: state.journal } : {}) };
+            if (req.method === 'events.subscribe') {
+              subscribes.push(req.params);
+              result = { seq: req.params.fromSeq, reset: state.reset ?? false };
+            }
+            queueMicrotask(() =>
+              socket.onmessage?.(JSON.stringify({ jsonrpc: '2.0', id: req.id, result })),
+            );
+          },
+          close() {},
+          onmessage: null,
+          onclose: null,
+        };
+        current = socket;
+        return socket;
+      };
+      const push = (e: NativeEvent) =>
+        current?.onmessage?.(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: e }));
+      const drop = () => current?.onclose?.();
+      return { factory, subscribes, push, drop };
+    }
+
+    it('delivers each durable event once when a replay overlaps the live feed', () => {
+      const socket: WireSocket = { send() {}, close() {}, onmessage: null, onclose: null };
+      const provider = new BridgeNativeProvider(async () => socket);
+      const seen: AgentEvent[] = [];
+      provider.subscribe((e) => seen.push(e));
+      provider.handle(ev(5, 'assistant.message', { text: 'Hi.', calls: [] }));
+      provider.handle(ev(6, 'turn.done', {}));
+      provider.handle(ev(6, 'turn.done', {}));
+      provider.handle(ev(5, 'assistant.message', { text: 'Hi.', calls: [] }));
+      provider.handle(ev(0, 'assistant.delta', { text: 'live' }));
+      expect(seen.map((e) => e.type)).toEqual(['message.complete', 'message.delta']);
+    });
+
+    it('resumes from the last event it saw after the connection drops', async () => {
+      const state = { journal: 'j1', seq: 3 };
+      const rt = runtime(state);
+      const provider = new BridgeNativeProvider(rt.factory);
+      const seen: AgentEvent[] = [];
+      provider.subscribe((e) => seen.push(e));
+      await provider.connect();
+      expect(rt.subscribes[0]).toEqual({ fromSeq: 3 });
+      rt.push(ev(4, 'user.message', { text: 'hi' }));
+      rt.push(ev(7, 'turn.done', {}));
+      rt.drop();
+      expect(seen.at(-1)?.type).toBe('connection.closed');
+      state.seq = 9; // the agent kept working while we were away
+      await provider.connect();
+      expect(rt.subscribes[1]).toEqual({ fromSeq: 7 });
+      expect(seen.some((e) => e.payload.reason === 'runtime-reset')).toBe(false);
+      expect(seen.find((e) => e.seq === 7)?.epoch).toBe('bridge-native:j1');
+    });
+
+    it('starts over when the runtime has a different journal', async () => {
+      const state = { journal: 'j1', seq: 40 };
+      const rt = runtime(state);
+      const provider = new BridgeNativeProvider(rt.factory);
+      const seen: AgentEvent[] = [];
+      provider.subscribe((e) => seen.push(e));
+      await provider.connect();
+      rt.push(ev(41, 'turn.done', {}));
+      // The runtime home was replaced: a new journal that has only reached seq 2.
+      Object.assign(state, { journal: 'j2', seq: 2 });
+      await provider.connect();
+      expect(rt.subscribes[1]).toEqual({ fromSeq: 2 });
+      expect(seen.at(-1)).toMatchObject({ type: 'sessions.changed' });
+      // New events below the old seq are delivered, with an epoch the old transcript can't hide.
+      rt.push(ev(3, 'assistant.message', { text: 'Fresh.', calls: [] }));
+      rt.push(ev(4, 'turn.done', {}));
+      expect(seen.at(-1)).toMatchObject({
+        type: 'message.complete',
+        seq: 4,
+        epoch: 'bridge-native:j2',
+        payload: { text: 'Fresh.' },
+      });
+    });
+
+    it('starts over when the runtime says the remembered seq is from elsewhere', async () => {
+      const state = { seq: 10, reset: false };
+      const rt = runtime(state);
+      const provider = new BridgeNativeProvider(rt.factory);
+      const seen: AgentEvent[] = [];
+      provider.subscribe((e) => seen.push(e));
+      await provider.connect();
+      rt.push(ev(12, 'turn.done', {}));
+      // An older runtime without journal ids, restored from a backup at seq 20.
+      Object.assign(state, { seq: 20, reset: true });
+      await provider.connect();
+      expect(rt.subscribes[1]).toEqual({ fromSeq: 12 });
+      expect(seen.at(-1)).toMatchObject({ type: 'sessions.changed' });
+      rt.push(ev(5, 'turn.done', {}));
+      expect(seen.at(-1)).toMatchObject({ type: 'message.complete', seq: 5 });
+    });
+  });
 });
