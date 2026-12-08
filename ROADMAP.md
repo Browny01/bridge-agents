@@ -6,7 +6,7 @@ This is where Bridge Native, Bridge's own agent runtime, stands today: what work
 
 **Legend:** ✅ works now, tested · 🚧 being built now · ⬜ not started
 
-Last updated 2026-12-02, after day 11 of 14.
+Last updated 2026-12-08, during days 13 and 14 of 14.
 
 ## Works now
 
@@ -119,10 +119,10 @@ Last updated 2026-12-02, after day 11 of 14.
 
 ## Coming next, in build order
 
-| #   | Feature                                                                                                                                                                           | Plan day |
-| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| 1   | ⬜ **Arena:** 20 everyday tasks against Hermes and OpenClaw with the same model, results published in [benchmarks.md](docs/native/benchmarks.md)                                  | 13       |
-| 2   | ⬜ **1.0 release:**<br>• crash and reconnect hardening<br>• a security review of the permission gate<br>• Linux and macOS binaries<br>• a Bridge release with the Native platform | 14       |
+| #   | Feature                                                                                                                                                                                                                                                                                     | Plan day |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| 1   | 🚧 **Arena:** harness and 20 everyday tasks built ([packages/arena](packages/arena)) and dry-run with mock models. Not yet run against real models, so [benchmarks.md](docs/native/benchmarks.md) has no real numbers                                                                       | 13       |
+| 2   | 🚧 **1.0 release:**<br>• ✅ crash-resume fuzzing and reconnect reconciliation<br>• ✅ permission gate review ([findings](docs/native/permission-gate-review.md))<br>• ✅ reproducible Linux and macOS binary workflow (not yet published)<br>• ⬜ a Bridge release with the Native platform | 14       |
 
 ## After 1.0
 

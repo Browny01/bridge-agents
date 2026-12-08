@@ -10,4 +10,6 @@ For a vulnerability, use the repository's private GitHub vulnerability reporting
 
 Cryptography, including what is post-quantum and what is controlled by providers, is inventoried in [docs/security/post-quantum.md](docs/security/post-quantum.md).
 
-Release blockers include mobile credential storage/lifecycle, native-webview validation, reconnect reconciliation, attachment boundary testing, resource caps under hostile servers, clipboard/input lease recovery, supply-chain review, and signed distribution.
+Release blockers include mobile credential storage/lifecycle, native-webview validation, reconnect reconciliation for Hermes connections (Bridge Native's is done and tested), attachment boundary testing, resource caps under hostile servers, clipboard/input lease recovery, supply-chain review, and signed distribution.
+
+The Bridge Native permission gate was reviewed against its threat model; findings and what was fixed, accepted or deferred are in [docs/native/permission-gate-review.md](docs/native/permission-gate-review.md).
