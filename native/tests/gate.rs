@@ -382,3 +382,73 @@ async fn shell_is_sandboxed() {
         );
     }
 }
+
+/// A server that answers `/start` with a redirect to `/next` (same host) and `/next` with 200.
+fn redirector() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            if reader.read_line(&mut line).is_err() {
+                continue;
+            }
+            loop {
+                let mut h = String::new();
+                if reader.read_line(&mut h).is_err() || h.trim().is_empty() {
+                    break;
+                }
+            }
+            let reply = if line.contains("/start") {
+                format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string()
+            };
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    port
+}
+
+/// Review finding G2: with a policy.toml that fails to load (a typo or a failing example),
+/// redirects and routine watches used to fall back to the default policy, which allows every
+/// fetch, so the deny rules the user wrote stopped applying. They now refuse until it is fixed,
+/// the same as cells.
+#[test]
+fn a_broken_policy_refuses_redirects_and_watches_instead_of_allowing_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let port = redirector();
+    let client = |home: &Path| {
+        reqwest::blocking::Client::builder()
+            .redirect(bridge_native::host::guarded_redirects(home, "a"))
+            .build()
+            .unwrap()
+    };
+    // A working policy follows the local-to-local redirect.
+    std::fs::write(home.join("policy.toml"), "").unwrap();
+    let ok = client(home)
+        .get(format!("http://127.0.0.1:{port}/start"))
+        .send()
+        .unwrap();
+    assert_eq!(ok.status(), 200);
+    assert!(bridge_native::host::unattended_client(home, "a", "https://example.com/").is_ok());
+
+    // One failing example makes the whole file invalid.
+    std::fs::write(
+        home.join("policy.toml"),
+        "[[rules]]\neffect = \"fetch\"\ntarget = \"https://a.com/*\"\ndecision = \"deny\"\nmatch = [\"https://a.com/x/y\"]\n",
+    )
+    .unwrap();
+    let refused = client(home)
+        .get(format!("http://127.0.0.1:{port}/start"))
+        .send();
+    assert!(refused.is_err(), "redirect followed under a broken policy");
+    let err = bridge_native::host::unattended_client(home, "a", "https://example.com/")
+        .expect_err("watch allowed under a broken policy")
+        .to_string();
+    assert!(err.contains("policy.toml"), "{err}");
+}

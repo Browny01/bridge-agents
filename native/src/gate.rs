@@ -42,7 +42,7 @@ fn default_protected(home: &Path, runtime_home: &Path) -> Vec<PathBuf> {
         ".cargo/credentials.toml",
     ]
     .iter()
-    .map(|p| home.join(p))
+    .map(|p| real_prefix(&home.join(p)))
     .collect();
     // The runtime's own state; agent workspaces may still live under the runtime home.
     for p in [
@@ -62,8 +62,7 @@ fn default_protected(home: &Path, runtime_home: &Path) -> Vec<PathBuf> {
         "snapshots",
         "service.log",
     ] {
-        let path = runtime_home.join(p);
-        v.push(path.canonicalize().unwrap_or(path));
+        v.push(real_prefix(&runtime_home.join(p)));
     }
     v
 }
@@ -81,6 +80,46 @@ pub fn runtime_address(url: &reqwest::Url) -> bool {
         return false;
     };
     url.port_or_known_default() == Some(*port) && crate::policy::private_url(url.as_str())
+}
+
+/// The path with its existing part resolved through symlinks (the rest kept as written).
+///
+/// Protected paths and read roots must be compared in the same form as resolved targets. Before
+/// this, a home directory reached through a symlink (`/home` → `/var/home` on Fedora Atomic,
+/// `/tmp` → `/private/tmp` on macOS) resolved targets to the real path while the protected list
+/// kept the symlinked one, so with the workspace set to the home folder `~/.ssh` was writable.
+fn real_prefix(p: &Path) -> PathBuf {
+    let normal = normalize(p);
+    let mut existing = normal.clone();
+    let mut rest = Vec::new();
+    while !existing.exists() {
+        match (
+            existing.file_name().map(|n| n.to_os_string()),
+            existing.parent(),
+        ) {
+            (Some(name), Some(parent)) => {
+                rest.push(name);
+                existing = parent.to_path_buf();
+            }
+            _ => break,
+        }
+    }
+    let mut real = existing.canonicalize().unwrap_or(existing);
+    for part in rest.into_iter().rev() {
+        real.push(part);
+    }
+    real
+}
+
+/// `starts_with` that ignores letter case where the file system usually does (macOS, Windows),
+/// so `~/.SSH/id_ed25519` is the same protected file as `~/.ssh/id_ed25519`.
+fn under(p: &Path, root: &Path) -> bool {
+    if cfg!(any(target_os = "macos", windows)) {
+        let lower = |x: &Path| PathBuf::from(x.to_string_lossy().to_lowercase());
+        lower(p).starts_with(lower(root))
+    } else {
+        p.starts_with(root)
+    }
 }
 
 /// Lexically normalizes `.` and `..` without touching the filesystem.
@@ -101,9 +140,14 @@ fn normalize(p: &Path) -> PathBuf {
 impl Gate {
     pub fn new(workspace: PathBuf, runtime_home: &Path) -> Gate {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        Gate::for_home(workspace, runtime_home, &home)
+    }
+
+    /// A gate for a given home folder (tests use a temporary one).
+    pub fn for_home(workspace: PathBuf, runtime_home: &Path, home: &Path) -> Gate {
         Gate {
             read_roots: vec![],
-            protected: default_protected(&home, runtime_home),
+            protected: default_protected(home, runtime_home),
             workspace,
         }
     }
@@ -119,32 +163,12 @@ impl Gate {
         } else {
             self.workspace.join(expanded)
         };
-        let normal = normalize(&joined);
-        // Follow symlinks for the existing part so a link cannot escape the scope.
-        let mut existing = normal.clone();
-        let mut rest = Vec::new();
-        while !existing.exists() {
-            match (
-                existing.file_name().map(|n| n.to_os_string()),
-                existing.parent(),
-            ) {
-                (Some(name), Some(parent)) => {
-                    rest.push(name);
-                    existing = parent.to_path_buf();
-                }
-                _ => break,
-            }
-        }
-        let mut real = existing.canonicalize().unwrap_or(existing);
-        for part in rest.into_iter().rev() {
-            real.push(part);
-        }
-        real
+        real_prefix(&joined)
     }
 
     fn check_protected(&self, p: &Path) -> Result<()> {
         for blocked in &self.protected {
-            if p.starts_with(blocked) {
+            if under(p, blocked) {
                 bail!(
                     "{} is protected (credentials or runtime state)",
                     p.display()
@@ -161,7 +185,12 @@ impl Gate {
             .workspace
             .canonicalize()
             .unwrap_or(self.workspace.clone());
-        if p.starts_with(&ws) || self.read_roots.iter().any(|r| p.starts_with(r)) {
+        if p.starts_with(&ws)
+            || self
+                .read_roots
+                .iter()
+                .any(|r| p.starts_with(real_prefix(r)))
+        {
             return Ok(p);
         }
         bail!(
@@ -205,13 +234,24 @@ impl Gate {
     /// Shell commands where no OS sandbox is available: refuse ones that name protected stores.
     pub fn command(&self, cmd: &str) -> Result<()> {
         let home = dirs::home_dir().unwrap_or_default();
+        let real_home = real_prefix(&home);
         for blocked in &self.protected {
-            let full = blocked.to_string_lossy().to_string();
-            let tilde = blocked
-                .strip_prefix(&home)
-                .map(|p| format!("~/{}", p.display()))
+            // The path relative to home, however home is spelled (protected paths are real paths).
+            let rel = blocked
+                .strip_prefix(&real_home)
+                .or_else(|_| blocked.strip_prefix(&home))
+                .map(|p| p.display().to_string())
                 .unwrap_or_default();
-            if cmd.contains(&full) || (!tilde.is_empty() && cmd.contains(&tilde)) {
+            let mut forms = vec![blocked.to_string_lossy().to_string()];
+            if !rel.is_empty() {
+                forms.extend([
+                    home.join(&rel).to_string_lossy().to_string(),
+                    format!("~/{rel}"),
+                    format!("$HOME/{rel}"),
+                    format!("${{HOME}}/{rel}"),
+                ]);
+            }
+            if forms.iter().any(|f| cmd.contains(f.as_str())) {
                 bail!("command touches a protected path ({})", blocked.display());
             }
         }
@@ -258,6 +298,60 @@ mod tests {
         assert!(g.url("http://127.0.0.1:59150/").is_err());
         assert!(g.url("http://localhost:59150/x").is_err());
         assert!(g.url("http://127.0.0.1:3000/").is_ok());
+    }
+
+    /// Review finding G1: a home folder reached through a symlink (`/home` → `/var/home`) left
+    /// the protected list in the symlinked form while targets resolved to the real path.
+    #[cfg(unix)]
+    #[test]
+    fn protected_stores_hold_when_home_is_behind_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_home = dir.path().join("var/home/me");
+        std::fs::create_dir_all(real_home.join(".ssh")).unwrap();
+        std::fs::write(real_home.join(".ssh/id_ed25519"), "key").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("var/home"), dir.path().join("home")).unwrap();
+        let home = dir.path().join("home/me");
+        // The worst case: the agent's workspace is the home folder itself.
+        let g = Gate::for_home(home.clone(), &home.join(".bridge-native"), &home);
+        assert!(g.read_path("notes.txt").is_ok());
+        for target in [
+            home.join(".ssh/id_ed25519"),
+            real_home.join(".ssh/id_ed25519"),
+            home.join(".ssh/authorized_keys"),
+        ] {
+            let t = target.to_string_lossy();
+            assert!(g.read_path(&t).is_err(), "read {t}");
+            assert!(g.write_path(&t).is_err(), "write {t}");
+        }
+        assert!(g.read_path(".ssh/../.ssh/id_ed25519").is_err());
+        assert!(g.write_path(".bridge-native/token").is_err());
+        // Read roots given in the symlinked form still work.
+        let mut g = Gate::for_home(dir.path().join("ws"), &dir.path().join("rt"), &home);
+        std::fs::write(real_home.join("readme.md"), "hi").unwrap();
+        g.read_roots.push(home.clone());
+        assert!(
+            g.read_path(&home.join("readme.md").to_string_lossy())
+                .is_ok()
+        );
+        assert!(
+            g.read_path(&home.join(".ssh/id_ed25519").to_string_lossy())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn commands_naming_stores_through_home_variables_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = Gate::new(dir.path().to_path_buf(), &dir.path().join("runtime"));
+        for cmd in [
+            "cat ~/.ssh/id_ed25519",
+            "cat $HOME/.ssh/id_ed25519",
+            "cat ${HOME}/.aws/credentials",
+            "cp $HOME/.git-credentials /tmp/x",
+        ] {
+            assert!(g.command(cmd).is_err(), "{cmd}");
+        }
+        assert!(g.command("echo $HOME/projects").is_ok());
     }
 
     #[test]
