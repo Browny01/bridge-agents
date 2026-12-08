@@ -902,6 +902,45 @@ async fn close_socket(id: u32, state: State<'_, Transport>) -> Result<(), String
     }
     Ok(())
 }
+/// The release's post-quantum update public key (`bridge-pq-pub-v1:…`), set at build time through
+/// `BRIDGE_PQ_UPDATE_PUBKEY`. When present, updates without a valid hybrid signature are refused;
+/// when absent (older builds, development builds) only the Tauri signature is checked.
+#[cfg(desktop)]
+const PQ_UPDATE_PUBKEY: Option<&str> = match option_env!("BRIDGE_PQ_UPDATE_PUBKEY") {
+    Some(key) if !key.is_empty() => Some(key),
+    _ => None,
+};
+
+/// Verifies the hybrid signature the release feed carries for the platform entry whose download URL
+/// is the one being installed (`platforms.<key>.pqSignature` in `latest.json`). The platform key and
+/// version are part of the signed statement, so a signature cannot be moved to another platform or
+/// release.
+#[cfg(desktop)]
+fn verify_pq_update(
+    public_key: &str,
+    version: &str,
+    download_url: &Url,
+    manifest: &Value,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let refuse = |why: &str| format!("Update refused: {why}");
+    let key = bridge_pqsig::PublicKey::decode(public_key)
+        .map_err(|_| refuse("this build has an invalid post-quantum update key"))?;
+    let (target, entry) = manifest["platforms"]
+        .as_object()
+        .and_then(|platforms| {
+            platforms
+                .iter()
+                .find(|(_, entry)| entry["url"].as_str() == Some(download_url.as_str()))
+        })
+        .ok_or_else(|| refuse("the release feed does not list this download"))?;
+    let signature = entry["pqSignature"]
+        .as_str()
+        .ok_or_else(|| refuse("the release has no post-quantum signature"))?;
+    key.verify(version, target, bytes, signature)
+        .map_err(|_| refuse("the post-quantum signature does not verify"))
+}
+
 #[tauri::command]
 async fn desktop_update(
     app: tauri::AppHandle,
@@ -941,10 +980,29 @@ async fn desktop_update(
             if INSTALLING.swap(true, Ordering::AcqRel) {
                 return Err("An update is already installing.".into());
             }
-            let result = update.download_and_install(|_, _| {}, || {}).await;
+            // `download` verifies the Tauri (Ed25519/minisign) signature. A build that embeds a
+            // post-quantum public key then also requires the hybrid Ed25519 + ML-DSA-65 signature
+            // over the same bytes before anything is installed.
+            let result: Result<(), String> = async {
+                let bytes = update.download(|_, _| {}, || {}).await.map_err(|_| {
+                    "Update could not be downloaded or signature-verified".to_string()
+                })?;
+                if let Some(key) = PQ_UPDATE_PUBKEY {
+                    verify_pq_update(
+                        key,
+                        &update.version,
+                        &update.download_url,
+                        &update.raw_json,
+                        &bytes,
+                    )?;
+                }
+                update
+                    .install(&bytes)
+                    .map_err(|_| "Update could not be installed".to_string())
+            }
+            .await;
             INSTALLING.store(false, Ordering::Release);
-            result
-                .map_err(|_| "Update could not be downloaded, signature-verified, or installed")?;
+            result?;
             app.restart();
         }
         Ok(Some(update.version))
@@ -997,12 +1055,16 @@ const AGENT_HEADERS: [&str; 6] = [
     "x-openclaw-agent-id",
 ];
 fn agent_path_ok(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
     path.starts_with('/')
         && !path.starts_with("//")
         && path.len() <= 2048
         && !path.contains(['?', '#', '\\'])
         && !path.split('/').any(|part| part == "..")
         && path.chars().all(|c| !c.is_control())
+        // Encoded dots, slashes and backslashes are how `..` and `//` get past a plain check and
+        // are decoded later by the server or a proxy in front of it.
+        && !["%2e", "%2f", "%5c"].iter().any(|bad| lower.contains(bad))
 }
 fn agent_headers_ok(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
@@ -1193,8 +1255,19 @@ fn forget_agent_credential(url: String) -> Result<(), String> {
     }
 }
 
+/// Makes `aws-lc-rs` the process-wide rustls provider, so every TLS connection this app opens
+/// (gateway sockets, HTTP, the updater) offers the X25519MLKEM768 hybrid key exchange (X25519 plus
+/// ML-KEM-768, FIPS 203) first. Servers that do not support it negotiate plain X25519 as before, so
+/// nothing stops working; traffic to servers that do is protected against record-now-decrypt-later.
+#[cfg(desktop)]
+fn use_hybrid_tls() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(desktop)]
+    use_hybrid_tls();
     let context = tauri::generate_context!();
     let builder = tauri::Builder::default();
     #[cfg(desktop)]
@@ -1247,6 +1320,10 @@ mod tests {
             "/x#f",
             "/a\\b",
             "/a\nb",
+            "/a/%2e%2e/b",
+            "/a/%2E./b",
+            "/a%2Fb",
+            "/a%5cb",
         ] {
             assert!(!agent_path_ok(bad), "{bad}");
         }
@@ -1256,6 +1333,63 @@ mod tests {
                 && !agent_headers_ok("cookie")
                 && !agent_headers_ok("host")
         );
+    }
+    #[cfg(desktop)]
+    #[test]
+    fn tls_offers_the_post_quantum_hybrid_first() {
+        use_hybrid_tls();
+        let provider = rustls::crypto::CryptoProvider::get_default().expect("provider installed");
+        let groups: Vec<_> = provider.kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(groups[0], rustls::NamedGroup::X25519MLKEM768);
+        // Classical groups stay available for servers without ML-KEM.
+        assert!(groups.contains(&rustls::NamedGroup::X25519));
+        assert!(groups.contains(&rustls::NamedGroup::secp256r1));
+    }
+    #[cfg(desktop)]
+    #[test]
+    fn update_requires_a_valid_hybrid_signature_for_this_download() {
+        let secret = bridge_pqsig::SecretKey::generate().unwrap();
+        let public = secret.public().encode();
+        let bytes = b"update package";
+        let url: Url = "https://updates.example/releases/1.2.3/linux-x86_64/Bridge.AppImage"
+            .parse()
+            .unwrap();
+        let signature = secret.sign("1.2.3", "linux-x86_64", bytes).unwrap();
+        let manifest = |signature: Option<&str>| {
+            let mut entry = json!({"url": url.as_str(), "signature": "minisign"});
+            if let Some(signature) = signature {
+                entry["pqSignature"] = json!(signature);
+            }
+            json!({"version": "1.2.3", "platforms": {"linux-x86_64": entry}})
+        };
+        let ok = |manifest: &Value, version: &str, bytes: &[u8]| {
+            verify_pq_update(&public, version, &url, manifest, bytes)
+        };
+        assert!(ok(&manifest(Some(&signature)), "1.2.3", bytes).is_ok());
+        // A feed that drops the signature cannot downgrade a build that requires it.
+        assert!(ok(&manifest(None), "1.2.3", bytes).is_err());
+        // Wrong version, tampered package, a different download URL, or another key: all refused.
+        assert!(ok(&manifest(Some(&signature)), "1.2.4", bytes).is_err());
+        assert!(ok(&manifest(Some(&signature)), "1.2.3", b"tampered").is_err());
+        let other: Url = "https://updates.example/other".parse().unwrap();
+        assert!(
+            verify_pq_update(&public, "1.2.3", &other, &manifest(Some(&signature)), bytes).is_err()
+        );
+        let stranger = bridge_pqsig::SecretKey::generate()
+            .unwrap()
+            .public()
+            .encode();
+        assert!(
+            verify_pq_update(&stranger, "1.2.3", &url, &manifest(Some(&signature)), bytes).is_err()
+        );
+        assert!(verify_pq_update(
+            "not a key",
+            "1.2.3",
+            &url,
+            &manifest(Some(&signature)),
+            bytes
+        )
+        .is_err());
     }
     #[test]
     fn utf8_chunks_wait_for_complete_characters() {

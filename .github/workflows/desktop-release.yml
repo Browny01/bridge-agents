@@ -60,6 +60,20 @@ jobs:
           APPLE_SIGNING_IDENTITY: '-'
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Optional hybrid post-quantum update signatures. Setting this repository variable embeds
+          # the public key in the app, so installed apps then refuse updates that lack the second
+          # (Ed25519 + ML-DSA-65) signature. Create the key pair with `bridge-pqsig keygen` and see
+          # docs/security/post-quantum.md before enabling.
+          BRIDGE_PQ_UPDATE_PUBKEY: ${{ vars.BRIDGE_PQ_UPDATE_PUBKEY }}
+      - name: Hybrid post-quantum signature
+        if: vars.BRIDGE_PQ_UPDATE_PUBKEY != ''
+        shell: bash
+        run: |
+          cargo build --release --locked --manifest-path crates/bridge-pqsig/Cargo.toml
+          node scripts/releases/desktop.mjs pq-sign ${{ matrix.platform }} apps/bridge/src-tauri/target/${{ matrix.rust }}/release/bundle
+        env:
+          BRIDGE_PQ_UPDATE_PUBKEY: ${{ vars.BRIDGE_PQ_UPDATE_PUBKEY }}
+          BRIDGE_PQ_SIGNING_KEY: ${{ secrets.BRIDGE_PQ_SIGNING_KEY }}
       - if: runner.os == 'macOS'
         run: codesign --verify --strict --verbose=2 apps/bridge/src-tauri/target/${{ matrix.rust }}/release/bundle/macos/Bridge.app
       - uses: actions/upload-artifact@v4
@@ -68,6 +82,7 @@ jobs:
           if-no-files-found: error
           path: |
             apps/bridge/src-tauri/target/${{ matrix.rust }}/release/bundle/**/*.sig
+            apps/bridge/src-tauri/target/${{ matrix.rust }}/release/bundle/**/*.pqsig
             apps/bridge/src-tauri/target/${{ matrix.rust }}/release/bundle/**/*.AppImage
             apps/bridge/src-tauri/target/${{ matrix.rust }}/release/bundle/**/*.msi
             apps/bridge/src-tauri/target/${{ matrix.rust }}/release/bundle/**/*.tar.gz
@@ -84,7 +99,10 @@ jobs:
         with:
           pattern: desktop-*
           path: bundles
-      - run: >-
+      - env:
+          # With a post-quantum key configured, never stage a release that lacks the signatures.
+          BRIDGE_PQ_REQUIRED: ${{ vars.BRIDGE_PQ_UPDATE_PUBKEY != '' && '1' || '0' }}
+        run: >-
           node scripts/releases/desktop.mjs manifest feed
           darwin-aarch64=bundles/desktop-darwin-aarch64
           darwin-x86_64=bundles/desktop-darwin-x86_64

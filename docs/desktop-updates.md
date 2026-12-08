@@ -23,3 +23,7 @@ node scripts/releases/desktop.mjs manifest artifacts/desktop-feed \
 ```
 
 Use the signing-key password in the build environment. Private keys belong outside the checkout and outside the directory served over HTTPS. A local manifest includes only the supplied targets. Use the full build matrix before publishing a shared release. iPhone and Android distribution are separate from desktop updates.
+
+## Optional: hybrid post-quantum signatures
+
+The Tauri updater signs updates with Ed25519 only. A second Ed25519 + ML-DSA-65 signature can be required in addition; see [Post-quantum cryptography](security/post-quantum.md) for the key ceremony and the repository secret and variable (`BRIDGE_PQ_SIGNING_KEY`, `BRIDGE_PQ_UPDATE_PUBKEY`). Without them the pipeline behaves as described above.

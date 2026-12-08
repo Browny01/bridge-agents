@@ -19,7 +19,11 @@ test('isolates accounts and rejects stale revisions', async () => {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   try {
-    assert.equal((await request('POST', owner, { invite: 'invalid' })).status, 403);
+    const refused = await request('POST', owner, { invite: 'invalid' });
+    assert.equal(refused.status, 403);
+    assert.equal(refused.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(refused.headers.get('cache-control'), 'no-store');
+    assert.match(refused.headers.get('content-security-policy'), /default-src 'none'/);
     assert.equal((await request('POST', owner, { invite, email })).status, 200);
     assert.equal((await request('GET', other)).status, 401);
     assert.equal(

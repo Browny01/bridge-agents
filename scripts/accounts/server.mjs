@@ -108,6 +108,9 @@ export function accountServer(
     res.writeHead(result.status, {
       'Content-Type': 'application/json',
       'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
     });
     res.end(JSON.stringify(result.body));
   });
