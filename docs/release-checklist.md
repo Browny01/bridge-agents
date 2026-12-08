@@ -1,6 +1,6 @@
 # Release checklist
 
-Everything a person has to do to ship a Bridge desktop release and Bridge Native binaries. The workflows build, sign and stage; they never publish a GitHub release, push a tag, or upload to an update host. Each step below says who or what does it.
+Everything a person has to do to ship a Bridge desktop release and Bridge Native binaries. The signed desktop and Native workflows build, sign and stage; they never publish a GitHub release, push a tag, or upload to an update host. The one exception is the unsigned path in section 2a, which publishes a GitHub release when you push a `v*` tag. Each step below says who or what does it.
 
 ## 0. Before any release
 
@@ -33,6 +33,22 @@ The desktop workflow's `preflight` job fails in about a minute, before any build
    `bridge-pqsig verify --version X.Y.Z --target linux-x86_64 --artifact <AppImage> --pubkey "$BRIDGE_PQ_UPDATE_PUBKEY" --signature "<pqSignature>"`.
 4. Install the previous release on each platform, then upload `releases/` to the update host, then `latest.json` (in that order, with no long caching on `latest.json`). Check **Settings → About Bridge → Install update and restart** on each platform.
 5. Create the GitHub release by hand with the installers and notes. Say plainly that macOS builds are not notarized and Windows builds are not Authenticode-signed, if that is still true.
+
+## 2a. Unsigned desktop release (no signing secrets)
+
+Use this while there is no Apple Developer ID, no updater signing key and no Windows certificate. It is `release-unsigned.yml` (**Unsigned desktop release**) and needs no secrets. It does not change the signed path above.
+
+What it builds: macOS `.dmg` for Apple Silicon and Intel (ad-hoc signed, not notarized) on `macos-latest`, and Linux `.deb` and `.AppImage` on `ubuntu-24.04`. No Windows. The app is built without the updater overlay, so the updater is off and the Tauri and post-quantum update signing steps don't run (the log says so).
+
+1. Set the same `X.Y.Z` in `package.json`, `apps/bridge/package.json`, `apps/bridge/src-tauri/tauri.conf.json` and `apps/bridge/src-tauri/Cargo.toml` (then `cargo check` so `Cargo.lock` follows, and `npm install` for `package-lock.json`). The job fails if the tag and `tauri.conf.json` disagree.
+2. Write the release notes at `docs/releases/vX.Y.Z.md`. Say plainly that the build is unsigned and not notarized, what platforms are missing, and that the updater is off.
+3. Merge to `master` and wait for CI.
+4. Push the tag `vX.Y.Z` on that commit. The workflow builds, then creates a published (not draft) GitHub release marked **latest**, with the notes file and these assets:
+   - stable names, for links like `https://github.com/Browny01/bridge-agents/releases/latest/download/Bridge-macOS-arm64.dmg`: `Bridge-macOS-arm64.dmg`, `Bridge-macOS-x86_64.dmg`, `Bridge-linux-amd64.deb`, `Bridge-linux-amd64.AppImage`;
+   - the same files with the version in the name, and `SHA256SUMS.txt`.
+5. Download the dmg from the release page on a Mac, open it with right-click → **Open**, and check that Bridge starts.
+
+To rebuild an existing tag without publishing, run the workflow by hand with `tag` set and `publish` off. With `publish` on, it releases that existing tag. Pull requests that change `release-unsigned.yml` run the builds as a dry run. Nothing is published from a pull request.
 
 ## 3. Bridge Native binaries
 
