@@ -289,6 +289,7 @@ export class BridgeNativeProvider implements AgentProvider {
   readonly capabilities = {
     ...noCapabilities,
     chat: true,
+    steering: true,
     profiles: true,
     approvals: true,
     memory: true,

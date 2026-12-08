@@ -810,6 +810,7 @@ function Composer({ running }: { running: boolean }) {
   const connected = s.status === 'connected';
   const [dragging, setDragging] = useState(false);
   const [quote, setQuote] = useState('');
+  const canSteer = !!s.provider?.capabilities.steering;
   const canAttach = connected && !!s.provider?.capabilities.attachments && !running && !s.busy;
   function addFiles(selected: File[]) {
     if (!selected.length || !canAttach) return;
@@ -869,7 +870,7 @@ function Composer({ running }: { running: boolean }) {
   }, []);
   async function submit(e?: FormEvent) {
     e?.preventDefault();
-    if ((!text.trim() && !files.length) || s.busy || running) return;
+    if ((!text.trim() && !files.length) || !connected || s.busy || (running && !canSteer)) return;
     setError('');
     try {
       const quoted = quote
@@ -1037,7 +1038,7 @@ function Composer({ running }: { running: boolean }) {
               }
             }}
           />
-          {running ? (
+          {running && (
             <IconButton
               className="send-button"
               label="Stop response"
@@ -1045,16 +1046,17 @@ function Composer({ running }: { running: boolean }) {
             >
               <Square size={16} />
             </IconButton>
-          ) : text.trim() || files.length ? (
+          )}
+          {(!running || canSteer) && (text.trim() || files.length) ? (
             <Button
               type="submit"
               className="send-button"
-              aria-label="Send message"
+              aria-label={running ? 'Send steering message' : 'Send message'}
               disabled={!connected || s.busy}
             >
               {s.busy ? <LoaderCircle size={19} className="spin" /> : <ArrowUp size={21} />}
             </Button>
-          ) : (
+          ) : !running ? (
             <span title="Voice is not available yet">
               <button
                 type="button"
@@ -1065,7 +1067,7 @@ function Composer({ running }: { running: boolean }) {
                 <Mic size={21} />
               </button>
             </span>
-          )}
+          ) : null}
         </div>
         {modelOpen && (
           <div className="model-form">
