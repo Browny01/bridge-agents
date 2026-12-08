@@ -292,6 +292,7 @@ export function Management({
               </Button>
               <Button
                 disabled={busy}
+                aria-label={`Remove MCP server ${r.name}`}
                 onClick={() => {
                   if (confirm(`Remove MCP server ${r.name}?`))
                     void act('mcp.remove', { name: r.name });
@@ -511,6 +512,7 @@ export function Management({
               <div className="row-actions">
                 <Button
                   disabled={busy}
+                  aria-label={r.enabled === false ? 'Resume routine' : 'Pause routine'}
                   onClick={() =>
                     void act(r.enabled === false ? 'tasks.resume' : 'tasks.pause', {
                       id: r.job_id ?? r.id,

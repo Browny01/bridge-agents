@@ -165,3 +165,8 @@ export async function connectNative(
     },
   };
 }
+
+export async function openSettings(page: Page, section: string) {
+  await page.keyboard.press('Control+,');
+  await page.getByRole('button', { name: section, exact: true }).click();
+}
