@@ -152,6 +152,7 @@ interface OpenConnection {
   gateway?: NativeGateway;
   stop?: () => void;
 }
+let activeConnection: OpenConnection | undefined;
 const background = new Map<string, OpenConnection>();
 function removeBackground(id: string) {
   const entry = background.get(id);
@@ -179,6 +180,7 @@ function makeConnection(config: ConnectionConfig, token: string, remember: boole
     const entry = {} as OpenConnection;
     entry.provider = new BridgeNativeProvider(async () => {
       const socket = await openRuntimeSocket(config, token, remember);
+      remember = false;
       entry.gateway = socket instanceof NativeGateway ? socket : undefined;
       if (useBridge.getState().provider === entry.provider)
         useBridge.setState({ gateway: entry.gateway });
@@ -374,7 +376,8 @@ export const useBridge = create<BridgeState>((set, get) => ({
         previous.profiles,
       );
     } else previous.provider?.disconnect();
-    if (!recovering)
+    if (!recovering) {
+      activeConnection = undefined;
       set({
         provider: undefined,
         gateway: undefined,
@@ -384,11 +387,20 @@ export const useBridge = create<BridgeState>((set, get) => ({
         conversations: {},
         busy: false,
       });
+    }
     if (token) sessionTokens.set(config.id, token);
     token = token || sessionTokens.get(config.id) || '';
     const generation = ++connectionGeneration;
     set({ status: 'connecting', busy: false, error: undefined, connectionId: config.id });
-    const entry = reused ?? makeConnection(config, token, remember);
+    // Recover the Native adapter with its journal cursor and the same socket factory.
+    const resumeNative =
+      recovering &&
+      previous.connectionId === config.id &&
+      previous.provider instanceof BridgeNativeProvider &&
+      activeConnection?.provider === previous.provider
+        ? activeConnection
+        : undefined;
+    const entry = reused ?? resumeNative ?? makeConnection(config, token, remember);
     const { provider } = entry;
     let frameHandle: number | undefined;
     let pending: AgentEvent[] = [];
@@ -542,6 +554,7 @@ export const useBridge = create<BridgeState>((set, get) => ({
       }
       const connections = [...get().connections.filter((c) => c.id !== config.id), config];
       localStorage.setItem(configsKey, JSON.stringify(connections));
+      activeConnection = entry;
       set({
         provider,
         gateway: entry.gateway,
@@ -608,6 +621,7 @@ export const useBridge = create<BridgeState>((set, get) => ({
     ++sessionGeneration;
     unsubscribe?.();
     get().provider?.disconnect();
+    activeConnection = undefined;
     set({
       provider: undefined,
       gateway: undefined,

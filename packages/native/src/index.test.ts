@@ -284,6 +284,17 @@ describe('Bridge Native provider', () => {
       expect(seen.find((e) => e.seq === 7)?.epoch).toBe('bridge-native:j1');
     });
 
+    it('remembers a zero subscription cursor even if the connection drops before an event', async () => {
+      const state = { journal: 'j1', seq: 0 };
+      const rt = runtime(state);
+      const provider = new BridgeNativeProvider(rt.factory);
+      await provider.connect();
+      rt.drop();
+      state.seq = 3;
+      await provider.connect();
+      expect(rt.subscribes).toEqual([{ fromSeq: 0 }, { fromSeq: 0 }]);
+    });
+
     it('starts over when the runtime has a different journal', async () => {
       const state = { journal: 'j1', seq: 40 };
       const rt = runtime(state);

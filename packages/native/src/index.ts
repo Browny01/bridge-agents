@@ -447,7 +447,7 @@ export class BridgeNativeProvider implements AgentProvider {
   };
   private rpc = new RpcClient();
   private listeners = new Set<(event: AgentEvent) => void>();
-  private lastSeq = 0;
+  private lastSeq?: number;
   private journal?: string;
   private epoch = EPOCH;
   private code = new Map<string, string>();
@@ -473,17 +473,19 @@ export class BridgeNativeProvider implements AgentProvider {
     // what we saw: the `seq` we remember means nothing there. Start live and have Bridge reload,
     // instead of replaying from a number that would hide every new event.
     const replaced =
-      this.lastSeq > 0 &&
+      this.lastSeq !== undefined &&
       ((this.journal !== undefined && described.journal !== this.journal) ||
         described.seq < this.lastSeq);
-    if (replaced) this.lastSeq = 0;
+    if (replaced) this.lastSeq = undefined;
     this.journal = described.journal;
     this.epoch = epochFor(described.journal);
     // After a reconnect, replay everything durable that happened while away.
+    const fromSeq = this.lastSeq ?? described.seq;
+    this.lastSeq = fromSeq;
     const sub = await this.rpc.call<{ reset?: boolean }>('events.subscribe', {
-      fromSeq: this.lastSeq || described.seq,
+      fromSeq,
     });
-    if (sub?.reset) this.lastSeq = 0;
+    if (sub?.reset) this.lastSeq = undefined;
     if (replaced || sub?.reset)
       this.emit({ type: 'sessions.changed', payload: { reason: 'runtime-reset' } });
   }
@@ -508,7 +510,7 @@ export class BridgeNativeProvider implements AgentProvider {
     if (e.seq) {
       // Each durable event once: overlapping subscriptions (a reconnect racing a slow close)
       // replay events already delivered.
-      if (e.seq <= this.lastSeq) return;
+      if (e.seq <= (this.lastSeq ?? 0)) return;
       this.lastSeq = e.seq;
     }
     const base = { sessionId: e.session, ...(e.seq ? { seq: e.seq, epoch: this.epoch } : {}) };
