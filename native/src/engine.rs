@@ -526,8 +526,12 @@ impl Engine {
                 Ok(Outcome::Cancelled) => ("turn.cancelled", json!({})),
                 Err(e) => ("turn.error", json!({ "message": format!("{e:#}") })),
             };
-            let _ = engine.journal.append(&session, kind, data);
-            engine.running.lock().unwrap().remove(&session);
+            {
+                // A caller reacting to the terminal event must see the turn as finished.
+                let mut running = engine.running.lock().unwrap();
+                let _ = engine.journal.append(&session, kind, data);
+                running.remove(&session);
+            }
             // A message that raced with the end of the turn starts a new one.
             if let Ok(events) = engine.journal.session_events(&session) {
                 let last_end = events

@@ -152,6 +152,31 @@ async fn a_cheap_model_handles_routine_steps_and_escalates_on_failure() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_submitted_on_completion_starts_another_turn() {
+    let r = rig("", "");
+    let session = r.engine.journal.create_session("a").unwrap().id;
+    let mut events = r.engine.journal.subscribe();
+    for i in 0..100 {
+        r.engine.submit(&session, &format!("Message {i}")).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let event = events.recv().await.unwrap();
+                if event.kind == "turn.done" {
+                    assert!(
+                        !r.engine.is_running(&session),
+                        "completed message {i} is still active"
+                    );
+                    break;
+                }
+                assert_ne!(event.kind, "turn.error", "{}", event.data);
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no completion for message {i}"));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_parent_fans_out_to_two_children_within_one_budget() {
     let r = rig("[limits]\nturn_tokens = 200000\n", "");
