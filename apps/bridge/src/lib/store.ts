@@ -1,4 +1,6 @@
 import { useActivity } from './activity';
+import { alertFor, showSystemAlert, windowFocused } from './notify';
+import { usePreferences } from './preferences';
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import type {
@@ -462,6 +464,11 @@ export const useBridge = create<BridgeState>((set, get) => ({
         event.type.startsWith('cron.')
       ) {
         const label = get().profiles.find((p) => p.id === get().profile)?.name ?? 'Agent';
+        const alert = alertFor(event, label, {
+          enabled: usePreferences.getState().systemNotify,
+          focused: windowFocused(),
+        });
+        if (alert) showSystemAlert(alert);
         useActivity.getState().push(
           label +
             ({

@@ -1,5 +1,5 @@
 import { useShallow } from 'zustand/react/shallow';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useActivity } from '../lib/activity';
 import { Management } from './Management';
 import { Connections } from './Connections';
@@ -7,6 +7,7 @@ import { AccountSettings } from './AccountSettings';
 import { DesktopUpdate } from './DesktopUpdate';
 import { accents, defaultPreferences, usePreferences, type Accent } from '../lib/preferences';
 import { isMac } from '../lib/platform';
+import { notifyPermission } from '../lib/notify';
 import {
   Activity,
   Brain,
@@ -244,6 +245,7 @@ function Appearance() {
           checked={prefs.notify}
           onChange={(notify) => set({ notify })}
         />
+        <SystemNotifications />
       </Group>
       <div className="s-footer">
         <Button onClick={() => set({ ...defaultPreferences })}>
@@ -251,6 +253,40 @@ function Appearance() {
         </Button>
       </div>
     </>
+  );
+}
+
+/** System notifications: on only once the operating system (or browser) allows them. */
+function SystemNotifications() {
+  const enabled = usePreferences((p) => p.systemNotify);
+  const [note, setNote] = useState<string>();
+  const change = async (on: boolean) => {
+    if (!on) {
+      usePreferences.setState({ systemNotify: false });
+      setNote(undefined);
+      return;
+    }
+    const permission = await notifyPermission(true);
+    usePreferences.setState({ systemNotify: permission === 'granted' });
+    setNote(
+      {
+        granted: undefined,
+        denied: 'Notifications are blocked for Bridge. Allow them in your system settings.',
+        prompt: 'Notifications were not allowed. Turn this on again to be asked.',
+        unsupported: 'This device or browser can’t show notifications from Bridge.',
+      }[permission],
+    );
+  };
+  return (
+    <Toggle
+      label="System notifications"
+      hint={
+        note ??
+        'When Bridge is in the background: finished replies, approvals and errors. Reply text is never shown.'
+      }
+      checked={enabled}
+      onChange={(on) => void change(on)}
+    />
   );
 }
 

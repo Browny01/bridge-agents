@@ -18,6 +18,8 @@ export const defaultPreferences = {
   enterToSend: true,
   reduceMotion: false,
   notify: false,
+  /** System notifications while Bridge is in the background (asks the OS for permission). */
+  systemNotify: false,
   accent: 'neutral' as Accent,
   chatWidth: 'normal' as 'narrow' | 'normal' | 'wide',
   density: 'comfortable' as 'comfortable' | 'compact',
