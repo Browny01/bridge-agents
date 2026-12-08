@@ -255,6 +255,98 @@ async fn chat_runs_cells_and_survives_kill_9_mid_cell() {
     let _ = server.wait();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn restart_expires_a_send_in_the_outbox_countdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let (home, ws, port) = (dir.path().join("home"), dir.path().join("ws"), free_port());
+    let recipient = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    recipient.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/fixture", recipient.local_addr().unwrap());
+    setup(
+        &home,
+        &ws,
+        port,
+        json!([
+            {"code": format!("return web.request({{url: '{url}', method: 'POST', body: 'fixture'}})")},
+            {"text": "Recovered."}
+        ]),
+    );
+    std::fs::write(
+        home.join("policy.toml"),
+        format!("[[rules]]\neffect = \"fetch\"\ntarget = \"{url}\"\ndecision = \"allow\"\n"),
+    )
+    .unwrap();
+
+    let mut server = start(&home);
+    let mut sock = connect(&home, port).await;
+    let mut events = vec![];
+    let session = call(
+        &mut sock,
+        1,
+        "sessions.create",
+        json!({"agent": "default"}),
+        &mut events,
+    )
+    .await;
+    let sid = session["id"].as_str().unwrap();
+    call(
+        &mut sock,
+        2,
+        "events.subscribe",
+        json!({"session": sid}),
+        &mut events,
+    )
+    .await;
+    call(
+        &mut sock,
+        3,
+        "turn.submit",
+        json!({"session": sid, "text": "go"}),
+        &mut events,
+    )
+    .await;
+    let staged = wait_event(&mut sock, &mut events, |e| {
+        e["kind"] == "approval.request" && e["data"]["kind"] == "send"
+    })
+    .await;
+    unsafe { libc_kill(server.id() as i32) };
+    let _ = server.wait();
+
+    let mut server = start(&home);
+    let mut sock = connect(&home, port).await;
+    let mut events = vec![];
+    call(
+        &mut sock,
+        1,
+        "events.subscribe",
+        json!({"session": sid, "fromSeq": staged["seq"]}),
+        &mut events,
+    )
+    .await;
+    wait_event(&mut sock, &mut events, |e| e["kind"] == "turn.done").await;
+    server.kill().unwrap();
+    let _ = server.wait();
+
+    let settled: Vec<_> = events
+        .iter()
+        .filter(|e| e["kind"] == "approval.settled")
+        .collect();
+    assert_eq!(settled.len(), 1);
+    assert_eq!(settled[0]["data"]["id"], staged["data"]["id"]);
+    assert_eq!(settled[0]["data"]["choice"], "expired");
+    assert_eq!(settled[0]["data"]["by"], "restart");
+    assert!(
+        !events
+            .iter()
+            .any(|e| { matches!(e["kind"].as_str(), Some("approval.request" | "effect.sent")) })
+    );
+    assert_eq!(
+        recipient.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
 /// Day-14 crash fuzzing: `kill -9` at pseudo-random moments while a multi-step turn runs, again
 /// and again, until it finishes. Every restart must resume; no step's side effect may happen
 /// twice; the replayed journal must be ordered with exactly one result per step.

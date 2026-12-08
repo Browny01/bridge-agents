@@ -212,3 +212,50 @@ it('survives repeated transport failures while retaining the selected agent and 
   }
   expect(mocks.instances).toHaveLength(26);
 });
+
+it('keeps system alerts off for existing preferences and sends only generic text after opt-in', async () => {
+  localStorage.setItem(
+    'bridge.preferences.v1',
+    JSON.stringify({ state: { notify: true }, version: 2 }),
+  );
+  const shown = vi.fn();
+  vi.stubGlobal('document', {
+    visibilityState: 'hidden',
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  });
+  vi.stubGlobal(
+    'Notification',
+    class {
+      static permission = 'granted';
+      constructor(title: string, options: NotificationOptions) {
+        shown(title, options);
+      }
+    },
+  );
+  const { useBridge } = await import('./store');
+  const { usePreferences } = await import('./preferences');
+  await useBridge.getState().connect(config);
+  const { emit } = mocks.instances[0];
+  const reply = { type: 'message.complete', payload: { text: 'private reply' } };
+
+  expect(usePreferences.getState().systemNotify).toBe(false);
+  emit(reply);
+  expect(shown).not.toHaveBeenCalled();
+
+  usePreferences.setState({ systemNotify: true });
+  emit(reply);
+  emit({ type: 'error', payload: { message: 'private error' } });
+  emit({ type: 'approval.request', payload: { kind: 'send', preview: 'private body' } });
+  expect(shown.mock.calls).toEqual([
+    ['Hermes finished', { body: 'The reply is ready in Bridge.', tag: 'bridge-agent' }],
+    [
+      'Hermes reported an error',
+      { body: 'Open Bridge to see what happened.', tag: 'bridge-agent' },
+    ],
+    [
+      'Hermes is about to send something',
+      { body: 'Open Bridge to send it or undo.', tag: 'bridge-agent' },
+    ],
+  ]);
+});

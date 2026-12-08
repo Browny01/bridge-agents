@@ -437,18 +437,18 @@ fn a_broken_policy_refuses_redirects_and_watches_instead_of_allowing_them() {
     assert_eq!(ok.status(), 200);
     assert!(bridge_native::host::unattended_client(home, "a", "https://example.com/").is_ok());
 
-    // One failing example makes the whole file invalid.
-    std::fs::write(
-        home.join("policy.toml"),
+    for invalid in [
+        "[[rules]\n",
         "[[rules]]\neffect = \"fetch\"\ntarget = \"https://a.com/*\"\ndecision = \"deny\"\nmatch = [\"https://a.com/x/y\"]\n",
-    )
-    .unwrap();
-    let refused = client(home)
-        .get(format!("http://127.0.0.1:{port}/start"))
-        .send();
-    assert!(refused.is_err(), "redirect followed under a broken policy");
-    let err = bridge_native::host::unattended_client(home, "a", "https://example.com/")
-        .expect_err("watch allowed under a broken policy")
-        .to_string();
-    assert!(err.contains("policy.toml"), "{err}");
+    ] {
+        std::fs::write(home.join("policy.toml"), invalid).unwrap();
+        let refused = client(home)
+            .get(format!("http://127.0.0.1:{port}/start"))
+            .send();
+        assert!(refused.is_err(), "redirect followed under a broken policy");
+        let err = bridge_native::host::unattended_client(home, "a", "https://example.com/")
+            .expect_err("watch allowed under a broken policy")
+            .to_string();
+        assert!(err.contains("policy.toml"), "{err}");
+    }
 }

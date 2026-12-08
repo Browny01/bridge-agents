@@ -409,4 +409,42 @@ mod tests {
         let g = Gate::new(ws, &dir.path().join("runtime"));
         assert!(g.write_path("link/x.txt").is_err());
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn protected_stores_are_denied_even_when_the_workspace_contains_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let g = Gate::for_home(home.to_path_buf(), &home.join(".bridge-native"), home);
+        for target in [
+            ".config/gcloud/credentials.db",
+            ".vault-token",
+            ".pgpass",
+            ".openclaw/credentials/fixture.json",
+            ".config/chromium/Default/Cookies",
+            ".bridge-native/policy.toml",
+        ] {
+            let path = home.join(target);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "fixture").unwrap();
+            let alias = home.join("alias");
+            std::os::unix::fs::symlink(&path, &alias).unwrap();
+            for name in [target, "alias"] {
+                assert!(
+                    g.read_path(name)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("protected")
+                );
+                assert!(
+                    g.write_path(name)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("protected")
+                );
+            }
+            std::fs::remove_file(alias).unwrap();
+        }
+        assert!(g.write_path(".config/chromium-notes.txt").is_ok());
+    }
 }
