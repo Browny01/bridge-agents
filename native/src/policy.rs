@@ -196,7 +196,8 @@ approval_minutes = 30
 # writable = ["~/code"]     # extra directories shell commands may write to
 
 # Rules are checked in order; the first match wins. `match` and `not_match` are examples
-# that must hold, so a typo can't silently widen a rule.
+# that must hold, so a typo can't silently widen a rule. Exec rules match the command's text:
+# they steer an honest agent but are not a security boundary (the OS sandbox is).
 #
 # [[rules]]
 # effect = "send"

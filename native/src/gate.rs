@@ -40,6 +40,31 @@ fn default_protected(home: &Path, runtime_home: &Path) -> Vec<PathBuf> {
         ".pypirc",
         ".cargo/credentials",
         ".cargo/credentials.toml",
+        // Added in the 1.0 gate review: more CLI credential stores, other agents' tokens, and
+        // browser profiles (their cookies are live sign-ins to every site).
+        ".config/gcloud",
+        ".config/op",
+        ".vault-token",
+        ".pgpass",
+        ".my.cnf",
+        ".s3cfg",
+        ".boto",
+        ".terraform.d/credentials.tfrc.json",
+        ".config/rclone/rclone.conf",
+        ".wrangler/config",
+        ".config/.wrangler/config",
+        ".fly/config.yml",
+        ".openclaw/credentials",
+        ".openclaw/identity",
+        ".openclaw/openclaw.json",
+        ".mozilla",
+        ".config/google-chrome",
+        ".config/chromium",
+        ".config/BraveSoftware",
+        ".config/microsoft-edge",
+        "Library/Application Support/Google/Chrome",
+        "Library/Application Support/Firefox",
+        "Library/Cookies",
     ]
     .iter()
     .map(|p| real_prefix(&home.join(p)))
@@ -340,6 +365,17 @@ mod tests {
     }
 
     #[test]
+    fn letter_case_counts_only_where_the_file_system_ignores_it() {
+        let insensitive = cfg!(any(target_os = "macos", windows));
+        assert!(under(Path::new("/u/me/.ssh/id"), Path::new("/u/me/.ssh")));
+        assert_eq!(
+            under(Path::new("/u/me/.SSH/id"), Path::new("/u/me/.ssh")),
+            insensitive
+        );
+        assert!(!under(Path::new("/u/me/.sshx"), Path::new("/u/me/.ssh")));
+    }
+
+    #[test]
     fn commands_naming_stores_through_home_variables_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let g = Gate::new(dir.path().to_path_buf(), &dir.path().join("runtime"));
@@ -352,6 +388,13 @@ mod tests {
             assert!(g.command(cmd).is_err(), "{cmd}");
         }
         assert!(g.command("echo $HOME/projects").is_ok());
+        for cmd in [
+            "sqlite3 ~/.config/google-chrome/Default/Cookies .dump",
+            "cat ~/.openclaw/openclaw.json",
+            "cat ~/.config/gcloud/application_default_credentials.json",
+        ] {
+            assert!(g.command(cmd).is_err(), "{cmd}");
+        }
     }
 
     #[test]
