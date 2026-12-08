@@ -90,6 +90,75 @@ Numbers from the integration tests in `native/tests/`, rerun in CI. Tokens are e
 | Routine replay after recording                      | **0** model tokens vs ~900 for the agent run                                                                                                                                       | `tests/routines.rs`            |
 | Prompt-injection page trying to submit data         | Blocked without approval; nothing reached the other site                                                                                                                           | `tests/browser.rs`, `gate.rs`  |
 
+## Arena quick run (day 13)
+
+The quick run is 20 everyday tasks from [`packages/arena/src/tasks.ts`](../../packages/arena/src/tasks.ts): three quick questions, seven file jobs (count, find, rename, edit JSON, create Markdown, make a tar archive), four data jobs on a CSV and a JSON file, two inbox jobs on a fixture mailbox, two calendar jobs on a fixture `.ics` file, two code jobs and one summary. Each task starts from fixture files in a fresh folder and is judged by a fixed check on the final reply and on the folder afterwards, so no model grades another. Every harness is driven through its Bridge adapter (`@bridge/native`, `@bridge/hermes`, and `@bridge/agents` for OpenClaw's OpenAI-compatible endpoint), one task at a time, k = 3 attempts each.
+
+Recorded per run: pass or fail with the reason, final reply, tool steps, wall time, and tokens and dollars where the harness reports them. Bridge Native reports both. OpenClaw's tokens are counted from the `usage` objects in its stream, when it sends them. Hermes reports neither through its gateway, so its tokens show as "not reported" until a logging proxy is added (see above).
+
+### Results
+
+**Not yet run against real models.** The table below is replaced by the live run. Until then, only the dry run has been run: fake Bridge Native, Hermes and OpenClaw servers answer with the reference solutions through the real adapters (180 runs, all passing). That checks the adapters, runner, checks and report end to end. It says nothing about the harnesses themselves.
+
+<!-- arena:results:start -->
+
+No live results yet.
+
+<!-- arena:results:end -->
+
+### Running the Arena
+
+Dry run (no model, no account, no cost; writes `artifacts/arena/` only):
+
+```sh
+BRIDGE_ARENA=mock npm test -- packages/arena/src/run.test.ts
+```
+
+Live run. This sends 60 tasks × k to real harnesses, so **it costs money on a paid model**. A local model (Ollama, LM Studio) costs nothing. It writes `artifacts/arena/<run>.{json,md}` and replaces the results block above.
+
+1. Pick one model and set it everywhere: the Bridge Native agent's model (checked before anything runs), the OpenClaw agent's model in OpenClaw's config, and `BRIDGE_ARENA_HERMES_MODEL`/`BRIDGE_ARENA_HERMES_PROVIDER` if Hermes names it differently.
+2. Give each harness a folder its agent may write to. Bridge Native only writes inside the agent's workspace, so point `BRIDGE_ARENA_NATIVE_WORKDIR` there.
+3. Turn the learner off for the run (`[learner]` in `runtime.toml`), as the fairness rules require.
+4. Run:
+
+```sh
+BRIDGE_ARENA=live \
+BRIDGE_ARENA_MODEL=openrouter/<model> \
+BRIDGE_ARENA_NATIVE_AGENT=arena \
+BRIDGE_ARENA_NATIVE_WORKDIR=~/.bridge-native/agents/arena/workspace \
+BRIDGE_ARENA_HERMES_PROFILE=default \
+BRIDGE_ARENA_OPENCLAW_URL=http://127.0.0.1:18789 \
+BRIDGE_ARENA_OPENCLAW_TOKEN=<gateway token> \
+BRIDGE_ARENA_OPENCLAW_AGENT=main \
+npm test -- packages/arena/src/run.test.ts
+```
+
+| Variable                                 | Default                  | Meaning                                             |
+| ---------------------------------------- | ------------------------ | --------------------------------------------------- |
+| `BRIDGE_ARENA`                           | (off)                    | `mock` or `live`                                    |
+| `BRIDGE_ARENA_MODEL`                     | required for `live`      | The model every harness uses                        |
+| `BRIDGE_ARENA_HARNESSES`                 | `native,hermes,openclaw` | Which harnesses to run                              |
+| `BRIDGE_ARENA_K`                         | `3`                      | Attempts per task                                   |
+| `BRIDGE_ARENA_TASKS`                     | all 20                   | Comma-separated task ids                            |
+| `BRIDGE_ARENA_TIMEOUT_S`                 | `300`                    | Limit per task                                      |
+| `BRIDGE_ARENA_NATIVE_URL`                | `ws://127.0.0.1:9150`    | Bridge Native runtime                               |
+| `BRIDGE_ARENA_NATIVE_HOME`               | `~/.bridge-native`       | Where its `token` is read from                      |
+| `BRIDGE_ARENA_NATIVE_TOKEN`              | from `token`             | Runtime token, instead of the file                  |
+| `BRIDGE_ARENA_NATIVE_AGENT`              | `default`                | Agent id; its model must equal `BRIDGE_ARENA_MODEL` |
+| `BRIDGE_ARENA_NATIVE_WORKDIR`            | a temp folder            | Inside the agent's workspace                        |
+| `BRIDGE_ARENA_HERMES_HOME`               | `~/.hermes`              | Hermes home with `gateway.sock` (local, same user)  |
+| `BRIDGE_ARENA_HERMES_PROFILE`            | `default`                | Hermes profile                                      |
+| `BRIDGE_ARENA_HERMES_MODEL`, `_PROVIDER` | `BRIDGE_ARENA_MODEL`     | Model pinned per conversation                       |
+| `BRIDGE_ARENA_HERMES_WORKDIR`            | a temp folder            |                                                     |
+| `BRIDGE_ARENA_OPENCLAW_URL`              | (skip OpenClaw)          | Gateway origin with `chatCompletions` enabled       |
+| `BRIDGE_ARENA_OPENCLAW_TOKEN`            | none                     | Gateway shared secret                               |
+| `BRIDGE_ARENA_OPENCLAW_AGENT`            | `main`                   | Agent id (`openclaw/<id>`)                          |
+| `BRIDGE_ARENA_OPENCLAW_WORKDIR`          | a temp folder            |                                                     |
+
+Each live run leaves its conversations in Hermes and Bridge Native, and its task folders under the work folders.
+
+The Terminal-Bench smoke subset from the day-13 plan is not part of this harness yet.
+
 ## Rules for fair comparison
 
 - Same model, provider, temperature and maximum output for every harness, where each harness allows it.
