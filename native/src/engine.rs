@@ -707,10 +707,10 @@ impl Engine {
         let mut files = Vec::new();
         if !attachments.is_empty() {
             let agent = self.journal.agent(&s.agent)?;
-            let workspace = Path::new(&agent.workspace);
-            std::fs::create_dir_all(workspace)?;
-            let cp = Checkpoints::new(&self.config.home, &agent.id, workspace)?;
-            let _workspace = cp.lock_workspace(false)?;
+            // No workspace lock: a long shell command in another conversation must not block
+            // the user's upload, and save_upload never replaces an existing file.
+            std::fs::create_dir_all(&agent.workspace)?;
+            let workspace = std::fs::canonicalize(&agent.workspace)?;
             for a in attachments.iter().take(20) {
                 let handle = a["handle"]
                     .as_str()
@@ -722,7 +722,7 @@ impl Engine {
                     .filter(|m| !m.is_empty() && *m != "application/octet-stream")
                     .unwrap_or(crate::files::mime_for(&name))
                     .to_string();
-                let path = crate::files::save_upload(&cp.work_tree, &name, &bytes)?;
+                let path = crate::files::save_upload(&workspace, &name, &bytes)?;
                 let mut f = json!({ "name": name, "mime": mime, "size": bytes.len(), "handle": handle, "path": path });
                 if mime.starts_with("image/")
                     && let Ok(view) = crate::files::view_image(&bytes)

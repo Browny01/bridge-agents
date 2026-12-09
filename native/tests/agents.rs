@@ -885,3 +885,34 @@ async fn a_checkpoint_failure_is_visible_on_the_cell_result() {
         "saved"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uploads_go_through_while_a_shell_command_holds_the_workspace() {
+    use sha2::Digest;
+    let r = rig("", "");
+    let ws = r.home.parent().unwrap().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    // What a running sh()/py() in another conversation of this agent holds.
+    let key = hex::encode(sha2::Sha256::digest(
+        ws.canonicalize().unwrap().as_os_str().as_encoded_bytes(),
+    ));
+    let dir = r.home.join("session-locks");
+    std::fs::create_dir_all(&dir).unwrap();
+    let held = std::fs::File::create(dir.join(format!("workspace-{key}"))).unwrap();
+    held.lock_shared().unwrap();
+    r.script(json!([{ "text": "got it" }]));
+    let handle = r.engine.journal.put_blob(b"hello", "upload").unwrap();
+    let session = r.engine.journal.create_session("a").unwrap().id;
+    r.engine
+        .submit_with(
+            &session,
+            "see attached",
+            &[json!({ "handle": handle, "name": "note.txt" })],
+        )
+        .expect("an upload doesn't wait for another conversation's shell command");
+    assert_eq!(
+        std::fs::read_to_string(ws.join("uploads/note.txt")).unwrap(),
+        "hello"
+    );
+    drop(held);
+}
