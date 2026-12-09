@@ -723,9 +723,19 @@ mod tests {
 
         std::fs::remove_file(&path).unwrap();
         let install = tempfile::tempdir().unwrap();
-        let muse = fake_bin(install.path(), "muse");
+        let alias = dir.path().join("install");
+        std::os::unix::fs::symlink(install.path(), &alias).unwrap();
+        let muse = fake_bin(&alias, "muse");
         std::os::unix::fs::symlink(&muse, &path).unwrap();
-        assert_eq!(resolve_binary(agent, path.to_str(), None).unwrap(), muse);
+        let canonical = std::fs::canonicalize(muse).unwrap();
+        assert_eq!(
+            resolve_binary(agent, path.to_str(), None).unwrap(),
+            canonical
+        );
+        assert_eq!(
+            resolve_binary(agent, None, Some(dir.path().as_os_str())).unwrap(),
+            canonical
+        );
     }
 
     #[test]
