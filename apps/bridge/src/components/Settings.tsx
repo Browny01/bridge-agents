@@ -1,5 +1,5 @@
 import { useShallow } from 'zustand/react/shallow';
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useActivity } from '../lib/activity';
 import { Management } from './Management';
 import { Connections } from './Connections';
@@ -10,7 +10,10 @@ import { isMac } from '../lib/platform';
 import { notifyPermission } from '../lib/notify';
 import {
   Activity,
+  ArrowLeft,
   Brain,
+  ChevronLeft,
+  ChevronRight,
   Clock3,
   Gauge,
   ScrollText,
@@ -24,41 +27,66 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import { Button, IconButton } from '@bridge/ui';
+import { Badge, Button, IconButton, ListItem, SearchField } from '@bridge/ui';
 import { useBridge } from '../lib/store';
+import { restoreSettingsFocus } from '../lib/settingsFocus';
 import { BridgeMark } from './Brand';
 import { usePeers } from '../lib/peers';
 import { Group, Kbd, Row, Segmented, Slider, Swatch, Toggle } from './settings-ui';
 
-const sections: { heading: string; items: [string, string, LucideIcon][] }[] = [
+/**
+ * Settings navigation, grouped like a system settings window. The optional fourth entry holds
+ * extra words the sidebar search matches.
+ */
+const sections: { heading: string; items: [string, string, LucideIcon, string?][] }[] = [
   {
-    heading: 'General',
+    heading: 'Personal',
     items: [
-      ['connections', 'Connections', Server],
-      ['appearance', 'Appearance', Palette],
-      ['account', 'Bridge Account', ShieldCheck],
+      ['account', 'Bridge Account', ShieldCheck, 'sync sign in login profile devices'],
+      [
+        'appearance',
+        'Appearance',
+        Palette,
+        'theme dark light system accent colour color font size width bubbles chat notifications motion',
+      ],
+      ['shortcuts', 'Shortcuts', Keyboard, 'keyboard keys hotkeys'],
     ],
   },
   {
-    heading: 'Agent',
+    heading: 'Agents',
     items: [
-      ['capabilities', 'Skills & tools', Sparkles],
-      ['mcp', 'MCP servers', Plug],
-      ['memory', 'Memory', Brain],
-      ['tasks', 'Routines & tasks', Clock3],
+      ['connections', 'Connections', Server, 'hermes gateway platform host connect'],
+      ['capabilities', 'Skills & tools', Sparkles, 'toolsets abilities'],
+      ['mcp', 'MCP servers', Plug, 'plugins integrations'],
+      ['memory', 'Memory', Brain, 'remember notes'],
+      ['tasks', 'Routines & tasks', Clock3, 'schedule cron jobs'],
     ],
   },
   {
-    heading: 'System',
+    heading: 'Workspace',
     items: [
-      ['usage', 'Usage', Gauge],
-      ['logs', 'Diagnostics', ScrollText],
-      ['activity', 'Activity', Activity],
-      ['shortcuts', 'Shortcuts', Keyboard],
-      ['about', 'About Bridge', CircleHelp],
+      ['usage', 'Usage', Gauge, 'plan billing credits limits'],
+      ['activity', 'Activity', Activity, 'events alerts'],
+      ['logs', 'Diagnostics', ScrollText, 'logs debug'],
+      ['about', 'About Bridge', CircleHelp, 'version update privacy'],
     ],
   },
 ];
+
+/** Sections whose label, group or keywords contain every word of the query. */
+function filterSections(query: string) {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return sections;
+  return sections
+    .map((group) => ({
+      ...group,
+      items: group.items.filter(([, label, , keywords = '']) => {
+        const haystack = `${group.heading} ${label} ${keywords}`.toLowerCase();
+        return words.every((word) => haystack.includes(word));
+      }),
+    }))
+    .filter((group) => group.items.length);
+}
 
 function ThemeCard({
   theme,
@@ -94,7 +122,7 @@ function Appearance() {
     (s.theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
   return (
     <>
-      <h2>Appearance & behavior</h2>
+      <h2>Appearance</h2>
       <p className="s-lead">Choose how Bridge looks and feels on this device.</p>
       <Group title="Theme">
         <div className="theme-grid">
@@ -302,9 +330,9 @@ function Shortcuts() {
   ];
   return (
     <>
-      <h2>Keyboard shortcuts</h2>
+      <h2>Shortcuts</h2>
       <p className="s-lead">Move around Bridge without leaving the keyboard.</p>
-      <Group>
+      <Group title="Keyboard">
         {rows.map(([label, keys]) => (
           <Row key={label} title={label}>
             <span className="keys">
@@ -319,54 +347,232 @@ function Shortcuts() {
   );
 }
 
+function ActivitySection() {
+  const activity = useActivity((state) => state.items);
+  return (
+    <>
+      <h2>Activity</h2>
+      <p className="s-lead">
+        Recent events from this connection. Approval requests remain in their conversations.
+      </p>
+      <Group title="Recent events">
+        {activity.map((item) => (
+          <Row key={item.id} title={item.title}>
+            <time>{new Date(item.at).toLocaleTimeString()}</time>
+          </Row>
+        ))}
+        {!activity.length && <p className="s-row s-empty">No recent events.</p>}
+      </Group>
+    </>
+  );
+}
+
+function About() {
+  return (
+    <>
+      <div className="about-hero">
+        <BridgeMark />
+        <div>
+          <h2>About Bridge</h2>
+          <p>An independent, open-source workspace for your AI agents.</p>
+        </div>
+      </div>
+      <DesktopUpdate />
+      <Group title="Support">
+        <Row
+          title="Hermes chat & Agent Screen"
+          hint="Management features depend on the connected Hermes version."
+        >
+          <Badge tone="success">Supported</Badge>
+        </Row>
+        <Row title="Voice & native mobile extras" hint="Planned for a later release.">
+          <Badge>Later</Badge>
+        </Row>
+      </Group>
+      <Group title="Privacy">
+        <Row
+          title="No telemetry"
+          hint="Conversations stay on your Hermes gateway. Optional Bridge Accounts can sync your appearance preferences."
+        >
+          <ShieldCheck size={18} aria-hidden="true" />
+        </Row>
+      </Group>
+    </>
+  );
+}
+
+/** Esc closes Settings unless a field, dialog or menu should handle the key itself. */
+function closesOnEscape(e: KeyboardEvent<HTMLElement>) {
+  if (e.key !== 'Escape') return false;
+  const target = e.target as HTMLElement;
+  if (target.closest('[role="dialog"], [role="menu"], [role="listbox"]')) return false;
+  if (
+    document.querySelector('[role="dialog"][data-state="open"], [role="menu"][data-state="open"]')
+  )
+    return false;
+  if (target.isContentEditable) return false;
+  const field = target.closest('input, textarea, select') as HTMLInputElement | null;
+  // The settings search clears itself first (and prevents default); empty, Esc leaves Settings.
+  if (field) return field.type === 'search' && !field.value && !e.defaultPrevented;
+  // Outside fields, e.defaultPrevented is not a reason to stay: a Radix tooltip that is still
+  // animating closed keeps its layer mounted and marks every Esc as handled.
+  return true;
+}
+
 export function Settings() {
   const s = useBridge(
-    useShallow((state) => {
-      const { conversations, ...rest } = state;
-      void conversations;
-      return rest;
-    }),
+    useShallow((state) => ({
+      settings: state.settings,
+      settingsSection: state.settingsSection,
+      settingsList: state.settingsList,
+      profile: state.profile,
+    })),
   );
   const tab = s.settingsSection ?? 'connections';
-  const setTab = (tab: string) => useBridge.setState({ settingsSection: tab });
-  const activity = useActivity((state) => state.items);
+  const root = useRef<HTMLElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
+  const back = useRef<HTMLButtonElement>(null);
   const nav = useRef<HTMLElement>(null);
-  useEffect(() => {
-    // On phones the section list scrolls sideways; keep the active pill in view.
-    nav.current
-      ?.querySelector('[aria-current="page"]')
-      ?.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
-  }, [tab, s.settings]);
+  const sidebar = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const listScroll = useRef(0);
+  const shown = useRef<{ open: boolean; list: boolean; tab: string }>(undefined);
+  const [query, setQuery] = useState('');
+  const visible = filterSections(query);
+  const setTab = (tab: string) => {
+    // Phones hide the list while a page is open (display: none drops its scroll position).
+    listScroll.current = sidebar.current?.scrollTop ?? 0;
+    useBridge.setState({ settingsSection: tab, settingsList: false });
+  };
+  const showList = () => useBridge.setState({ settingsList: true });
+  const close = () => {
+    useBridge.setState({ settings: false });
+    // Settings hid the control that opened it; focus it again once the app is back.
+    requestAnimationFrame(restoreSettingsFocus);
+  };
+  /** The visible heading of what Settings shows: the phone list title or the page title. */
+  const focusHeading = (list: boolean) => {
+    const heading = list
+      ? title.current
+      : root.current?.querySelector<HTMLElement>('.settings-content h2');
+    if (!heading) return;
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+  };
+  const phone = () => !matchMedia('(min-width: 760px)').matches;
+  useLayoutEffect(() => {
+    const before = shown.current;
+    shown.current = { open: s.settings, list: s.settingsList, tab };
+    if (!s.settings) return;
+    if (!before?.open) {
+      // Entering Settings (any path, including menus and deep links) moves focus inside it, so
+      // Esc and the keyboard work at once. Overlays that opened Settings are told not to restore
+      // focus (keepSettingsFocus); if one still drops it on <body>, take it back.
+      const list = phone() && s.settingsList;
+      focusHeading(list);
+      const reclaim = () => {
+        const active = document.activeElement;
+        if (useBridge.getState().settings && (!active || active === document.body))
+          focusHeading(phone() && useBridge.getState().settingsList);
+      };
+      requestAnimationFrame(reclaim);
+      const timer = setTimeout(reclaim, 300);
+      return () => clearTimeout(timer);
+    }
+    if (before.list === s.settingsList && before.tab === tab) return;
+    // A new section or view starts at the top instead of the previous page's scroll position.
+    if (body.current) body.current.scrollTop = 0;
+    // Phones swap between the section list and a section page, which hides whatever had focus
+    // (a row, the back button, the search). Move focus with the view. On desktop both stay
+    // visible: the back button is hidden, so focus() on it is a no-op and focus stays put.
+    if (s.settingsList) {
+      if (!phone()) return;
+      if (sidebar.current) sidebar.current.scrollTop = listScroll.current;
+      const row = nav.current?.querySelector<HTMLElement>('[aria-current="page"]');
+      // The active row may be filtered out by the search; then the list title takes focus.
+      if (row) row.focus({ preventScroll: true });
+      else focusHeading(true);
+    } else back.current?.focus();
+  }, [s.settings, s.settingsList, tab]);
   if (!s.settings) return null;
   return (
-    <section className="settings-page" aria-label="Settings page">
-      <header className="settings-top" data-tauri-drag-region>
-        <h1>Settings</h1>
-        <IconButton label="Close settings" onClick={() => useBridge.setState({ settings: false })}>
-          <X size={18} />
-        </IconButton>
-      </header>
-      <p className="sr-only">Manage agent connections, appearance, and Bridge information.</p>
-      <div className="settings-layout">
-        <nav aria-label="Settings" ref={nav}>
-          {sections.map((group) => (
-            <div className="settings-nav-group" key={group.heading}>
-              <span className="settings-nav-label">{group.heading}</span>
-              {group.items.map(([key, label, Icon]) => (
-                <button
-                  key={key}
-                  className={tab === key ? 'selected' : ''}
-                  aria-current={tab === key ? 'page' : undefined}
-                  onClick={() => setTab(key)}
-                >
-                  <Icon size={18} />
-                  {label}
-                </button>
-              ))}
-            </div>
-          ))}
-        </nav>
-        <div className="settings-body">
+    <section
+      ref={root}
+      className="settings-page"
+      aria-label="Settings page"
+      data-view={s.settingsList ? 'list' : 'page'}
+      onKeyDown={(e) => {
+        if (!closesOnEscape(e)) return;
+        e.preventDefault();
+        close();
+      }}
+    >
+      <div className="settings-frame">
+        <div className="settings-sidebar" ref={sidebar}>
+          <div className="settings-sidebar-top" data-tauri-drag-region>
+            <button type="button" className="settings-back-app" onClick={close}>
+              <ArrowLeft size={16} aria-hidden="true" />
+              Back to app
+            </button>
+          </div>
+          <h1 className="settings-title" ref={title}>
+            Settings
+          </h1>
+          <SearchField
+            className="settings-search"
+            label="Search settings"
+            placeholder="Search settings..."
+            value={query}
+            onValueChange={setQuery}
+            onKeyDown={(e) => {
+              const first = visible[0]?.items[0];
+              if (e.key !== 'Enter' || !first) return;
+              // Focus moves to the page's back button on phones; stop this Enter from pressing it.
+              e.preventDefault();
+              setTab(first[0]);
+            }}
+          />
+          <nav aria-label="Settings" ref={nav}>
+            {visible.map((group) => (
+              <div className="settings-nav-group" key={group.heading}>
+                <span className="settings-nav-label">{group.heading}</span>
+                {group.items.map(([key, label, Icon]) => (
+                  <ListItem
+                    key={key}
+                    selected={tab === key}
+                    aria-current={tab === key ? 'page' : undefined}
+                    icon={<Icon size={18} strokeWidth={1.5} aria-hidden="true" />}
+                    trailing={<ChevronRight size={16} aria-hidden="true" />}
+                    onClick={() => setTab(key)}
+                  >
+                    {label}
+                  </ListItem>
+                ))}
+              </div>
+            ))}
+            {!visible.length && (
+              <p className="settings-nav-empty" role="status">
+                No settings match “{query.trim()}”.
+              </p>
+            )}
+          </nav>
+        </div>
+        <div className="settings-body" ref={body}>
+          <header className="settings-top" data-tauri-drag-region>
+            <button
+              ref={back}
+              type="button"
+              className="settings-list-back"
+              aria-label="All settings"
+              onClick={showList}
+            >
+              <ChevronLeft size={20} aria-hidden="true" />
+              Settings
+            </button>
+            <IconButton label="Close settings" onClick={close}>
+              <X size={18} />
+            </IconButton>
+          </header>
           <div className="settings-content" key={tab}>
             {tab === 'connections' ? (
               <Connections />
@@ -377,50 +583,11 @@ export function Settings() {
             ) : tab === 'shortcuts' ? (
               <Shortcuts />
             ) : tab === 'activity' ? (
-              <section>
-                <h2>Agent activity</h2>
-                <p className="s-lead">
-                  Recent events from this connection. Approval requests remain in their
-                  conversations.
-                </p>
-                {activity.map((item) => (
-                  <div className="management-row" key={item.id}>
-                    <time>{new Date(item.at).toLocaleTimeString()}</time>
-                    <strong>{item.title}</strong>
-                  </div>
-                ))}
-                {!activity.length && <p className="muted">No recent events.</p>}
-              </section>
-            ) : tab !== 'about' ? (
-              <Management key={`${s.profile}:${tab}`} section={tab} />
+              <ActivitySection />
+            ) : tab === 'about' ? (
+              <About />
             ) : (
-              <>
-                <div className="about-hero">
-                  <BridgeMark />
-                  <div>
-                    <h2>Bridge</h2>
-                    <p>An independent, open-source workspace for your AI agents.</p>
-                  </div>
-                </div>
-                <DesktopUpdate />
-                <Group>
-                  <Row
-                    title="Hermes chat & Agent Screen"
-                    hint="Management features depend on the connected Hermes version."
-                  >
-                    <span className="pill">Supported</span>
-                  </Row>
-                  <Row title="Voice & native mobile extras" hint="Planned for a later release.">
-                    <span className="pill pill-muted">Later</span>
-                  </Row>
-                  <Row
-                    title="Privacy"
-                    hint="No telemetry. Conversations stay on your Hermes gateway. Optional Bridge Accounts can sync your appearance preferences."
-                  >
-                    <ShieldCheck size={18} />
-                  </Row>
-                </Group>
-              </>
+              <Management key={`${s.profile}:${tab}`} section={tab} />
             )}
           </div>
         </div>

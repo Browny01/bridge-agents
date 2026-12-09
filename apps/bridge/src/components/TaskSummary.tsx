@@ -121,7 +121,9 @@ export function TaskSummary() {
         </Button>
         <Button
           variant="ghost"
-          onClick={() => useBridge.setState({ settings: true, settingsSection: 'tasks' })}
+          onClick={() =>
+            useBridge.setState({ settings: true, settingsSection: 'tasks', settingsList: false })
+          }
         >
           Manage routines
         </Button>

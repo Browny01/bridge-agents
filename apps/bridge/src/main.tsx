@@ -18,6 +18,10 @@ window.addEventListener('online', () => {
 });
 import './styles.css';
 import './polish.css';
+// Design system: tokens and primitives, then the redesign layer over the older stylesheets.
+import '@bridge/ui/tokens.css';
+import '@bridge/ui/styles.css';
+import './redesign.css';
 class ErrorBoundary extends React.Component<React.PropsWithChildren, { error: boolean }> {
   state = { error: false };
   static getDerivedStateFromError() {

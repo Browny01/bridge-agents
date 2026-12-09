@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { settingsSection } from './native-fixture';
 
 async function bots(page: Page) {
   // Test-only data injected into the real UI; no fixture content is bundled with Bridge.
@@ -135,11 +136,11 @@ test('Bridge onboarding, settings, theme, and honest browser connection state', 
   await expect(page.getByRole('heading', { name: 'Welcome to Bridge' })).toBeVisible();
   await page.locator('.welcome').getByRole('button', { name: 'Connect your first agent' }).click();
   await expect(page.getByText('You’re in the browser preview.')).toBeVisible();
-  await page.getByRole('button', { name: 'Appearance', exact: true }).click();
+  await settingsSection(page, 'Appearance');
   await page.getByRole('button', { name: 'Light', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await page.getByRole('button', { name: 'Dark', exact: true }).click();
-  await page.getByRole('button', { name: 'Connections', exact: true }).click();
+  await settingsSection(page, 'Connections');
   await page.getByRole('button', { name: 'Connect local Hermes' }).click();
   await expect(
     page.getByRole('alert').filter({ hasText: 'Open Bridge with npm run tauri dev' }).first(),
@@ -393,14 +394,14 @@ test('settings are a page with saved scaling and streaming preferences', async (
     .click();
   await expect(page.getByRole('region', { name: 'Settings page' })).toBeVisible();
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Appearance', exact: true }).click();
+  await settingsSection(page, 'Appearance');
   await page.getByRole('checkbox', { name: 'Stream response text', exact: true }).uncheck();
   await page.getByRole('slider', { name: 'Interface size', exact: true }).fill('1.1');
   await page.reload();
   await page.evaluate(async () => {
     const path = '/src/lib/store.ts';
     const { useBridge } = await import(path);
-    useBridge.setState({ settings: true, settingsSection: 'appearance' });
+    useBridge.setState({ settings: true, settingsSection: 'appearance', settingsList: false });
   });
   await expect(
     page.getByRole('checkbox', { name: 'Stream response text', exact: true }),
@@ -416,7 +417,7 @@ test('appearance settings apply accent, width and flat-message modes live', asyn
   await page.evaluate(async () => {
     const path = '/src/lib/store.ts';
     const { useBridge } = await import(path);
-    useBridge.setState({ settings: true, settingsSection: 'appearance' });
+    useBridge.setState({ settings: true, settingsSection: 'appearance', settingsList: false });
   });
   await page.getByRole('button', { name: 'Violet', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-accent', 'violet');
@@ -501,7 +502,10 @@ test('floating menus stay anchored at every interface scale', async ({ page }, i
     const a = await page.locator('.composer-plus').boundingBox(),
       b = await menu.boundingBox();
     expect(Math.abs(b!.y + b!.height - a!.y)).toBeLessThan(20);
-    expect(Math.abs(b!.x - a!.x)).toBeLessThan(35);
+    // The menu opens over its button (shifted inward near the screen edge).
+    expect(b!.x).toBeLessThan(a!.x + a!.width);
+    expect(b!.x + b!.width).toBeGreaterThan(a!.x);
+    expect(b!.x + b!.width).toBeLessThanOrEqual(page.viewportSize()!.width + 1);
     await page.keyboard.press('Escape');
     const headerTrigger = page.locator('[aria-label="Conversation options"]');
     await headerTrigger.click();
@@ -516,9 +520,9 @@ test('floating menus stay anchored at every interface scale', async ({ page }, i
   }
   if (info.project.name === 'desktop') {
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    await page.getByRole('button', { name: 'Appearance', exact: true }).click();
+    await settingsSection(page, 'Appearance');
     const nav = page.getByRole('navigation', { name: 'Settings', exact: true });
-    await expect(nav.locator('button svg')).toHaveCount(await nav.getByRole('button').count());
+    await expect(nav.locator('button > svg')).toHaveCount(await nav.getByRole('button').count());
     await page.screenshot({ path: 'test-results/settings-redesign.png' });
   }
 });
@@ -655,7 +659,7 @@ test('tool activity defaults hidden and explicit changes persist', async ({ page
   if (info.project.name === 'mobile')
     await page.getByRole('button', { name: 'Show agents' }).click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await page.getByRole('button', { name: 'Appearance', exact: true }).click();
+  await settingsSection(page, 'Appearance');
   await page.getByLabel('Show tool activity in chats').check();
   await page.getByRole('button', { name: 'Close settings' }).click();
   await expect(page.locator('.tool-result')).toHaveCount(1);
@@ -901,7 +905,7 @@ test('sidebar formatting and focused routine/MCP editors', async ({ page }, info
   await expect(page.locator('.bot-preview strong').first()).toHaveText('Ready');
   await expect(page.locator('.bot-preview em').first()).toHaveText('notes');
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await page.getByRole('button', { name: 'Routines & tasks', exact: true }).click();
+  await settingsSection(page, 'Routines & tasks');
   await page.getByRole('button', { name: 'Create routine', exact: true }).click();
   const routine = page.getByRole('dialog', { name: 'Create routine' });
   await routine.getByLabel('Name', { exact: true }).fill('Daily notes');
@@ -911,7 +915,7 @@ test('sidebar formatting and focused routine/MCP editors', async ({ page }, info
   await routine.getByRole('button', { name: 'Create routine', exact: true }).click();
   await expect(routine).not.toBeVisible();
   await expect(page.locator('.task-row')).toContainText('Daily notes');
-  await page.getByRole('button', { name: 'MCP servers', exact: true }).click();
+  await settingsSection(page, 'MCP servers');
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
   const editor = page.getByRole('dialog', { name: 'Edit notes' });
   await editor.getByLabel('New API key or bearer token').fill('test-key');
@@ -1116,7 +1120,7 @@ test('connections offer agent platforms with setup guidance', async ({ page }) =
   await page.evaluate(async () => {
     const path = '/src/lib/store.ts';
     const { useBridge } = await import(path);
-    useBridge.setState({ settings: true, settingsSection: 'connections' });
+    useBridge.setState({ settings: true, settingsSection: 'connections', settingsList: false });
   });
   await expect(page.getByRole('button', { name: 'Add OpenClaw' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Add A2A agent' })).toBeVisible();

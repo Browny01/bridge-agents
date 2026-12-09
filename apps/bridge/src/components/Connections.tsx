@@ -1,7 +1,6 @@
-import { useState, type FormEvent } from 'react';
+import { Fragment, useState, type FormEvent } from 'react';
 import {
   Bot,
-  ChevronRight,
   Cloud,
   Code,
   ExternalLink,
@@ -15,7 +14,7 @@ import {
   Inbox,
   type LucideIcon,
 } from 'lucide-react';
-import { Button, IconButton } from '@bridge/ui';
+import { Badge, Button, IconButton } from '@bridge/ui';
 import { validateEndpoint, type ConnectionConfig } from '@bridge/core';
 import {
   AgentLinkProvider,
@@ -28,6 +27,7 @@ import { useBridge } from '../lib/store';
 import { nativeAvailable } from '../lib/native';
 import { acpUnavailable } from '../lib/acp-transport';
 import { AgentLinkSetup } from './AgentLinkSetup';
+import { Group } from './settings-ui';
 
 const icons: Record<string, LucideIcon> = {
   'bridge-native': Sparkles,
@@ -140,6 +140,133 @@ export function Connections() {
     });
   }
   const label = (c: ConnectionConfig) => platformFor(c)?.name ?? 'Agent';
+  const form = platform?.provider && (
+    <div className="s-row-expand">
+      <form className="connection-form" onSubmit={(e) => void submit(e)}>
+        <div className="platform-form-head">
+          <strong>{platform.name}</strong>
+          {platform.docs && (
+            <a href={platform.docs} target="_blank" rel="noreferrer noopener">
+              Docs <ExternalLink size={12} />
+            </a>
+          )}
+        </div>
+        {!!platform.setup?.length && (
+          <ol className="platform-steps">
+            {platform.setup.map((step) => (
+              <li key={step}>{step}</li>
+            ))}
+          </ol>
+        )}
+        {platform.note && <div className="notice">{platform.note}</div>}
+        <label>
+          Connection name
+          <input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} required />
+        </label>
+        {platform.provider === 'acp' && (
+          <>
+            <label>
+              Project folder
+              <input
+                value={cwd}
+                onChange={(e) => setCwd(e.target.value)}
+                placeholder="/home/you/projects/my-app"
+                required
+                autoComplete="off"
+              />
+            </label>
+            <label>
+              Program path (optional)
+              <input
+                value={command}
+                onChange={(e) => setCommand(e.target.value)}
+                placeholder="Leave blank to find muse on PATH, or enter its full path"
+                autoComplete="off"
+              />
+            </label>
+          </>
+        )}
+        {platform.provider !== 'acp' && (
+          <label>
+            {platform.provider === 'hermes'
+              ? 'Gateway origin'
+              : platform.provider === 'link'
+                ? 'Bridge Native address'
+                : 'Address'}
+            <input
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              placeholder={
+                platform.provider === 'hermes'
+                  ? 'https://hermes.example.com'
+                  : platform.provider === 'a2a'
+                    ? 'https://agent.example.com'
+                    : platform.provider === 'link'
+                      ? 'Bridge Native address, such as http://127.0.0.1:9150'
+                      : 'https://host.example.com/v1'
+              }
+              required
+              type="url"
+            />
+          </label>
+        )}
+        {platform.auth !== 'none' && (
+          <label>
+            {platform.authLabel ?? 'Session token'}
+            <input
+              type="password"
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              placeholder={
+                platform.auth === 'optional'
+                  ? 'Leave blank if the server needs no key'
+                  : 'Enter a token, or leave blank to use a saved one'
+              }
+              autoComplete="off"
+            />
+          </label>
+        )}
+        {platform.provider === 'openai' && (
+          <label>
+            Model (optional)
+            <input
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+              placeholder="Only if the server cannot list its models"
+            />
+          </label>
+        )}
+        {platform.auth !== 'none' && (
+          <label className="checkbox-label">
+            <input
+              type="checkbox"
+              checked={remember}
+              onChange={(e) => setRemember(e.target.checked)}
+            />
+            Remember in the system credential store
+          </label>
+        )}
+        {error && (
+          <div className="notice error" role="alert">
+            {error}
+          </div>
+        )}
+        <div className="form-actions">
+          <Button variant="primary" type="submit" disabled={s.status === 'connecting'}>
+            {s.status === 'connecting'
+              ? 'Connecting…'
+              : platform.provider === 'hermes'
+                ? 'Connect to Hermes'
+                : `Connect ${platform.name}`}
+          </Button>
+          <Button variant="ghost" type="button" onClick={() => pick(undefined)}>
+            Cancel
+          </Button>
+        </div>
+      </form>
+    </div>
+  );
+  const busy = s.status === 'connecting';
   return (
     <>
       <h2>Connections</h2>
@@ -152,254 +279,154 @@ export function Connections() {
           You’re in the browser preview. Launch the Tauri app to use secure connections.
         </div>
       )}
-      <button
-        className="connection-choice"
-        disabled={s.status === 'connecting'}
-        onClick={() => void local()}
-      >
-        <span className="connection-icon">
-          <Laptop size={22} />
-        </span>
-        <span>
-          <strong>Connect local Hermes</strong>
-          <small>Use the running gateway on this computer</small>
-        </span>
-        <ChevronRight size={18} />
-      </button>
-      {nativeAvailable && (
-        <button
-          className="connection-choice"
-          disabled={s.status === 'connecting'}
-          onClick={() => void localNative()}
-        >
-          <span className="connection-icon">
-            <Laptop size={22} />
-          </span>
-          <span>
-            <strong>Connect local Bridge Native</strong>
-            <small>Use the Bridge Native service on this computer</small>
-          </span>
-          <ChevronRight size={18} />
-        </button>
+      {s.connections.length > 0 && (
+        <Group title="Saved connections">
+          {s.connections.map((c) => {
+            const live =
+              (s.connectionId === c.id && s.status === 'connected') ||
+              Boolean(s.backgroundProfiles[c.id]);
+            const Icon = icons[platformFor(c)?.id ?? ''] ?? Radio;
+            return (
+              <Fragment key={c.id}>
+                <div className="s-row connection-row" data-live={live}>
+                  <span className="s-row-icon">
+                    <Icon size={18} strokeWidth={1.5} aria-hidden="true" />
+                  </span>
+                  <div className="s-row-copy">
+                    <span>{c.name}</span>
+                    <small>
+                      {label(c)} ·{' '}
+                      {c.local
+                        ? c.provider === 'native'
+                          ? 'This computer'
+                          : 'Local gateway'
+                        : c.provider === 'acp'
+                          ? (c.cwd ?? '')
+                          : c.url + (c.path ?? '')}
+                    </small>
+                  </div>
+                  <div className="s-row-control">
+                    {live && <Badge tone="success">Connected</Badge>}
+                    {live ? (
+                      <Button variant="ghost" onClick={() => s.disconnect(c.id)}>
+                        Disconnect
+                      </Button>
+                    ) : (
+                      <Button variant="ghost" onClick={() => void s.connect(c)}>
+                        Connect
+                      </Button>
+                    )}
+                    {!c.local && (
+                      <Button variant="ghost" onClick={() => pick(platformFor(c), c)}>
+                        Edit
+                      </Button>
+                    )}
+                    <IconButton
+                      label={`Remove ${c.name}`}
+                      onClick={() => void s.remove(c.id).catch((e) => setError(String(e)))}
+                    >
+                      <Trash2 size={15} />
+                    </IconButton>
+                  </div>
+                </div>
+                {editing === c.id && form}
+              </Fragment>
+            );
+          })}
+        </Group>
       )}
-      {s.connections.map((c) => {
-        const live =
-          (s.connectionId === c.id && s.status === 'connected') ||
-          Boolean(s.backgroundProfiles[c.id]);
-        return (
-          <div className="saved-connection" key={c.id} data-live={live}>
-            <Radio size={18} />
-            <span>
-              <strong>{c.name}</strong>
-              <small>
-                {label(c)} ·{' '}
-                {c.local
-                  ? c.provider === 'native'
-                    ? 'This computer'
-                    : 'Local gateway'
-                  : c.provider === 'acp'
-                    ? (c.cwd ?? '')
-                    : c.url + (c.path ?? '')}
-                {s.backgroundProfiles[c.id] ? ' · Connected' : ''}
-              </small>
+      {s.status === 'connected' && s.provider instanceof AgentLinkProvider && (
+        <Group title="Agent Link">
+          <AgentLinkSetup provider={s.provider} />
+        </Group>
+      )}
+      <Group title="This computer">
+        <div className="s-row">
+          <span className="s-row-icon">
+            <Laptop size={18} strokeWidth={1.5} aria-hidden="true" />
+          </span>
+          <div className="s-row-copy">
+            <span>Local Hermes</span>
+            <small>Use the running gateway on this computer</small>
+          </div>
+          <div className="s-row-control">
+            <Button aria-label="Connect local Hermes" disabled={busy} onClick={() => void local()}>
+              Connect
+            </Button>
+          </div>
+        </div>
+        {nativeAvailable && (
+          <div className="s-row">
+            <span className="s-row-icon">
+              <Sparkles size={18} strokeWidth={1.5} aria-hidden="true" />
             </span>
-            {live ? (
-              <Button variant="ghost" onClick={() => s.disconnect(c.id)}>
-                Disconnect
-              </Button>
-            ) : (
-              <Button variant="ghost" onClick={() => void s.connect(c)}>
+            <div className="s-row-copy">
+              <span>Bridge Native</span>
+              <small>Use the Bridge Native service on this computer</small>
+            </div>
+            <div className="s-row-control">
+              <Button
+                aria-label="Connect local Bridge Native"
+                disabled={busy}
+                onClick={() => void localNative()}
+              >
                 Connect
               </Button>
-            )}
-            {!c.local && (
-              <Button variant="ghost" onClick={() => pick(platformFor(c), c)}>
-                Edit
-              </Button>
-            )}
-            <IconButton
-              label={`Remove ${c.name}`}
-              onClick={() => void s.remove(c.id).catch((e) => setError(String(e)))}
-            >
-              <Trash2 size={15} />
-            </IconButton>
+            </div>
           </div>
-        );
-      })}
-
-      {s.status === 'connected' && s.provider instanceof AgentLinkProvider && (
-        <AgentLinkSetup provider={s.provider} />
-      )}
-
-      <h3 className="platform-heading">Add an agent platform</h3>
-      <div className="platform-grid">
+        )}
+      </Group>
+      <Group title="Add an agent platform">
         {platforms.map((p) => {
           const Icon = icons[p.id] ?? Bot;
           const unavailable = p.desktopOnly && acpUnavailable() ? p.desktopOnly : undefined;
           const available = !!p.provider && !unavailable;
+          const selected = platform?.id === p.id && !editing;
           return (
-            <button
-              key={p.id}
-              className="platform-card"
-              data-selected={platform?.id === p.id || undefined}
-              disabled={!available}
-              title={p.blocker ?? unavailable}
-              aria-label={
-                available
-                  ? `Add ${p.name}`
-                  : unavailable
-                    ? `${p.name} (desktop app only)`
-                    : `${p.name} (coming soon)`
-              }
-              onClick={() => pick(p)}
-            >
-              <span className="platform-icon">
-                <Icon size={19} />
-              </span>
-              <span className="platform-copy">
-                <strong>{p.name}</strong>
-                <small>{p.tagline}</small>
-              </span>
-              <span className="platform-badge" data-status={p.status}>
-                {unavailable
-                  ? 'Desktop'
-                  : p.status === 'native'
-                    ? 'Native'
-                    : p.status === 'compatible'
-                      ? p.provider === 'link'
-                        ? 'Agent Link'
-                        : 'Compatible'
-                      : 'Soon'}
-              </span>
-            </button>
+            <Fragment key={p.id}>
+              <div className="s-row platform-row" data-selected={selected || undefined}>
+                <span className="s-row-icon">
+                  <Icon size={18} strokeWidth={1.5} aria-hidden="true" />
+                </span>
+                <div className="s-row-copy">
+                  <span>{p.name}</span>
+                  <small>{p.tagline}</small>
+                </div>
+                <div className="s-row-control">
+                  {available && (
+                    <span className="platform-badge" data-status={p.status}>
+                      {p.status === 'native'
+                        ? 'Native'
+                        : p.status === 'compatible'
+                          ? p.provider === 'link'
+                            ? 'Agent Link'
+                            : 'Compatible'
+                          : 'Soon'}
+                    </span>
+                  )}
+                  {/* Unavailable platforms say why on the (disabled) button itself. */}
+                  <Button
+                    disabled={!available}
+                    title={p.blocker ?? unavailable}
+                    aria-label={
+                      available
+                        ? `Add ${p.name}`
+                        : unavailable
+                          ? `${p.name} (desktop app only)`
+                          : `${p.name} (coming soon)`
+                    }
+                    aria-expanded={available ? selected : undefined}
+                    onClick={() => pick(p)}
+                  >
+                    {available ? 'Connect' : unavailable ? 'Desktop app only' : 'Coming soon'}
+                  </Button>
+                </div>
+              </div>
+              {selected && form}
+            </Fragment>
           );
         })}
-      </div>
-
-      {platform?.provider && (
-        <form className="connection-form" onSubmit={(e) => void submit(e)}>
-          <div className="platform-form-head">
-            <strong>{platform.name}</strong>
-            {platform.docs && (
-              <a href={platform.docs} target="_blank" rel="noreferrer noopener">
-                Docs <ExternalLink size={12} />
-              </a>
-            )}
-          </div>
-          {!!platform.setup?.length && (
-            <ol className="platform-steps">
-              {platform.setup.map((step) => (
-                <li key={step}>{step}</li>
-              ))}
-            </ol>
-          )}
-          {platform.note && <div className="notice">{platform.note}</div>}
-          <label>
-            Connection name
-            <input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} required />
-          </label>
-          {platform.provider === 'acp' && (
-            <>
-              <label>
-                Project folder
-                <input
-                  value={cwd}
-                  onChange={(e) => setCwd(e.target.value)}
-                  placeholder="/home/you/projects/my-app"
-                  required
-                  autoComplete="off"
-                />
-              </label>
-              <label>
-                Program path (optional)
-                <input
-                  value={command}
-                  onChange={(e) => setCommand(e.target.value)}
-                  placeholder="Leave blank to find muse on PATH, or enter its full path"
-                  autoComplete="off"
-                />
-              </label>
-            </>
-          )}
-          {platform.provider !== 'acp' && (
-            <label>
-              {platform.provider === 'hermes'
-                ? 'Gateway origin'
-                : platform.provider === 'link'
-                  ? 'Bridge Native address'
-                  : 'Address'}
-              <input
-                value={address}
-                onChange={(e) => setAddress(e.target.value)}
-                placeholder={
-                  platform.provider === 'hermes'
-                    ? 'https://hermes.example.com'
-                    : platform.provider === 'a2a'
-                      ? 'https://agent.example.com'
-                      : platform.provider === 'link'
-                        ? 'Bridge Native address, such as http://127.0.0.1:9150'
-                        : 'https://host.example.com/v1'
-                }
-                required
-                type="url"
-              />
-            </label>
-          )}
-          {platform.auth !== 'none' && (
-            <label>
-              {platform.authLabel ?? 'Session token'}
-              <input
-                type="password"
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-                placeholder={
-                  platform.auth === 'optional'
-                    ? 'Leave blank if the server needs no key'
-                    : 'Enter a token, or leave blank to use a saved one'
-                }
-                autoComplete="off"
-              />
-            </label>
-          )}
-          {platform.provider === 'openai' && (
-            <label>
-              Model (optional)
-              <input
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                placeholder="Only if the server cannot list its models"
-              />
-            </label>
-          )}
-          {platform.auth !== 'none' && (
-            <label className="checkbox-label">
-              <input
-                type="checkbox"
-                checked={remember}
-                onChange={(e) => setRemember(e.target.checked)}
-              />
-              Remember in the system credential store
-            </label>
-          )}
-          {error && (
-            <div className="notice error" role="alert">
-              {error}
-            </div>
-          )}
-          <div className="form-actions">
-            <Button variant="primary" type="submit" disabled={s.status === 'connecting'}>
-              {s.status === 'connecting'
-                ? 'Connecting…'
-                : platform.provider === 'hermes'
-                  ? 'Connect to Hermes'
-                  : `Connect ${platform.name}`}
-            </Button>
-            <Button variant="ghost" type="button" onClick={() => pick(undefined)}>
-              Cancel
-            </Button>
-          </div>
-        </form>
-      )}
+      </Group>
       {!platform && (error || s.error) && (
         <div className="notice error" role="alert">
           {error || s.error}
