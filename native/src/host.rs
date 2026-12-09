@@ -380,6 +380,11 @@ pub struct CellHost {
     pub gk: Gatekeeper,
     /// The checkpoint taken before this cell's first change, if any.
     pub checkpoint: RefCell<Option<String>>,
+    /// Why this cell's checkpoint couldn't be taken (Undo isn't offered then).
+    pub checkpoint_error: RefCell<Option<String>>,
+    /// Workspace paths this cell wrote with `fs.write`/`fs.edit`, so Undo puts back only those;
+    /// `None` once it ran something that can change any file (`sh`, `py`, a download).
+    pub touched: RefCell<Option<std::collections::BTreeSet<String>>>,
     /// Screenshots to show the model with this cell's result (blob handles).
     pub images: RefCell<Vec<String>>,
     /// Files this cell sent to the user with `fs.share` ({name, mime, size, handle, path}).
@@ -494,6 +499,8 @@ impl CellHost {
             fx,
             gk,
             checkpoint: RefCell::new(None),
+            checkpoint_error: RefCell::new(None),
+            touched: RefCell::new(Some(Default::default())),
             images: RefCell::new(Vec::new()),
             files: RefCell::new(Vec::new()),
             ui: RefCell::new(Vec::new()),
@@ -513,16 +520,45 @@ impl CellHost {
         Ok(self.vault.borrow().clone().unwrap_or_default())
     }
 
-    /// Takes the pre-change checkpoint the first time this cell changes anything.
+    /// Takes the pre-change checkpoint the first time this cell changes anything. A failure
+    /// is kept and shown with the cell's result ("Undo isn't available for this step").
     fn checkpoint(&self) {
-        if self.checkpoint.borrow().is_some() {
+        *self.touched.borrow_mut() = None;
+        self.take_checkpoint();
+    }
+
+    /// `checkpoint` before writing one known file: Undo of this cell then covers only the
+    /// files it wrote this way.
+    fn checkpoint_file(&self, path: &Path) {
+        let ws = self
+            .gate
+            .workspace
+            .canonicalize()
+            .unwrap_or(self.gate.workspace.clone());
+        match path.strip_prefix(&ws) {
+            Ok(rel)
+                if rel
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_))) =>
+            {
+                if let Some(t) = self.touched.borrow_mut().as_mut() {
+                    t.insert(rel.to_string_lossy().replace('\\', "/"));
+                }
+            }
+            _ => *self.touched.borrow_mut() = None,
+        }
+        self.take_checkpoint();
+    }
+
+    fn take_checkpoint(&self) {
+        if self.checkpoint.borrow().is_some() || self.checkpoint_error.borrow().is_some() {
             return;
         }
         let cp = Checkpoints::new(&self.fx.home, &self.fx.agent, &self.gate.workspace);
-        let id = cp
-            .take(&format!("before {}", self.fx.call))
-            .unwrap_or_default();
-        *self.checkpoint.borrow_mut() = Some(id);
+        match cp.take(&format!("before {}", self.fx.call)) {
+            Ok(id) => *self.checkpoint.borrow_mut() = Some(id),
+            Err(e) => *self.checkpoint_error.borrow_mut() = Some(format!("{e:#}")),
+        }
     }
 
     fn authorize(&self, effect: Effect, target: &str, title: &str) -> Result<Decision> {
@@ -2341,7 +2377,7 @@ impl CellHost {
             "fs.write" => {
                 let path = self.gate.write_path(&s(0)?)?;
                 self.authorize(Effect::Write, &path.to_string_lossy(), "Write a file")?;
-                self.checkpoint();
+                self.checkpoint_file(&path);
                 if let Some(parent) = path.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
@@ -2356,7 +2392,7 @@ impl CellHost {
             "fs.edit" => {
                 let path = self.gate.write_path(&s(0)?)?;
                 self.authorize(Effect::Write, &path.to_string_lossy(), "Edit a file")?;
-                self.checkpoint();
+                self.checkpoint_file(&path);
                 let (old, new) = (s(1)?, s(2)?);
                 let all = opt(3, "all").and_then(|v| v.as_bool()).unwrap_or(false);
                 let text = std::fs::read_to_string(&path)

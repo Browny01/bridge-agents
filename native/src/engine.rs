@@ -201,6 +201,10 @@ pub struct CellOutput {
     pub result: cells::CellResult,
     pub printed: String,
     pub checkpoint: Option<String>,
+    /// Why the checkpoint couldn't be taken (the step then has no Undo).
+    pub checkpoint_error: Option<String>,
+    /// The workspace paths the cell wrote with `fs.*`; `None` when it may have changed any file.
+    pub touched: Option<Vec<String>>,
     /// Images to show the model with the result (blob handles).
     pub images: Vec<String>,
     /// Files sent to the user with `fs.share`.
@@ -1157,6 +1161,12 @@ impl Engine {
                 result,
                 printed,
                 checkpoint,
+                checkpoint_error: host.checkpoint_error.borrow().clone(),
+                touched: host
+                    .touched
+                    .borrow()
+                    .as_ref()
+                    .map(|t| t.iter().cloned().collect()),
                 images: host.images.borrow().clone(),
                 files: host.files.borrow().clone(),
                 ui: host.ui.borrow().clone(),
@@ -1525,6 +1535,8 @@ impl Engine {
             result,
             printed,
             checkpoint,
+            checkpoint_error,
+            touched,
             images,
             files,
             ui,
@@ -1563,20 +1575,32 @@ impl Engine {
         if !ui.is_empty() {
             data["ui"] = json!(ui);
         }
-        // Offer undo only when the cell actually changed files.
+        // Offer undo only when the cell actually changed files. Undo puts back only this cell's
+        // paths: the ones it wrote with fs.*, or (after sh/py) everything that changed meanwhile.
+        let mut undo_error = checkpoint_error;
         if let Some(id) = checkpoint {
             let cp = Checkpoints::new(
                 &self.config.home,
                 &agent.id,
                 std::path::Path::new(&agent.workspace),
             );
-            if let Ok(changed) = cp.changed_since(&id)
-                && !changed.is_empty()
-            {
-                data["checkpoint"] = json!(id);
-                data["changed"] = json!(changed.iter().take(20).collect::<Vec<_>>());
-                data["changedCount"] = json!(changed.len());
+            match cp.changed_within(&id, touched.as_deref()) {
+                Ok(changed) if !changed.is_empty() => {
+                    data["checkpoint"] = json!(id);
+                    data["changed"] = json!(changed.iter().take(20).collect::<Vec<_>>());
+                    data["changedCount"] = json!(changed.len());
+                    data["paths"] = json!(changed);
+                }
+                Ok(_) => {}
+                Err(e) => undo_error = Some(format!("{e:#}")),
             }
+        }
+        if let Some(e) = undo_error {
+            let note = format!("Undo isn't available for this step: {e}");
+            if let Some(c) = data["content"].as_str() {
+                data["content"] = json!(format!("{c}\n[note] {note}"));
+            }
+            data["undoError"] = json!(note);
         }
         data
     }
@@ -1661,7 +1685,7 @@ impl Engine {
         data
     }
 
-    /// Puts an agent's workspace back to how it was before the given cell ran.
+    /// Puts back the files the given cell changed, as they were before it ran.
     pub fn restore(&self, session: &str, call: &str) -> Result<Value> {
         if self.is_running(session) {
             return Err(anyhow!("stop the agent before undoing its changes"));
@@ -1669,17 +1693,32 @@ impl Engine {
         let s = self.journal.session(session)?;
         let agent = self.journal.agent(&s.agent)?;
         let events = self.journal.session_events(session)?;
-        let id = events
+        let cell = events
             .iter()
             .find(|e| e.kind == "cell.result" && e.data["call"] == call)
-            .and_then(|e| e.data["checkpoint"].as_str().map(String::from))
+            .filter(|e| e.data["checkpoint"].is_string())
             .ok_or_else(|| anyhow!("that step has no checkpoint to restore"))?;
+        let id = cell.data["checkpoint"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         let cp = Checkpoints::new(
             &self.config.home,
             &agent.id,
             std::path::Path::new(&agent.workspace),
         );
-        let before = cp.restore(&id)?;
+        // Only the paths this step changed go back, so a sibling sub-agent's work and other
+        // conversations' files stay. (Steps from before paths were recorded restore it all.)
+        let before = match cell.data["paths"].as_array() {
+            Some(paths) => {
+                let paths: Vec<String> = paths
+                    .iter()
+                    .filter_map(|p| p.as_str().map(String::from))
+                    .collect();
+                cp.restore_paths(&id, &paths)?
+            }
+            None => cp.restore(&id)?,
+        };
         self.journal.append(
             session,
             "checkpoint.restored",

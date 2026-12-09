@@ -4,10 +4,32 @@
 //! (`GIT_DIR` outside the workspace), so a git repository you keep in the workspace is never
 //! touched. A checkpoint is taken before the first change in each cell; restoring one first
 //! checkpoints the current state, so a restore can itself be undone.
+//!
+//! Sub-agents of one agent run at once in the same workspace, and other conversations of that
+//! agent can run beside them, so every operation on a shadow repository holds one process-wide
+//! lock for that repository (git's index lock would otherwise fail one of them), and undoing a
+//! cell puts back only the paths that cell changed, never a sibling's work.
 
 use anyhow::{Context, Result, bail};
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+/// One lock per shadow repository, shared by every `Checkpoints` value in this process.
+fn repo_lock(git_dir: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(git_dir.to_path_buf())
+        .or_default()
+        .clone()
+}
+
+/// Paths given to git per command (keeps argument lists short).
+const PATH_CHUNK: usize = 200;
 
 pub struct Checkpoints {
     git_dir: PathBuf,
@@ -24,6 +46,7 @@ impl Checkpoints {
 
     fn git(&self, args: &[&str]) -> Result<String> {
         let out = Command::new("git")
+            .arg("--literal-pathspecs")
             .arg("--git-dir")
             .arg(&self.git_dir)
             .arg("--work-tree")
@@ -68,6 +91,12 @@ impl Checkpoints {
 
     /// Records the workspace as it is now and returns the checkpoint id.
     pub fn take(&self, label: &str) -> Result<String> {
+        let m = repo_lock(&self.git_dir);
+        let _held = hold(&m);
+        self.take_locked(label)
+    }
+
+    fn take_locked(&self, label: &str) -> Result<String> {
         self.ensure()?;
         std::fs::create_dir_all(&self.work_tree)?;
         self.git(&["add", "-A", "."])?;
@@ -75,27 +104,106 @@ impl Checkpoints {
         self.git(&["rev-parse", "HEAD"])
     }
 
-    /// Puts the workspace back the way it was at `id`. Files created since are removed, ignored
-    /// files are left alone. Returns the checkpoint of the state just before the restore.
+    /// Puts the whole workspace back the way it was at `id`. Files created since are removed,
+    /// ignored files are left alone. Returns the checkpoint of the state just before the
+    /// restore. Prefer `restore_paths` for one cell: this also undoes everything else since.
     pub fn restore(&self, id: &str) -> Result<String> {
-        if !id.chars().all(|c| c.is_ascii_hexdigit()) || id.len() < 7 {
-            bail!("not a checkpoint id: {id}");
-        }
-        let before = self.take(&format!("before restoring {id}"))?;
+        valid_id(id)?;
+        let m = repo_lock(&self.git_dir);
+        let _held = hold(&m);
+        let before = self.take_locked(&format!("before restoring {id}"))?;
         self.git(&["read-tree", "-u", "--reset", id])?;
         Ok(before)
     }
 
-    /// Files changed between a checkpoint and now.
+    /// Puts only `paths` (relative to the workspace) back the way they were at `id`: changed
+    /// files get their old content, files that didn't exist then are removed. Everything else
+    /// in the workspace, such as a sibling sub-agent's files, stays as it is. Returns the
+    /// checkpoint of the state just before the restore.
+    pub fn restore_paths(&self, id: &str, paths: &[String]) -> Result<String> {
+        valid_id(id)?;
+        for p in paths {
+            let rel = Path::new(p);
+            if p.is_empty()
+                || rel.is_absolute()
+                || rel.components().any(|c| !matches!(c, Component::Normal(_)))
+            {
+                bail!("not a workspace path: {p}");
+            }
+        }
+        let m = repo_lock(&self.git_dir);
+        let _held = hold(&m);
+        let before = self.take_locked(&format!("before restoring {id}"))?;
+        let mut existed = std::collections::HashSet::new();
+        for chunk in paths.chunks(PATH_CHUNK) {
+            let mut args = vec!["ls-tree", "-r", "--name-only", id, "--"];
+            args.extend(chunk.iter().map(String::as_str));
+            existed.extend(self.git(&args)?.lines().map(String::from));
+        }
+        let (old, new): (Vec<&String>, Vec<&String>) =
+            paths.iter().partition(|p| existed.contains(*p));
+        for chunk in old.chunks(PATH_CHUNK) {
+            let mut args = vec!["checkout", id, "--"];
+            args.extend(chunk.iter().map(|p| p.as_str()));
+            self.git(&args)?;
+        }
+        for p in new {
+            let full = self.work_tree.join(p);
+            match std::fs::remove_file(&full) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e).with_context(|| format!("remove {}", full.display())),
+            }
+            // Folders the cell created and left empty go too.
+            let mut dir = full.parent();
+            while let Some(d) =
+                dir.filter(|d| *d != self.work_tree && d.starts_with(&self.work_tree))
+            {
+                if std::fs::remove_dir(d).is_err() {
+                    break;
+                }
+                dir = d.parent();
+            }
+        }
+        Ok(before)
+    }
+
+    /// Files changed between a checkpoint and now (all of them, or only among `within`).
     pub fn changed_since(&self, id: &str) -> Result<Vec<String>> {
+        self.changed_within(id, None)
+    }
+
+    pub fn changed_within(&self, id: &str, within: Option<&[String]>) -> Result<Vec<String>> {
+        let m = repo_lock(&self.git_dir);
+        let _held = hold(&m);
         self.ensure()?;
         self.git(&["add", "-A", "."])?;
-        Ok(self
-            .git(&["diff", "--cached", "--name-only", id])?
-            .lines()
-            .map(String::from)
-            .collect())
+        let Some(within) = within else {
+            return Ok(self
+                .git(&["diff", "--cached", "--name-only", id])?
+                .lines()
+                .map(String::from)
+                .collect());
+        };
+        let mut out = Vec::new();
+        for chunk in within.chunks(PATH_CHUNK) {
+            let mut args = vec!["diff", "--cached", "--name-only", id, "--"];
+            args.extend(chunk.iter().map(String::as_str));
+            out.extend(self.git(&args)?.lines().map(String::from));
+        }
+        Ok(out)
     }
+}
+
+fn hold(m: &Mutex<()>) -> MutexGuard<'_, ()> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn valid_id(id: &str) -> Result<()> {
+    if !id.chars().all(|c| c.is_ascii_hexdigit()) || id.len() < 7 {
+        bail!("not a checkpoint id: {id}");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -120,5 +228,57 @@ mod tests {
         cp.restore(&undo).unwrap();
         assert_eq!(std::fs::read_to_string(ws.join("a.txt")).unwrap(), "two");
         assert!(ws.join("new.txt").exists());
+    }
+
+    #[test]
+    fn restoring_paths_leaves_everything_else_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("a.txt"), "one").unwrap();
+        let cp = Checkpoints::new(&dir.path().join("home"), "agent", &ws);
+        let id = cp.take("before cell").unwrap();
+        std::fs::write(ws.join("a.txt"), "two").unwrap();
+        std::fs::create_dir_all(ws.join("mine/deep")).unwrap();
+        std::fs::write(ws.join("mine/deep/new.txt"), "x").unwrap();
+        std::fs::write(ws.join("sibling.txt"), "theirs").unwrap();
+        let mine = vec!["a.txt".to_string(), "mine/deep/new.txt".to_string()];
+        assert_eq!(cp.changed_within(&id, Some(&mine)).unwrap().len(), 2);
+        cp.restore_paths(&id, &mine).unwrap();
+        assert_eq!(std::fs::read_to_string(ws.join("a.txt")).unwrap(), "one");
+        assert!(
+            !ws.join("mine").exists(),
+            "empty folders the cell made go too"
+        );
+        assert_eq!(
+            std::fs::read_to_string(ws.join("sibling.txt")).unwrap(),
+            "theirs"
+        );
+        assert!(cp.restore_paths(&id, &["../escape".to_string()]).is_err());
+    }
+
+    #[test]
+    fn parallel_checkpoints_of_one_repo_all_succeed() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        for i in 0..300 {
+            std::fs::write(ws.join(format!("{i}.txt")), "x").unwrap();
+        }
+        let home = dir.path().join("home");
+        let handles: Vec<_> = (0..6)
+            .map(|i| {
+                let (home, ws) = (home.clone(), ws.clone());
+                std::thread::spawn(move || {
+                    let cp = Checkpoints::new(&home, "agent", &ws);
+                    let id = cp.take(&format!("cell {i}"))?;
+                    std::fs::write(ws.join(format!("t{i}.txt")), "y")?;
+                    cp.changed_since(&id)
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap().expect("every checkpoint succeeds");
+        }
     }
 }

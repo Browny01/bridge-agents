@@ -732,3 +732,118 @@ async fn agents_made_in_bridge_can_be_deleted_with_their_conversations() {
         "keep me"
     );
 }
+
+/// P0.5: parallel same-agent children share one workspace and one shadow-git checkpoint repo.
+/// Both children's overlapping writes must get a checkpoint, and undoing one child must put back
+/// only what that child changed: the sibling's files, and files another conversation of the same
+/// agent is writing at the time, stay as they are.
+#[tokio::test(flavor = "multi_thread")]
+async fn parallel_children_both_get_undo_and_undo_keeps_the_siblings_work() {
+    let r = rig("[limits]\nturn_tokens = 400000\n", "");
+    // A workspace with many files makes each checkpoint's `git add -A` slow enough to overlap.
+    let ws = r.home.parent().unwrap().join("ws");
+    std::fs::create_dir_all(ws.join("bulk")).unwrap();
+    for i in 0..1500 {
+        std::fs::write(ws.join(format!("bulk/{i}.txt")), format!("bulk {i}")).unwrap();
+    }
+    std::fs::write(ws.join("shared.txt"), "original").unwrap();
+    let writes = |dir: &str| {
+        format!(
+            "for (let i = 0; i < 40; i++) {{ fs.write('{dir}/' + i + '.txt', '{dir} ' + i) }} return 'wrote {dir}'"
+        )
+    };
+    r.script(json!({
+        "default": [
+            { "code": "return await agent.all(['child one: write files', 'child two: write files'])" },
+            { "text": "both done" }
+        ],
+        "child one": [{ "code": writes("one") }, { "text": "one done" }],
+        "child two": [{ "code": writes("two") }, { "text": "two done" }],
+        "other conversation": [
+            { "code": "fs.write('other.txt', 'kept'); return 'ok'" },
+            { "text": "still thinking", "delay_ms": 4000 },
+            { "text": "other done" }
+        ]
+    }));
+    let (_, events) = r.turn(None, "go", |_| None).await;
+    let posted = of(&events, "agent.result");
+    assert_eq!(posted.len(), 2, "{events:?}");
+    let j = &r.engine.journal;
+    let mut cells = Vec::new();
+    for p in &posted {
+        let child = p["session"].as_str().unwrap().to_string();
+        let result = j
+            .session_events(&child)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.kind == "cell.result")
+            .expect("the child ran its cell");
+        assert_eq!(result.data["ok"], true, "{}", result.data);
+        assert!(
+            result.data["checkpoint"]
+                .as_str()
+                .is_some_and(|c| !c.is_empty()),
+            "every child's write can be undone: {}",
+            result.data
+        );
+        cells.push((child, result.data["call"].as_str().unwrap().to_string()));
+    }
+    for i in 0..40 {
+        assert_eq!(
+            std::fs::read_to_string(ws.join(format!("one/{i}.txt"))).unwrap(),
+            format!("one {i}")
+        );
+        assert!(ws.join(format!("two/{i}.txt")).exists());
+    }
+
+    // Another conversation of the same agent is mid-turn (it wrote other.txt and is thinking).
+    let other = r.engine.journal.create_session("a").unwrap().id;
+    let mut rx = r.engine.journal.subscribe();
+    r.engine.submit(&other, "other conversation").unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let e = rx.recv().await.unwrap();
+            if e.session == other && e.kind == "cell.result" {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the other conversation wrote its file");
+    assert!(r.engine.is_running(&other));
+
+    // Undo child one: only its files go; child two's and the other conversation's stay.
+    let (child, call) = &cells[0];
+    let mine = if posted[0]["task"].as_str().unwrap().contains("one") {
+        "one"
+    } else {
+        "two"
+    };
+    let sibling = if mine == "one" { "two" } else { "one" };
+    r.engine.restore(child, call).unwrap();
+    for i in 0..40 {
+        assert!(
+            !ws.join(format!("{mine}/{i}.txt")).exists(),
+            "undo removed {mine}/{i}.txt"
+        );
+        assert_eq!(
+            std::fs::read_to_string(ws.join(format!("{sibling}/{i}.txt"))).unwrap_or_default(),
+            format!("{sibling} {i}"),
+            "undoing one child must not erase its sibling's work"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(ws.join("other.txt")).unwrap_or_default(),
+        "kept",
+        "undo must not touch a file another active conversation wrote"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("shared.txt")).unwrap(),
+        "original"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("bulk/7.txt")).unwrap(),
+        "bulk 7"
+    );
+    r.engine.cancel(&other);
+}
