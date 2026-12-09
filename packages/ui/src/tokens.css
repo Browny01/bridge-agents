@@ -77,6 +77,7 @@
   --space-1: calc(4 * var(--px));
   --space-1-5: calc(6 * var(--px));
   --space-2: calc(8 * var(--px));
+  --space-2-5: calc(10 * var(--px));
   --space-3: calc(12 * var(--px));
   --space-4: calc(16 * var(--px));
   --space-5: calc(20 * var(--px));
