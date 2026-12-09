@@ -56,6 +56,28 @@ describe('Bridge Native provider', () => {
     expect(seen.at(-1)).toMatchObject({ seq: 13, sessionId: 's1' });
   });
 
+  it('ignores event kinds it does not know (summaries, side calls, commands)', () => {
+    const socket: WireSocket = { send() {}, close() {}, onmessage: null, onclose: null };
+    const provider = new BridgeNativeProvider(async () => socket);
+    const seen: AgentEvent[] = [];
+    provider.subscribe((e) => seen.push(e));
+    provider.handle(ev(20, 'context.omitted', { before: 3, turns: 2, summary: 's', manual: true }));
+    provider.handle(ev(21, 'llm.call', { purpose: 'summary', cost: 0 }));
+    expect(seen).toEqual([]);
+    // /compact's reply finishes the turn like any reply.
+    provider.handle(
+      ev(22, 'assistant.message', {
+        text: 'Compacted 2 earlier turns',
+        calls: [],
+        command: 'compact',
+      }),
+    );
+    provider.handle(ev(23, 'turn.done', {}));
+    expect(seen.map((e) => [e.type, e.payload.text])).toEqual([
+      ['message.complete', 'Compacted 2 earlier turns'],
+    ]);
+  });
+
   it('turns approval requests and staged sends into approval cards until settled', () => {
     const card = {
       id: 'ap1',

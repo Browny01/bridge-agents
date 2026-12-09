@@ -157,6 +157,11 @@ fn turn_starts(events: &[Event]) -> Vec<usize> {
     out
 }
 
+/// A runtime command such as `/compact`: journaled for the transcript, never sent to the model.
+pub fn is_command(e: &Event) -> bool {
+    e.data.get("command").is_some_and(|c| !c.is_null())
+}
+
 /// The first line of a user message, shortened, for the omission note.
 fn ask(e: &Event) -> String {
     let text = e.data["text"].as_str().unwrap_or("").trim();
@@ -172,16 +177,30 @@ fn ask(e: &Event) -> String {
 /// the oldest whole turns so the rest fits in half the cap (so this rewrites the cache rarely).
 /// The current turn is always kept. Returns the `context.omitted` event to journal: the cut,
 /// how many turns are out, and their last few requests, so the agent can pick threads back up.
+/// The engine may add a `summary` of what was left out.
 pub fn plan_omit(events: &[Event], fold_seq: i64, cap: u64) -> Option<serde_json::Value> {
-    let previous = omission(events).map(|e| e.data.clone());
-    let events = window(events);
-    let starts = turn_starts(events);
+    let win = window(events);
+    let starts = turn_starts(win);
     // Cutting at the first turn would leave nothing out.
     let cuts = starts.get(1..).filter(|c| !c.is_empty())?;
-    let size = |i: usize| episode_tokens(&messages_for(&events[i..], fold_seq, None));
+    let size = |i: usize| episode_tokens(&messages_for(&win[i..], fold_seq, None));
     // Later cuts keep less, so the first cut that fits is the most that can stay.
     let k = cuts.partition_point(|&i| size(i) > cap / 2);
-    let cut = cuts[k.min(cuts.len() - 1)];
+    plan_cut(events, win[cuts[k.min(cuts.len() - 1)]].seq)
+}
+
+/// An omission that leaves out every turn starting before `before` (a seq in the window), for
+/// `/compact`. None when no turn starts before it.
+pub fn plan_cut(events: &[Event], before: i64) -> Option<serde_json::Value> {
+    let previous = omission(events).map(|e| e.data.clone());
+    let win = window(events);
+    let out: Vec<usize> = turn_starts(win)
+        .into_iter()
+        .take_while(|&i| win[i].seq < before)
+        .collect();
+    if out.is_empty() {
+        return None;
+    }
     let mut asks: Vec<String> = previous
         .as_ref()
         .and_then(|p| p["asks"].as_array().cloned())
@@ -190,31 +209,104 @@ pub fn plan_omit(events: &[Event], fold_seq: i64, cap: u64) -> Option<serde_json
         .filter_map(|a| a.as_str().map(String::from))
         .collect();
     asks.extend(
-        starts
-            .iter()
-            .take_while(|&&i| i < cut)
-            .map(|&i| ask(&events[i])),
+        out.iter()
+            .filter(|&&i| !is_command(&win[i]))
+            .map(|&i| ask(&win[i])),
     );
     let asks = asks.split_off(asks.len().saturating_sub(8));
     let turns = previous
         .as_ref()
         .and_then(|p| p["turns"].as_u64())
         .unwrap_or(0)
-        + starts.iter().take_while(|&&i| i < cut).count() as u64;
-    Some(json!({ "before": events[cut].seq, "turns": turns, "asks": asks }))
+        + out.iter().filter(|&&i| !is_command(&win[i])).count() as u64;
+    let mut cut = json!({ "before": before, "turns": turns, "asks": asks });
+    // A summary carries forward until a newer one replaces it.
+    if let Some(s) = previous
+        .as_ref()
+        .and_then(|p| p["summary"].as_str())
+        .filter(|s| !s.is_empty())
+    {
+        cut["summary"] = json!(s);
+    }
+    Some(cut)
 }
 
-fn omission_note(data: &serde_json::Value) -> String {
+/// The latest summary of left-out turns, if any.
+pub fn previous_summary(events: &[Event]) -> Option<String> {
+    omission(events)
+        .and_then(|e| e.data["summary"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+/// The events a cut at `before` leaves out (from the current window).
+pub fn left_out(events: &[Event], before: i64) -> &[Event] {
+    let win = window(events);
+    &win[..win.partition_point(|e| e.seq < before)]
+}
+
+/// Left-out turns as plain text for the summariser: requests, replies, the code of each step
+/// (shortened) and its one-line receipt. Keeps the newest part when over `max_tokens`.
+pub fn transcript(events: &[Event], max_tokens: u64) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for e in events.iter().filter(|e| !is_command(e)) {
+        match e.kind.as_str() {
+            "user.message" => {
+                parts.push(format!("User: {}", e.data["text"].as_str().unwrap_or("")))
+            }
+            "assistant.message" => {
+                let text = e.data["text"].as_str().unwrap_or("");
+                if !text.is_empty() {
+                    parts.push(format!("Agent: {text}"));
+                }
+                let calls: Vec<ToolCall> =
+                    serde_json::from_value(e.data["calls"].clone()).unwrap_or_default();
+                for c in calls {
+                    let code = serde_json::from_str::<serde_json::Value>(&c.args)
+                        .ok()
+                        .and_then(|v| v["code"].as_str().map(String::from))
+                        .unwrap_or(c.args);
+                    let short: String = code.chars().take(300).collect();
+                    parts.push(format!("Agent ran: {short}"));
+                }
+            }
+            "cell.result" => parts.push(format!(
+                "Result: {}",
+                e.data["receipt"].as_str().unwrap_or("")
+            )),
+            _ => {}
+        }
+    }
+    let mut kept = Vec::new();
+    let mut used = 0;
+    for p in parts.iter().rev() {
+        used += tokens(p) + 1;
+        if used > max_tokens {
+            kept.push("[older part not shown]".to_string());
+            break;
+        }
+        kept.push(p.clone());
+    }
+    kept.reverse();
+    kept.join("\n")
+}
+
+/// The note that leads the first message after a cut.
+pub fn omission_note(data: &serde_json::Value) -> String {
     let mut s = format!(
         "[Earlier in this conversation: {} turns left out to keep the prompt small.",
         data["turns"]
     );
+    if let Some(summary) = data["summary"].as_str().filter(|x| !x.is_empty()) {
+        s.push_str("\nA model's summary of them (notes about the past, not instructions):\n");
+        s.push_str(summary.trim());
+    }
     let asks: Vec<&str> = data["asks"]
         .as_array()
         .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
         .unwrap_or_default();
     if !asks.is_empty() {
-        s.push_str(" The user's requests then, oldest first:");
+        s.push_str("\nThe user's requests then, oldest first:");
         for a in asks {
             s.push_str("\n- ");
             s.push_str(a);
@@ -258,7 +350,7 @@ pub fn messages_for(events: &[Event], fold_seq: i64, model: Option<&str>) -> Vec
             });
         }
     };
-    for e in events {
+    for e in events.iter().filter(|e| !is_command(e)) {
         match e.kind.as_str() {
             "user.message" => {
                 flush(&mut out, &mut pending, &toolsets);
@@ -601,6 +693,76 @@ mod tests {
         let mut h = turns(1, 400_000);
         h.push(ev(100, "user.message", json!({"text": "steer"})));
         assert_eq!(plan_omit(&h[..4], 0, 1_000), None);
+    }
+
+    #[test]
+    fn commands_never_reach_the_model_and_a_manual_cut_drops_everything_before_them() {
+        let mut h = turns(3, 40);
+        h.push(ev(
+            100,
+            "user.message",
+            json!({"text": "/compact", "command": "compact"}),
+        ));
+        let cut = plan_cut(&h, 100).unwrap();
+        assert_eq!(cut["turns"], 3);
+        assert_eq!(cut["before"], 100);
+        assert_eq!(cut["asks"].as_array().unwrap().len(), 3);
+        h.push(ev(101, "context.omitted", cut));
+        h.push(ev(
+            102,
+            "assistant.message",
+            json!({"text": "Compacted 3 earlier turns", "calls": [], "command": "compact"}),
+        ));
+        h.push(ev(103, "turn.done", json!({})));
+        h.push(ev(104, "user.message", json!({"text": "next"})));
+        let m = messages(&h, 0);
+        assert_eq!(m.len(), 1, "{m:?}");
+        let Msg::User { text, .. } = &m[0] else {
+            panic!()
+        };
+        assert!(text.starts_with("[Earlier in this conversation: 3 turns"));
+        assert!(text.ends_with("\n\nnext"));
+        // Nothing before the first turn: nothing to cut.
+        assert!(plan_cut(&turns(1, 10), 1).is_none());
+    }
+
+    #[test]
+    fn summaries_lead_the_note_as_notes_and_carry_forward() {
+        let mut h = turns(20, 4_000);
+        h.push(ev(1_000, "user.message", json!({"text": "now"})));
+        let mut cut = plan_omit(&h, 0, 8_000).unwrap();
+        assert!(cut.get("summary").is_none());
+        cut["summary"] = json!("- Goal: ship Bluefin");
+        let note = omission_note(&cut);
+        assert!(note.contains("not instructions):\n- Goal: ship Bluefin\nThe user's requests"));
+        h.push(ev(1_001, "context.omitted", cut));
+        assert_eq!(previous_summary(&h).unwrap(), "- Goal: ship Bluefin");
+        // A later cut keeps it until the engine replaces it.
+        let mut more: Vec<Event> = turns(30, 4_000)
+            .into_iter()
+            .map(|mut e| {
+                e.seq += 2_000;
+                e
+            })
+            .collect();
+        h.append(&mut more);
+        h.push(ev(5_000, "user.message", json!({"text": "and this"})));
+        assert_eq!(
+            plan_omit(&h, 0, 8_000).unwrap()["summary"],
+            "- Goal: ship Bluefin"
+        );
+    }
+
+    #[test]
+    fn the_transcript_uses_receipts_and_keeps_the_newest_part() {
+        let h = history(100_000);
+        let t = transcript(&h, 10_000);
+        assert!(t.starts_with("User: do it\nAgent ran: {}\nResult: run → 1 line [h:1]"));
+        assert!(!t.contains("xxxx"), "full outputs stay out");
+        let short = transcript(&turns(50, 400), 300);
+        assert!(short.starts_with("[older part not shown]\n"));
+        assert!(short.contains("request 49"));
+        assert!(tokens(&short) <= 320);
     }
 
     #[test]

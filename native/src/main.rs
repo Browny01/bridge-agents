@@ -447,7 +447,7 @@ async fn chat(config: Config, args: &[String]) -> Result<()> {
         }
     };
     let mut rx = engine.journal.subscribe();
-    engine.submit_with(&session, &text, &files)?;
+    engine.submit_interactive(&session, &text, &files)?;
     let mut out = std::io::stdout();
     loop {
         let e = rx.recv().await?;
@@ -482,6 +482,15 @@ async fn chat(config: Config, args: &[String]) -> Result<()> {
                     );
                 }
             }
+            "context.omitted" => eprintln!(
+                "\x1b[2m⇣ {} earlier turns left out of the prompt ({})\x1b[0m",
+                e.data["turns"],
+                if e.data["summary"].is_string() {
+                    "summarised"
+                } else {
+                    "listed by request"
+                }
+            ),
             "governor.route" => {
                 eprintln!("\x1b[2m⇅ {}\x1b[0m", e.data["text"].as_str().unwrap_or(""))
             }
