@@ -1,4 +1,4 @@
 [[permission]]
 identifier = "agent-transport"
 description = "Connect to configured Hermes endpoints, send allowlisted RPC frames, and manage gateway credentials."
-commands.allow = ["open_gateway", "open_runtime", "forget_runtime_credential", "gateway_http", "send_frame", "close_socket", "open_display", "send_display", "forget_credential", "account_request", "account_key", "desktop_update", "system_notification"]
+commands.allow = ["open_gateway", "open_runtime", "forget_runtime_credential", "gateway_http", "send_frame", "close_socket", "open_display", "send_display", "forget_credential", "account_request", "account_key", "desktop_update", "system_notification", "acp_spawn", "acp_send", "acp_close"]
