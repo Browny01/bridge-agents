@@ -403,13 +403,20 @@ function About() {
 
 /** Esc closes Settings unless a field, dialog or menu should handle the key itself. */
 function closesOnEscape(e: KeyboardEvent<HTMLElement>) {
-  if (e.key !== 'Escape' || e.defaultPrevented) return false;
+  if (e.key !== 'Escape') return false;
   const target = e.target as HTMLElement;
   if (target.closest('[role="dialog"], [role="menu"], [role="listbox"]')) return false;
+  if (
+    document.querySelector('[role="dialog"][data-state="open"], [role="menu"][data-state="open"]')
+  )
+    return false;
   if (target.isContentEditable) return false;
   const field = target.closest('input, textarea, select') as HTMLInputElement | null;
   // The settings search clears itself first (and prevents default); empty, Esc leaves Settings.
-  return !field || (field.type === 'search' && !field.value);
+  if (field) return field.type === 'search' && !field.value && !e.defaultPrevented;
+  // Outside fields, e.defaultPrevented is not a reason to stay: a Radix tooltip that is still
+  // animating closed keeps its layer mounted and marks every Esc as handled.
+  return true;
 }
 
 export function Settings() {

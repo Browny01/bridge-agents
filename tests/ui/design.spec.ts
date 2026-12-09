@@ -98,6 +98,26 @@ test('settings is its own surface: agent list hidden, back to app, Esc closes', 
   await expect(settings).toBeHidden();
 });
 
+test('Esc closes Settings even while a hidden button tooltip is still closing', async ({
+  page,
+}, info) => {
+  await connectNative(page);
+  // An icon button with a tooltip has focus when Settings opens (its tooltip shows on focus).
+  const button =
+    info.project.name === 'mobile'
+      ? page.getByRole('button', { name: 'Show agents' })
+      : page.getByRole('button', { name: 'Collapse sidebar' });
+  await button.focus();
+  await expect(page.getByRole('tooltip')).toBeVisible();
+  await page.keyboard.press('Control+,');
+  const settings = page.getByRole('region', { name: 'Settings page' });
+  await expect(settings).toBeVisible();
+  // Straight away, while the tooltip may still be animating out.
+  await page.keyboard.press('Escape');
+  await expect(settings).toBeHidden();
+  await expect(button).toBeFocused();
+});
+
 test('entering Settings focuses its heading and leaving returns focus to the opener', async ({
   page,
 }, info) => {

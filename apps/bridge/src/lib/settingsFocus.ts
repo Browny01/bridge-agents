@@ -16,6 +16,10 @@ useBridge.subscribe((state, prev) => {
     const menu = active?.closest('[role="menu"]');
     if (menu?.id) active = document.querySelector(`[aria-controls="${CSS.escape(menu.id)}"]`);
     opener = active instanceof HTMLElement && active !== document.body ? active : null;
+    // Settings is about to hide the focused control. Hiding it fires no blur event, so a tooltip
+    // it opened on focus would stay open and swallow the next Esc; blur it explicitly first.
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement) focused.blur();
   }
 });
 
