@@ -886,6 +886,21 @@ fn mock(
     // A list of steps, or {"default": [...], "<text>": [...]}: the list whose key appears in
     // the conversation's first message (so sub-agents and other agents can have scripts too).
     let script: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    // Tests that create `<script>.log` get one JSON line per request (system blocks, messages).
+    let log = format!("{path}.log");
+    if std::path::Path::new(&log).exists() {
+        use std::io::Write as _;
+        let line = json!({
+            "system": req.system,
+            "messages": req.messages.iter().map(|m| format!("{m:?}")).collect::<Vec<_>>(),
+            "max_tokens": req.max_tokens,
+            "model": req.model,
+            "effort": req.effort,
+        });
+        if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&log) {
+            let _ = writeln!(f, "{line}");
+        }
+    }
     let first = req
         .messages
         .iter()

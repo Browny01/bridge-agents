@@ -323,6 +323,144 @@ impl Engine {
         Ok(added)
     }
 
+    /// The workspace's project instructions for this turn, if the owner approved this version.
+    /// An unknown version is put to the owner as an approval card when someone is there to
+    /// answer it (not in routines, sub-agents or A2A conversations), at most once per
+    /// conversation; until approved, the file is not used.
+    async fn project_block(
+        self: &Arc<Self>,
+        session: &str,
+        agent: &Agent,
+        cancel: &watch::Receiver<bool>,
+    ) -> Result<Option<String>> {
+        use crate::project::{self, Trust};
+        let Some(found) = project::find(
+            Path::new(&agent.workspace),
+            &self.config.home,
+            &self.config.context.project_files,
+        ) else {
+            return Ok(None);
+        };
+        match project::trust(&self.journal, &found) {
+            Trust::Trusted => return Ok(Some(project::block(&found))),
+            Trust::Declined => return Ok(None),
+            Trust::Unknown => {}
+        }
+        let asked_key = format!("project.asked:{}", found.hash);
+        if !self.owner_present(session)?
+            || self.journal.kv_get(session, &asked_key)?.as_bool() == Some(true)
+        {
+            return Ok(None);
+        }
+        self.journal.kv_set(session, &asked_key, &json!(true))?;
+        let minutes = crate::policy::Policy::load(&self.config.home)
+            .map(|p| p.defaults.approval_minutes)
+            .unwrap_or(30);
+        let (engine, sid, cancel, f) = (
+            self.clone(),
+            session.to_string(),
+            cancel.clone(),
+            found.clone(),
+        );
+        let choice = tokio::task::spawn_blocking(move || {
+            let paused = AtomicU64::new(0);
+            let preview: String = f.text.chars().take(1_500).collect();
+            engine.approvals.wait(crate::approvals::Wait {
+                journal: &engine.journal,
+                session: &sid,
+                card: json!({
+                    "kind": "approval",
+                    "effect": "read",
+                    "title": format!("Use this project's {}?", f.name),
+                    "target": f.path.to_string_lossy(),
+                    "reason": "This file in the agent's workspace gives it instructions for the project. It is used only if you approve this exact version; if it changes, you'll be asked again.",
+                    "preview": preview,
+                }),
+                choices: &["always", "deny"],
+                timeout: Duration::from_secs(minutes * 60),
+                on_timeout: "expired",
+                cancel: &cancel,
+                paused: &paused,
+            })
+        })
+        .await??;
+        match choice.as_str() {
+            "always" => {
+                project::decide(&self.journal, &found, "trusted")?;
+                Ok(Some(project::block(&found)))
+            }
+            "deny" => {
+                project::decide(&self.journal, &found, "declined")?;
+                Ok(None)
+            }
+            _ => Ok(None), // expired or cancelled: not used, not asked again here
+        }
+    }
+
+    /// Whether the owner can answer an approval card in this conversation now: not a
+    /// sub-agent, an A2A conversation or a routine run.
+    fn owner_present(&self, session: &str) -> Result<bool> {
+        if !self.journal.kv_get(session, "capsule.root")?.is_null() {
+            return Ok(false);
+        }
+        let events = self.journal.session_events(session)?;
+        if events
+            .iter()
+            .any(|e| e.kind == "session.tainted" && e.data["source"] == "a2a")
+        {
+            return Ok(false);
+        }
+        Ok(!crate::governor::current_turn(&events)
+            .iter()
+            .any(|e| e.kind == "routine.run"))
+    }
+
+    /// The project instruction file in an agent's workspace and the owner's decision about it.
+    pub fn project_status(&self, agent: &str) -> Result<Value> {
+        let a = self.journal.agent(agent)?;
+        let Some(f) = crate::project::find(
+            Path::new(&a.workspace),
+            &self.config.home,
+            &self.config.context.project_files,
+        ) else {
+            return Ok(json!({ "workspace": a.workspace, "file": null }));
+        };
+        let trust = match crate::project::trust(&self.journal, &f) {
+            crate::project::Trust::Trusted => "trusted",
+            crate::project::Trust::Declined => "declined",
+            crate::project::Trust::Unknown => "not approved",
+        };
+        Ok(json!({
+            "workspace": a.workspace,
+            "file": f.path.to_string_lossy(),
+            "hash": f.hash,
+            "chars": f.text.chars().count(),
+            "status": trust,
+        }))
+    }
+
+    /// The owner's decision from the command line: `trusted`, `declined` or `forget`.
+    pub fn project_decide(&self, agent: &str, decision: &str) -> Result<Value> {
+        let a = self.journal.agent(agent)?;
+        let f = crate::project::find(
+            Path::new(&a.workspace),
+            &self.config.home,
+            &self.config.context.project_files,
+        )
+        .with_context(|| {
+            format!(
+                "no {} at the root of {}",
+                self.config.context.project_files.join(" / "),
+                a.workspace
+            )
+        })?;
+        match decision {
+            "forget" => crate::project::forget(&self.journal, &f.path)?,
+            d => crate::project::decide(&self.journal, &f, d)?,
+        }
+        self.project_status(agent)
+    }
+
     /// Enabled MCP servers, named in the stable prompt prefix (their tools load on demand).
     pub fn mcp_servers(&self) -> Vec<String> {
         crate::mcp::load(&self.config.home)
@@ -570,7 +708,14 @@ impl Engine {
         let cap = self.config.limits.working_set_tokens as u64;
         let mut fold_seq = s.fold_seq;
         let tools = [context::run_tool()];
-        let system = context::system(&agent, &self.memory.profile(), &self.mcp_servers());
+        let mut system = context::system(&agent, &self.memory.profile(), &self.mcp_servers());
+        // Approved project instructions: read once per turn, in their own block after the
+        // kernel prefix (which stays byte-identical, so it stays cached).
+        let project = self.project_block(session, &agent, &cancel).await?;
+        if *cancel.borrow() {
+            return Ok(Outcome::Cancelled);
+        }
+        system.extend(project);
         // One cache key per agent: sessions of the same agent share the stable prefix.
         let cache_key = format!("bridge-native-{}", agent.id);
         // The compute governor picks model and effort per step (see governor.rs). A capsule

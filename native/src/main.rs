@@ -27,6 +27,9 @@ USAGE:
   bridge [--home DIR] desktop status|forget AGENT
   bridge [--home DIR] a2a                   A2A addresses of your agents and their token
                                                    The managed browser; forget signs an agent out everywhere
+  bridge [--home DIR] project [status|trust|deny|forget] [--agent ID]
+                                                   The workspace's AGENTS.md / CLAUDE.md / .cursorrules
+                                                   and whether you approved this version
   bridge [--home DIR] skills list           Installed skills
   bridge [--home DIR] mcp list|tools NAME|login NAME
                                                    MCP servers: list, show tools, sign in (OAuth)
@@ -340,6 +343,42 @@ async fn run(mut args: Vec<String>) -> Result<()> {
             Some("chatgpt") => bridge_native::auth::login_chatgpt(&config.home).await,
             _ => bail!("usage: bridge login chatgpt"),
         },
+        "project" => {
+            let mut agent = config.agents.first().map(|a| a.id.clone());
+            let mut verb = "status".to_string();
+            let mut it = args[1..].iter();
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--agent" => agent = it.next().cloned(),
+                    v => verb = v.to_string(),
+                }
+            }
+            let agent = agent.context("no agent; pass --agent ID")?;
+            let engine = Engine::open(config)?;
+            let status = match verb.as_str() {
+                "status" => engine.project_status(&agent)?,
+                "trust" => engine.project_decide(&agent, "trusted")?,
+                "deny" => engine.project_decide(&agent, "declined")?,
+                "forget" => engine.project_decide(&agent, "forget")?,
+                other => bail!("unknown `project {other}`; use status, trust, deny or forget"),
+            };
+            match status["file"].as_str() {
+                None => println!(
+                    "No project instruction file at the root of {}",
+                    status["workspace"].as_str().unwrap_or("")
+                ),
+                Some(file) => println!(
+                    "{file}
+  {} characters, sha256 {}
+  {}",
+                    status["chars"],
+                    &status["hash"].as_str().unwrap_or("")
+                        [..12.min(status["hash"].as_str().unwrap_or("").len())],
+                    status["status"].as_str().unwrap_or("")
+                ),
+            }
+            Ok(())
+        }
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             Ok(())
