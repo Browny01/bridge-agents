@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { expect, test } from '@playwright/test';
-import { connectNative, openSettings } from './native-fixture';
+import { connectNative, openSettings, settingsSection } from './native-fixture';
 
 test('Native routines preview plain English, pause, resume, run and show history', async ({
   page,
@@ -114,9 +114,19 @@ test('Native memory edits, forgets, shows a diff and undoes the change', async (
       .locator('.memory-editor + .memory-actions')
       .nth(index)
       .getByRole('button', { name: 'Save' });
+    // An unsaved draft in the other editor must survive the reload this save triggers.
+    const other = page.getByRole('textbox', { name: settings[1 - index][0], exact: true });
+    const draft = `Draft ${index}`;
+    await other.fill(draft);
+    const reloads = () => native.calls.filter((call) => call.method === 'memory.list').length;
+    const before = reloads();
     await editor.fill(text);
     await save.click();
+    // The save reloads memory; only after that reload are the shown values meaningful.
+    await expect.poll(reloads).toBeGreaterThan(before);
     await expect(save).toBeDisabled();
+    await expect(editor).toHaveValue(text);
+    await expect(other).toHaveValue(draft);
     expect(native.calls).toContainEqual({
       method: 'memory.write',
       params: { agent: 'fixture', kind, text },
@@ -185,7 +195,7 @@ test('Native skills and MCP settings persist fixture changes', async ({ page }) 
   await skill.uncheck();
   await page.getByRole('button', { name: 'Save enabled capabilities' }).click();
   await expect(page.getByText('Saved.', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'MCP servers', exact: true }).click();
+  await settingsSection(page, 'MCP servers');
   await page.getByRole('button', { name: 'Add MCP server' }).click();
   const add = page.getByRole('dialog', { name: 'Add MCP server' });
   await add.getByLabel('Name', { exact: true }).fill('notes');
@@ -206,7 +216,7 @@ test('Native skills and MCP settings persist fixture changes', async ({ page }) 
   page.once('dialog', (dialog) => void dialog.accept());
   await row.getByRole('button', { name: 'Remove MCP server notes' }).click();
   await expect(row).toHaveCount(0);
-  await page.getByRole('button', { name: 'Skills & tools', exact: true }).click();
+  await settingsSection(page, 'Skills & tools');
   await expect(skill).not.toBeChecked();
 
   expect(native.calls).toEqual(

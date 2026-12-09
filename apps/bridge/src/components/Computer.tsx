@@ -211,7 +211,16 @@ function Viewer() {
           <div className="computer-empty">
             <Monitor size={22} strokeWidth={1.5} />
             {connectionStatus !== 'connected' ? (
-              <Button variant="primary" onClick={() => useBridge.setState({ settings: true })}>
+              <Button
+                variant="primary"
+                onClick={() =>
+                  useBridge.setState({
+                    settings: true,
+                    settingsSection: 'connections',
+                    settingsList: false,
+                  })
+                }
+              >
                 Connect to view
               </Button>
             ) : (

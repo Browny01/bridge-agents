@@ -168,5 +168,12 @@ export async function connectNative(
 
 export async function openSettings(page: Page, section: string) {
   await page.keyboard.press('Control+,');
+  await settingsSection(page, section);
+}
+
+/** Opens a Settings section. Phones show the section list and a section page as two screens. */
+export async function settingsSection(page: Page, section: string) {
+  const back = page.getByRole('button', { name: 'All settings', exact: true });
+  if (await back.isVisible()) await back.click();
   await page.getByRole('button', { name: section, exact: true }).click();
 }

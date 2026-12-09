@@ -22,11 +22,12 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { Button, IconButton } from '@bridge/ui';
+import { Button, IconButton, SegmentedTabs } from '@bridge/ui';
 import { useBridge } from './lib/store';
 import { BotAvatar, BridgeMark } from './components/Brand';
 const Plugins = lazy(() => import('./components/Plugins').then((m) => ({ default: m.Plugins })));
 import { BotList } from './components/BotList';
+import { keepSettingsFocus } from './lib/settingsFocus';
 import { useFolders } from './lib/folders';
 const Groups = lazy(() => import('./components/Groups').then((m) => ({ default: m.Groups })));
 const Settings = lazy(() => import('./components/Settings').then((m) => ({ default: m.Settings })));
@@ -160,8 +161,15 @@ export default function App() {
   const bot = s.profiles.find((p) => p.id === s.profile);
   const connection = s.connections.find((c) => c.id === s.connectionId);
   const report = (e: unknown) => useBridge.setState({ error: String(e) });
+  // Settings is a full surface with its own sidebar, so the agent list steps aside while it is open.
+  const agentList = s.sidebar && !s.settings;
+  // Opening Settings starts on the section list on phones; desktop shows list and page together.
   const settings = () =>
-    useBridge.setState({ settings: true, ...(innerWidth < 760 ? { sidebar: false } : {}) });
+    useBridge.setState({
+      settings: true,
+      settingsList: true,
+      ...(innerWidth < 760 ? { sidebar: false } : {}),
+    });
 
   useEffect(() => {
     const mq = matchMedia('(prefers-color-scheme: dark)');
@@ -186,7 +194,7 @@ export default function App() {
       }
       if (e.key === ',') {
         e.preventDefault();
-        useBridge.setState({ settings: true });
+        useBridge.setState({ settings: true, settingsList: true });
       }
       if (e.key === 'b') {
         e.preventDefault();
@@ -258,14 +266,14 @@ export default function App() {
         }
       >
         <div
-          className={`app-shell ${s.sidebar ? 'sidebar-open' : 'sidebar-closed'} ${inspector ? 'inspector-open' : ''}`}
+          className={`app-shell ${agentList ? 'sidebar-open' : 'sidebar-closed'} ${inspector ? 'inspector-open' : ''} ${s.settings ? 'settings-open' : ''}`}
         >
           <aside
             className="sidebar"
             aria-label="Agents"
-            data-open={s.sidebar}
-            aria-hidden={!s.sidebar}
-            inert={!s.sidebar}
+            data-open={agentList}
+            aria-hidden={!agentList}
+            inert={!agentList}
           >
             <div className="sidebar-inner">
               <div className="sidebar-toolbar" data-tauri-drag-region>
@@ -349,7 +357,7 @@ export default function App() {
                   </span>
                   Plugins
                 </button>
-                <button onClick={settings}>
+                <button onClick={settings} data-settings-trigger>
                   <span className="footer-icon">
                     <Gear size={19} />
                   </span>
@@ -361,9 +369,9 @@ export default function App() {
           <button
             className="sidebar-scrim"
             aria-label="Close navigation"
-            data-open={s.sidebar}
-            tabIndex={s.sidebar ? 0 : -1}
-            aria-hidden={!s.sidebar}
+            data-open={agentList}
+            tabIndex={agentList ? 0 : -1}
+            aria-hidden={!agentList}
             onClick={() => useBridge.setState({ sidebar: false })}
           />
           <main className="main-workspace">
@@ -406,7 +414,12 @@ export default function App() {
                       </button>
                     </Dropdown.Trigger>
                     <Dropdown.Portal>
-                      <Dropdown.Content className="dropdown-content" align="end" sideOffset={6}>
+                      <Dropdown.Content
+                        className="dropdown-content"
+                        align="end"
+                        sideOffset={6}
+                        onCloseAutoFocus={keepSettingsFocus}
+                      >
                         <Dropdown.Item
                           disabled={s.status !== 'connected'}
                           onSelect={() => s.newChat()}
@@ -447,7 +460,11 @@ export default function App() {
                 <div className="activity-alert" role="status">
                   <button
                     onClick={() =>
-                      useBridge.setState({ settings: true, settingsSection: 'activity' })
+                      useBridge.setState({
+                        settings: true,
+                        settingsSection: 'activity',
+                        settingsList: false,
+                      })
                     }
                   >
                     {latestActivity.title}
@@ -515,20 +532,15 @@ export default function App() {
               <IconButton label="Close agent details" onClick={() => setInspector(false)}>
                 <ChevronLeft size={19} />
               </IconButton>
-              <div className="panel-tabs" role="tablist" aria-label="Agent details">
-                {panelTabs.map((t) => (
-                  <button
-                    key={t.id}
-                    role="tab"
-                    id={`panel-tab-${t.id}`}
-                    aria-selected={tab === t.id}
-                    aria-controls={`panel-${t.id}`}
-                    onClick={() => openPanel(t.id)}
-                  >
-                    {t.label}
-                  </button>
-                ))}
-              </div>
+              <SegmentedTabs
+                className="panel-tabs"
+                label="Agent details"
+                items={panelTabs}
+                value={tab}
+                onChange={openPanel}
+                tabId={(id) => `panel-tab-${id}`}
+                panelId={(id) => `panel-${id}`}
+              />
               <IconButton label="Agent connection settings" onClick={settings}>
                 <Settings2 size={18} />
               </IconButton>

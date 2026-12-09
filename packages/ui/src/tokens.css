@@ -1,0 +1,263 @@
+/*
+ * Bridge design tokens.
+ *
+ * One source of truth for colour, type, space, radius, elevation and motion, in both themes.
+ * Dark is the default (`:root`); light applies when the app sets `data-theme="light"` on <html>
+ * (Bridge resolves "System" to one of the two from `prefers-color-scheme`).
+ *
+ * Sizes are in rem. Bridge sets the root font size to 14px × the "Interface size" preference,
+ * so `calc(Npx-equivalent)` values below are written as `calc(N * var(--px))` to keep every
+ * token scaling with that preference.
+ *
+ * The bottom of this file maps the older variables (--bg, --panel, --muted …) onto these tokens,
+ * so components written before the design system pick the new palette up automatically.
+ * Documentation: docs/design-system.md
+ */
+
+:root {
+  /* 1px at the default interface size; scales with the "Interface size" preference. */
+  --px: calc(1rem / 14);
+
+  /* ── colour · dark (default) ── */
+  --color-bg: #111113;
+  --color-bg-subtle: #0c0c0e;
+  --color-surface: #18181b;
+  --color-surface-raised: #212124;
+  --color-surface-sunken: #0b0b0d;
+  --color-hover: #1c1c1f;
+  --color-active: #27272b;
+  --color-segment-on: #3a3a3f;
+  --color-overlay: rgb(0 0 0 / 0.56);
+  --color-border: rgb(255 255 255 / 0.075);
+  --color-border-strong: rgb(255 255 255 / 0.13);
+  --color-text: #f4f4f5;
+  --color-text-secondary: #a1a1aa;
+  --color-text-tertiary: #92929b;
+  --color-text-inverse: #0a0a0b;
+  --color-accent: var(--accent, #eeeeee);
+  --color-accent-fg: var(--accent-text, #111111);
+  --color-accent-soft: color-mix(in srgb, var(--color-accent) 14%, transparent);
+  --color-bubble-own: #27272b;
+  --color-bubble-own-fg: var(--color-text);
+  --color-success: #4ade80;
+  --color-warning: #fbbf24;
+  --color-danger: #f87171;
+  --color-info: #7cb2ff;
+  --color-mention: #c3ec6c;
+  --color-success-soft: color-mix(in srgb, var(--color-success) 14%, transparent);
+  --color-warning-soft: color-mix(in srgb, var(--color-warning) 14%, transparent);
+  --color-danger-soft: color-mix(in srgb, var(--color-danger) 14%, transparent);
+  --color-code-bg: #0b0b0d;
+
+  /* ── type ── */
+  --font-sans:
+    'Inter', 'SF Pro Text', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+  --text-2xs: calc(11 * var(--px));
+  --text-xs: calc(12 * var(--px));
+  --text-sm: calc(13 * var(--px));
+  --text-base: calc(14 * var(--px));
+  --text-md: calc(15 * var(--px));
+  --text-lg: calc(17 * var(--px));
+  --text-xl: calc(20 * var(--px));
+  --text-2xl: calc(24 * var(--px));
+  --text-3xl: calc(30 * var(--px));
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 680;
+  --leading-tight: 1.2;
+  --leading-snug: 1.35;
+  --leading-normal: 1.5;
+  --leading-relaxed: 1.65;
+  --tracking-tight: -0.02em;
+  --tracking-display: -0.03em;
+
+  /* ── space (4px grid) ── */
+  --space-0-5: calc(2 * var(--px));
+  --space-1: calc(4 * var(--px));
+  --space-1-5: calc(6 * var(--px));
+  --space-2: calc(8 * var(--px));
+  --space-2-5: calc(10 * var(--px));
+  --space-3: calc(12 * var(--px));
+  --space-4: calc(16 * var(--px));
+  --space-5: calc(20 * var(--px));
+  --space-6: calc(24 * var(--px));
+  --space-8: calc(32 * var(--px));
+  --space-10: calc(40 * var(--px));
+  --space-12: calc(48 * var(--px));
+  --space-16: calc(64 * var(--px));
+
+  /* ── radius ── */
+  --radius-xs: calc(6 * var(--px));
+  --radius-sm: calc(8 * var(--px));
+  --radius-md: calc(12 * var(--px));
+  --radius-lg: calc(16 * var(--px));
+  --radius-xl: calc(20 * var(--px));
+  --radius-2xl: calc(24 * var(--px));
+  --radius-full: 999px;
+
+  /* ── elevation ── */
+  --shadow-xs: 0 1px 2px rgb(0 0 0 / 0.3);
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.28), 0 2px 8px -2px rgb(0 0 0 / 0.3);
+  --shadow-md: 0 1px 3px rgb(0 0 0 / 0.3), 0 10px 28px -10px rgb(0 0 0 / 0.55);
+  --shadow-lg: 0 2px 6px rgb(0 0 0 / 0.3), 0 28px 72px -18px rgb(0 0 0 / 0.7);
+  --shadow-inset: inset 0 1px 0 rgb(255 255 255 / 0.04);
+
+  /* ── motion ── */
+  --duration-fast: 120ms;
+  --duration-base: 180ms;
+  --duration-slow: 280ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* ── focus ── */
+  --focus-ring-color: color-mix(in srgb, var(--color-accent) 75%, transparent);
+  --focus-ring: 0 0 0 2px var(--color-bg), 0 0 0 4px var(--focus-ring-color);
+
+  /* ── layout ── */
+  --control-h-sm: calc(28 * var(--px));
+  --control-h: calc(36 * var(--px));
+  --control-h-lg: calc(44 * var(--px));
+
+  /* ── settings surface (macOS-settings-like frame; see docs/design-system.md › Settings) ── */
+  --settings-frame-radius: calc(20 * var(--px));
+  --settings-frame-border: rgb(255 255 255 / 0.08);
+  --settings-sidebar-w: calc(272 * var(--px));
+  --settings-sidebar-bg: #161618;
+  --settings-sidebar-border: rgb(255 255 255 / 0.07);
+  --settings-search-h: calc(44 * var(--px));
+  --settings-search-bg: #1d1d20;
+  --settings-nav-h: calc(40 * var(--px));
+  --settings-nav-text: #b4b4bc;
+  --settings-nav-active: #26262a;
+  --settings-group-label: #8e8e96;
+  --settings-content-bg: var(--color-bg);
+  --settings-content-max: calc(720 * var(--px));
+  --card-radius-lg: calc(16 * var(--px));
+  --settings-card-bg: var(--color-surface);
+  --settings-card-border: rgb(255 255 255 / 0.08);
+  --settings-card-shadow: none;
+  --settings-divider: rgb(255 255 255 / 0.06);
+  --settings-row-desc: #a1a1aa;
+  --row-pad-y: calc(18 * var(--px));
+  --row-pad-x: calc(20 * var(--px));
+
+  /* ── links in chat: ≥ 4.5:1 on the page and on both bubble fills ── */
+  --color-link: #5fb6dc;
+}
+
+:root[data-theme='light'] {
+  /* ── colour · light ── */
+  --color-bg: #ffffff;
+  --color-bg-subtle: #f7f7f8;
+  --color-surface: #ffffff;
+  --color-surface-raised: #f4f4f5;
+  --color-surface-sunken: #f7f7f8;
+  --color-hover: #f1f1f2;
+  --color-active: #ebebed;
+  --color-segment-on: #ffffff;
+  --color-overlay: rgb(15 15 20 / 0.28);
+  --color-border: rgb(10 10 15 / 0.08);
+  --color-border-strong: rgb(10 10 15 / 0.14);
+  --color-text: #0a0a0b;
+  --color-text-secondary: #5f5f67;
+  --color-text-tertiary: #68686f;
+  --color-text-inverse: #ffffff;
+  --color-accent: var(--accent, #171717);
+  --color-accent-fg: var(--accent-text, #ffffff);
+  --color-bubble-own: #f1f1f2;
+  --color-success: #166534;
+  --color-warning: #9a3412;
+  --color-danger: #991b1b;
+  --color-info: #1d4ed8;
+  --color-mention: #3f7d12;
+  --color-code-bg: #f7f7f8;
+
+  --shadow-xs: 0 1px 2px rgb(15 15 25 / 0.04);
+  --shadow-sm: 0 1px 2px rgb(15 15 25 / 0.04), 0 2px 10px -2px rgb(15 15 25 / 0.05);
+  --shadow-md: 0 1px 3px rgb(15 15 25 / 0.05), 0 12px 32px -12px rgb(15 15 25 / 0.12);
+  --shadow-lg: 0 2px 8px rgb(15 15 25 / 0.06), 0 30px 80px -20px rgb(15 15 25 / 0.22);
+  --shadow-inset: inset 0 1px 0 rgb(255 255 255 / 0.6);
+
+  --settings-frame-border: #ececec;
+  --settings-sidebar-bg: #f9f9f9;
+  --settings-sidebar-border: #ececec;
+  --settings-search-bg: #ffffff;
+  --settings-nav-text: #555555;
+  --settings-nav-active: #ececec;
+  --settings-group-label: #6b6b6b;
+  --settings-card-border: #e8e8e8;
+  --settings-card-shadow: 0 1px 2px rgb(15 15 25 / 0.03);
+  --settings-divider: #efefef;
+  --settings-row-desc: #707070;
+
+  --color-link: #1a6f96;
+}
+
+/* A coloured accent tints your own messages, like the reference's green "sent" bubble. */
+:root[data-accent]:not([data-accent='neutral']) {
+  --color-bubble-own: color-mix(in srgb, var(--accent) 17%, var(--color-bg));
+}
+:root[data-theme='light'][data-accent]:not([data-accent='neutral']) {
+  --color-bubble-own: color-mix(in srgb, var(--accent) 10%, var(--color-bg));
+}
+/*
+ * Links follow a coloured accent. Each value is ≥ 4.5:1 on the page, on the sent bubble (tinted
+ * with that accent) and on the assistant bubble, in its theme. Dark accents pass as they are;
+ * light ones are darkened where needed. Checked by tests/ui/design.spec.ts.
+ */
+:root[data-accent]:not([data-accent='neutral']) {
+  --color-link: var(--accent);
+}
+:root[data-theme='light'][data-accent='blue'] {
+  --color-link: #245fe2;
+}
+:root[data-theme='light'][data-accent='violet'] {
+  --color-link: #7c3aed;
+}
+:root[data-theme='light'][data-accent='green'] {
+  --color-link: #147839;
+}
+:root[data-theme='light'][data-accent='amber'] {
+  --color-link: #a94e08;
+}
+:root[data-theme='light'][data-accent='rose'] {
+  --color-link: #cb1a41;
+}
+/* Light green and amber accents are darkened so links and focus rings keep AA contrast. */
+:root[data-theme='light'][data-accent='green'] {
+  --accent: #15803d;
+}
+:root[data-theme='light'][data-accent='amber'] {
+  --accent: #b45309;
+}
+
+/* ── legacy aliases: older components read these names ── */
+:root,
+:root[data-theme='light'] {
+  --bg: var(--color-bg);
+  --rail: var(--color-bg-subtle);
+  --panel: var(--color-surface);
+  --card: var(--color-surface);
+  --hover: var(--color-hover);
+  --selected: var(--color-active);
+  --text: var(--color-text);
+  --muted: var(--color-text-secondary);
+  --faint: var(--color-text-tertiary);
+  --line: var(--color-border);
+  --error: var(--color-danger);
+  --success: var(--color-success);
+  --bubble: var(--color-surface-raised);
+  --user-bubble: var(--color-bubble-own);
+  --user-text: var(--color-bubble-own-fg);
+  --composer: var(--color-surface-raised);
+  --seg-on: var(--color-surface);
+  --shadow: var(--shadow-lg);
+  --accent-soft: var(--color-accent-soft);
+  --font-sans:
+    'Inter', 'SF Pro Text', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+}
+:root:not([data-theme='light']) {
+  --seg-on: var(--color-active);
+}
