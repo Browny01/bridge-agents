@@ -1043,6 +1043,15 @@ html[data-titlebar='true'] .settings-sidebar-top {
   background-color: transparent;
   box-shadow: none;
 }
+/* Agent Link setup sits in its own card under Connections. */
+.settings-content .s-card > .agent-link.connection-form {
+  margin: 0;
+  padding: var(--row-pad-y) var(--row-pad-x);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
 .s-row-expand > .connection-form {
   margin: 0;
   padding: 0;

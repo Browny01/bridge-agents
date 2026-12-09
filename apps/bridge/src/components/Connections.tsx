@@ -2,6 +2,7 @@ import { Fragment, useState, type FormEvent } from 'react';
 import {
   Bot,
   Cloud,
+  Code,
   ExternalLink,
   Laptop,
   Network,
@@ -10,13 +11,22 @@ import {
   Sparkles,
   Trash2,
   Waypoints,
+  Inbox,
   type LucideIcon,
 } from 'lucide-react';
 import { Badge, Button, IconButton } from '@bridge/ui';
 import { validateEndpoint, type ConnectionConfig } from '@bridge/core';
-import { platformFor, platforms, splitAddress, type Platform } from '@bridge/agents';
+import {
+  AgentLinkProvider,
+  platformFor,
+  platforms,
+  splitAddress,
+  type Platform,
+} from '@bridge/agents';
 import { useBridge } from '../lib/store';
 import { nativeAvailable } from '../lib/native';
+import { acpUnavailable } from '../lib/acp-transport';
+import { AgentLinkSetup } from './AgentLinkSetup';
 import { Group } from './settings-ui';
 
 const icons: Record<string, LucideIcon> = {
@@ -27,6 +37,12 @@ const icons: Record<string, LucideIcon> = {
   lmstudio: Laptop,
   'openai-compatible': Cloud,
   a2a: Network,
+  'muse-code': Code,
+  xai: Cloud,
+  'meta-model-api': Cloud,
+  'grok-bot': Inbox,
+  'openai-dots': Inbox,
+  'muse-app': Inbox,
 };
 
 export function Connections() {
@@ -36,6 +52,8 @@ export function Connections() {
   const [address, setAddress] = useState('');
   const [token, setToken] = useState('');
   const [model, setModel] = useState('');
+  const [cwd, setCwd] = useState('');
+  const [command, setCommand] = useState('');
   const [remember, setRemember] = useState(true);
   const [error, setError] = useState('');
   const [editing, setEditing] = useState<string>();
@@ -46,6 +64,8 @@ export function Connections() {
     setName(existing?.name ?? next?.name ?? '');
     setAddress(existing ? existing.url + (existing.path ?? '') : (next?.url ?? 'https://'));
     setModel(existing?.model ?? '');
+    setCwd(existing?.cwd ?? '');
+    setCommand(existing?.command ?? '');
     setToken('');
     setError('');
   }
@@ -54,6 +74,28 @@ export function Connections() {
     if (!platform?.provider) return;
     setError('');
     try {
+      if (platform.provider === 'acp') {
+        const blocked = acpUnavailable();
+        if (blocked) throw new Error(blocked);
+        const folder = cwd.trim();
+        if (!/^(\/|[A-Za-z]:[\\/])/.test(folder))
+          throw new Error('Enter the full path of the project folder.');
+        await s.connect(
+          {
+            id: editing ?? crypto.randomUUID(),
+            name: name.trim() || platform.name,
+            provider: 'acp',
+            url: '',
+            platform: platform.id,
+            cwd: folder,
+            ...(command.trim() ? { command: command.trim() } : {}),
+          },
+          '',
+          false,
+        );
+        setPlatform(undefined);
+        return;
+      }
       const { url, path } = splitAddress(address);
       const origin = validateEndpoint(url).origin;
       if (platform.provider === 'hermes' && path)
@@ -116,26 +158,58 @@ export function Connections() {
             ))}
           </ol>
         )}
+        {platform.note && <div className="notice">{platform.note}</div>}
         <label>
           Connection name
           <input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} required />
         </label>
-        <label>
-          {platform.provider === 'hermes' ? 'Gateway origin' : 'Address'}
-          <input
-            value={address}
-            onChange={(e) => setAddress(e.target.value)}
-            placeholder={
-              platform.provider === 'hermes'
-                ? 'https://hermes.example.com'
-                : platform.provider === 'a2a'
-                  ? 'https://agent.example.com'
-                  : 'https://host.example.com/v1'
-            }
-            required
-            type="url"
-          />
-        </label>
+        {platform.provider === 'acp' && (
+          <>
+            <label>
+              Project folder
+              <input
+                value={cwd}
+                onChange={(e) => setCwd(e.target.value)}
+                placeholder="/home/you/projects/my-app"
+                required
+                autoComplete="off"
+              />
+            </label>
+            <label>
+              Program path (optional)
+              <input
+                value={command}
+                onChange={(e) => setCommand(e.target.value)}
+                placeholder="Leave blank to find muse on PATH, or enter its full path"
+                autoComplete="off"
+              />
+            </label>
+          </>
+        )}
+        {platform.provider !== 'acp' && (
+          <label>
+            {platform.provider === 'hermes'
+              ? 'Gateway origin'
+              : platform.provider === 'link'
+                ? 'Bridge Native address'
+                : 'Address'}
+            <input
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              placeholder={
+                platform.provider === 'hermes'
+                  ? 'https://hermes.example.com'
+                  : platform.provider === 'a2a'
+                    ? 'https://agent.example.com'
+                    : platform.provider === 'link'
+                      ? 'Bridge Native address, such as http://127.0.0.1:9150'
+                      : 'https://host.example.com/v1'
+              }
+              required
+              type="url"
+            />
+          </label>
+        )}
         {platform.auth !== 'none' && (
           <label>
             {platform.authLabel ?? 'Session token'}
@@ -226,7 +300,9 @@ export function Connections() {
                         ? c.provider === 'native'
                           ? 'This computer'
                           : 'Local gateway'
-                        : c.url + (c.path ?? '')}
+                        : c.provider === 'acp'
+                          ? (c.cwd ?? '')
+                          : c.url + (c.path ?? '')}
                     </small>
                   </div>
                   <div className="s-row-control">
@@ -257,6 +333,11 @@ export function Connections() {
               </Fragment>
             );
           })}
+        </Group>
+      )}
+      {s.status === 'connected' && s.provider instanceof AgentLinkProvider && (
+        <Group title="Agent Link">
+          <AgentLinkSetup provider={s.provider} />
         </Group>
       )}
       <Group title="This computer">
@@ -298,7 +379,8 @@ export function Connections() {
       <Group title="Add an agent platform">
         {platforms.map((p) => {
           const Icon = icons[p.id] ?? Bot;
-          const available = !!p.provider;
+          const unavailable = p.desktopOnly && acpUnavailable() ? p.desktopOnly : undefined;
+          const available = !!p.provider && !unavailable;
           const selected = platform?.id === p.id && !editing;
           return (
             <Fragment key={p.id}>
@@ -311,21 +393,32 @@ export function Connections() {
                   <small>{p.tagline}</small>
                 </div>
                 <div className="s-row-control">
-                  <span className="platform-badge" data-status={p.status}>
-                    {p.status === 'native'
-                      ? 'Native'
-                      : p.status === 'compatible'
-                        ? 'Compatible'
-                        : 'Soon'}
-                  </span>
+                  {available && (
+                    <span className="platform-badge" data-status={p.status}>
+                      {p.status === 'native'
+                        ? 'Native'
+                        : p.status === 'compatible'
+                          ? p.provider === 'link'
+                            ? 'Agent Link'
+                            : 'Compatible'
+                          : 'Soon'}
+                    </span>
+                  )}
+                  {/* Unavailable platforms say why on the (disabled) button itself. */}
                   <Button
                     disabled={!available}
-                    title={p.blocker}
-                    aria-label={available ? `Add ${p.name}` : `${p.name} (coming soon)`}
+                    title={p.blocker ?? unavailable}
+                    aria-label={
+                      available
+                        ? `Add ${p.name}`
+                        : unavailable
+                          ? `${p.name} (desktop app only)`
+                          : `${p.name} (coming soon)`
+                    }
                     aria-expanded={available ? selected : undefined}
-                    onClick={() => (selected ? pick(undefined) : pick(p))}
+                    onClick={() => pick(p)}
                   >
-                    Connect
+                    {available ? 'Connect' : unavailable ? 'Desktop app only' : 'Coming soon'}
                   </Button>
                 </div>
               </div>

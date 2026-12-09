@@ -1,5 +1,6 @@
 //! Bridge Native: a local-first agent runtime. See docs/native/architecture.md.
 
+pub mod agent_link;
 pub mod approvals;
 pub mod apps;
 pub mod atspi;
@@ -26,6 +27,7 @@ pub mod mcp_auth;
 pub mod memory;
 pub mod model;
 pub mod policy;
+pub mod project;
 pub mod rfb;
 pub mod routines;
 pub mod sandbox;

@@ -56,6 +56,28 @@ describe('Bridge Native provider', () => {
     expect(seen.at(-1)).toMatchObject({ seq: 13, sessionId: 's1' });
   });
 
+  it('ignores event kinds it does not know (summaries, side calls, commands)', () => {
+    const socket: WireSocket = { send() {}, close() {}, onmessage: null, onclose: null };
+    const provider = new BridgeNativeProvider(async () => socket);
+    const seen: AgentEvent[] = [];
+    provider.subscribe((e) => seen.push(e));
+    provider.handle(ev(20, 'context.omitted', { before: 3, turns: 2, summary: 's', manual: true }));
+    provider.handle(ev(21, 'llm.call', { purpose: 'summary', cost: 0 }));
+    expect(seen).toEqual([]);
+    // /compact's reply finishes the turn like any reply.
+    provider.handle(
+      ev(22, 'assistant.message', {
+        text: 'Compacted 2 earlier turns',
+        calls: [],
+        command: 'compact',
+      }),
+    );
+    provider.handle(ev(23, 'turn.done', {}));
+    expect(seen.map((e) => [e.type, e.payload.text])).toEqual([
+      ['message.complete', 'Compacted 2 earlier turns'],
+    ]);
+  });
+
   it('turns approval requests and staged sends into approval cards until settled', () => {
     const card = {
       id: 'ap1',
@@ -194,6 +216,96 @@ describe('Bridge Native provider', () => {
       method: 'turn.submit',
       params: { attachments: [{ handle: 'h:f', name: 'big.bin' }] },
     });
+  });
+
+  describe('slash commands through Bridge', () => {
+    /** A runtime that answers `runtime.describe` with `describe` and records every request. */
+    async function runtime(describe: Record<string, unknown>) {
+      const sent: { method: string; params: Record<string, unknown> }[] = [];
+      const socket: WireSocket = {
+        send(text: string) {
+          const req = JSON.parse(text);
+          sent.push(req);
+          const result =
+            req.method === 'runtime.describe'
+              ? { seq: 0, journal: 'j', ...describe }
+              : req.method === 'blobs.write'
+                ? { handle: 'h:f', size: 3 }
+                : { ok: true };
+          queueMicrotask(() =>
+            socket.onmessage?.(JSON.stringify({ jsonrpc: '2.0', id: req.id, result })),
+          );
+        },
+        close() {},
+        onmessage: null,
+        onclose: null,
+      };
+      const provider = new BridgeNativeProvider(async () => socket);
+      await provider.connect();
+      return { provider, sent };
+    }
+
+    /** What Bridge's store does with a message (apps/bridge/src/lib/store.ts), unchanged. */
+    async function send(
+      provider: BridgeNativeProvider,
+      text: string,
+      attachments: Parameters<BridgeNativeProvider['submit']>[3] = [],
+    ) {
+      if (text.startsWith('/')) {
+        const match = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(text);
+        if (match) {
+          const result = await provider.management.write('command', 'a', {
+            session_id: 's1',
+            name: match[1],
+            arg: match[2] ?? '',
+          });
+          expect(result.type).toBe('send');
+          text = String(result.message ?? text);
+        }
+      }
+      await provider.submit('s1', 'a', text, attachments);
+    }
+
+    it('lists the commands the runtime handles for the slash menu', async () => {
+      const { provider } = await runtime({
+        commands: [['compact', 'Summarise older turns'], ['broken'], 7],
+      });
+      expect(await provider.management.read('commands', 'a')).toEqual({
+        pairs: [['compact', 'Summarise older turns']],
+      });
+    });
+
+    it('lists no commands on an older runtime', async () => {
+      const { provider } = await runtime({});
+      expect(await provider.management.read('commands', 'a')).toEqual({ pairs: [] });
+    });
+
+    it.each([
+      '/compact keep the launch details',
+      '/etc/hosts  has two   spaces here\nand a second line',
+      '/unknown-command with words',
+      '/compactly \t is an unknown command  ',
+      '/compact\n  keep   this  \n',
+      '/',
+      '/tmp/report.csv',
+    ])('sends %j to the runtime exactly as typed', async (text) => {
+      const { provider, sent } = await runtime({ commands: [['compact', 'x']] });
+      await send(provider, text);
+      expect(sent.at(-1)).toMatchObject({ method: 'turn.submit', params: { session: 's1', text } });
+    });
+
+    it.each(['/etc/hosts is attached', '/compact  keep the attached file  '])(
+      'keeps attachments on %j with an older runtime',
+      async (text) => {
+        const { provider, sent } = await runtime({});
+        const a = await provider.attach('s1', 'a', new File(['abc'], 'a.txt'));
+        await send(provider, text, [a]);
+        expect(sent.at(-1)).toMatchObject({
+          method: 'turn.submit',
+          params: { text, attachments: [{ handle: 'h:f', name: 'a.txt' }] },
+        });
+      },
+    );
   });
 
   it('shows generative UI with the next reply and marks sent forms', () => {

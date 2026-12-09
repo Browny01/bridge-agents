@@ -14,7 +14,17 @@ import type {
 } from '@bridge/core';
 import { HermesProvider } from '@bridge/hermes';
 import { BridgeNativeProvider } from '@bridge/native';
-import { A2AProvider, OpenAIProvider, platformFor, type HubAgent } from '@bridge/agents';
+import {
+  A2AProvider,
+  AcpProvider,
+  AgentLinkProvider,
+  linkPlatforms,
+  OpenAIProvider,
+  platformFor,
+  type HubAgent,
+  type LinkPlatform,
+} from '@bridge/agents';
+import { acpTransport } from './acp-transport';
 import { agentHttp } from './agent-http';
 import { deviceSessionStore, forgetDeviceSessions } from './session-store';
 import { NativeGateway, nativeAvailable, openRuntimeSocket } from './native';
@@ -64,7 +74,7 @@ function loadConfigs(): ConnectionConfig[] {
               typeof c.id === 'string' &&
               typeof c.name === 'string' &&
               typeof c.url === 'string' &&
-              ['hermes', 'openai', 'a2a', 'native'].includes(c.provider),
+              ['hermes', 'openai', 'a2a', 'native', 'acp', 'link'].includes(c.provider),
           )
           .map((c) => ({
             id: c.id,
@@ -75,6 +85,8 @@ function loadConfigs(): ConnectionConfig[] {
             ...(typeof c.platform === 'string' ? { platform: c.platform } : {}),
             ...(typeof c.path === 'string' ? { path: c.path } : {}),
             ...(typeof c.model === 'string' ? { model: c.model } : {}),
+            ...(typeof c.cwd === 'string' ? { cwd: c.cwd } : {}),
+            ...(typeof c.command === 'string' ? { command: c.command } : {}),
           }))
       : [];
   } catch {
@@ -190,6 +202,28 @@ function makeConnection(config: ConnectionConfig, token: string, remember: boole
     });
     return entry;
   }
+  if (config.provider === 'acp')
+    return {
+      provider: new AcpProvider(
+        acpTransport(config),
+        {
+          agentId: config.platform ?? 'acp',
+          name: platformFor(config)?.name ?? 'Coding agent',
+          cwd: config.cwd ?? '',
+          loginHint: config.platform === 'muse-code' ? 'Run `muse login` in a terminal' : undefined,
+        },
+        deviceSessionStore(config.id),
+      ),
+    } as OpenConnection;
+  if (config.provider === 'link')
+    return {
+      provider: new AgentLinkProvider(
+        agentHttp(config, token, remember),
+        (config.platform && config.platform in linkPlatforms
+          ? config.platform
+          : 'grok-bot') as LinkPlatform,
+      ),
+    } as OpenConnection;
   if (config.provider === 'a2a')
     return {
       provider: new A2AProvider(
@@ -648,16 +682,18 @@ export const useBridge = create<BridgeState>((set, get) => ({
       config.local !== true &&
       !get().connections.some((c) => c.id !== id && c.url === config.url)
     ) {
-      await invoke(
+      const command = (
         {
           hermes: 'forget_credential',
           native: 'forget_runtime_credential',
           openai: 'forget_agent_credential',
           a2a: 'forget_agent_credential',
-        }[config.provider],
-        { url: config.url },
-      );
-      if (config.provider === 'openai' || config.provider === 'a2a')
+          link: 'forget_agent_credential',
+          acp: undefined,
+        } as Record<string, string | undefined>
+      )[config.provider];
+      if (command) await invoke(command, { url: config.url });
+      if (config.provider === 'openai' || config.provider === 'a2a' || config.provider === 'acp')
         await forgetDeviceSessions(config.id);
     }
     get().disconnect(id);

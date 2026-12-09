@@ -37,7 +37,10 @@ test.skipIf(mode !== 'mock' && mode !== 'live')(
     const env = process.env;
     const k = Number(env.BRIDGE_ARENA_K || 3);
     const only = env.BRIDGE_ARENA_TASKS?.split(',');
-    const list = only ? tasks.filter((t) => only.includes(t.id)) : tasks;
+    const list = tasks.filter(
+      (t) => (mode === 'mock' || !t.mockOnly) && (!only || only.includes(t.id)),
+    );
+    expect(list.length).toBeGreaterThan(0);
     const runId = `${mode}-${new Date().toISOString().replace(/[:.]/g, '-')}`;
     const out = path.join(repo, 'artifacts', 'arena');
     fs.mkdirSync(out, { recursive: true });
@@ -100,6 +103,11 @@ test.skipIf(mode !== 'mock' && mode !== 'live')(
       }
       console.info(md);
       console.table(summarize(runs));
+      // The report is written first, so a failing run still leaves its evidence behind.
+      expect(runs).toHaveLength(list.length * harnesses.length * k);
+      expect(
+        runs.filter((r) => !r.pass).map((r) => `${r.harness} ${r.task}#${r.attempt}: ${r.why}`),
+      ).toEqual([]);
     } finally {
       harnesses.forEach((h) => h.provider.disconnect());
     }

@@ -1,6 +1,10 @@
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
 /** Wire contract a connection speaks. Platforms (OpenClaw, Ollama, ...) map onto one of these. */
-export type ProviderKind = 'hermes' | 'openai' | 'a2a' | 'native';
+/**
+ * `acp`: a local coding agent Bridge launches over the Agent Client Protocol (desktop only).
+ * `link`: agents that check in to Bridge Native's Agent Link MCP endpoint (Grok Bot, Dots, Muse).
+ */
+export type ProviderKind = 'hermes' | 'openai' | 'a2a' | 'native' | 'acp' | 'link';
 export interface ConnectionConfig {
   id: string;
   name: string;
@@ -14,6 +18,10 @@ export interface ConnectionConfig {
   path?: string;
   /** Model used when the server cannot list models. */
   model?: string;
+  /** ACP: the project folder the agent may work in (absolute path the user chose). */
+  cwd?: string;
+  /** ACP: absolute path to the agent binary the user confirmed; empty means a PATH lookup. */
+  command?: string;
 }
 export interface AgentCapabilities {
   chat: boolean;
@@ -102,6 +110,8 @@ export interface AgentTool {
   undoFiles?: number;
   /** Screenshots this step took (handles the provider can turn into images). */
   images?: string[];
+  /** A delivery status (for example a linked agent that has not checked in), shown even when tool activity is hidden. */
+  notice?: boolean;
 }
 /** One generative UI component (`kind` plus its fields); tables and charts hold a data handle. */
 export type UiNode = { kind: string; [field: string]: unknown };

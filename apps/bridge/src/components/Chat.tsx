@@ -458,6 +458,7 @@ export function Chat() {
           (prefs.showToolActivity ||
             m.role !== 'tool' ||
             !!m.tool?.undoFiles ||
+            !!m.tool?.notice ||
             !!m.tool?.images?.length) &&
           (prefs.streaming || !conversation?.running || !m.id.startsWith('stream-')),
       ),

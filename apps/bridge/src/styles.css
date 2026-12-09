@@ -3324,3 +3324,15 @@ svg.lucide[width='64'] {
   border-radius: 0.57143rem;
   border: 1px solid var(--line);
 }
+
+/* Agent Link token field */
+.agent-link-token {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.agent-link-token input {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono, ui-monospace, monospace);
+}

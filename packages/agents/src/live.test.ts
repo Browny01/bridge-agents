@@ -33,3 +33,49 @@ describe.skipIf(!origin)('live OpenClaw gateway', () => {
     await expect(provider.connect()).rejects.toThrow(/refused/);
   });
 });
+
+/**
+ * Opt-in check against the real Muse Code ACP server (no paid model calls):
+ *   BRIDGE_LIVE_MUSE=1 npx vitest run live
+ * The prompt runs with `muse acp --provider echo`, Muse Code's built-in echo provider, in a
+ * temporary folder. The auth check uses the default provider and only opens a session: it passes
+ * when signed in, and when signed out it must report the `muse login` instruction.
+ */
+describe.skipIf(!process.env.BRIDGE_LIVE_MUSE)('live Muse Code (ACP)', () => {
+  async function provider(args: string[]) {
+    const { mkdtempSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { AcpProvider } = await import('./acp');
+    const { nodeAcpTransport } = await import('./acp-node');
+    const cwd = mkdtempSync(join(tmpdir(), 'bridge-muse-'));
+    return new AcpProvider(
+      async () => nodeAcpTransport('muse', ['acp', ...args], { cwd }).transport,
+      { agentId: 'muse-code', name: 'Muse Code', cwd, loginHint: 'Run `muse login` in a terminal' },
+    );
+  }
+  it('initializes, opens a session and streams an echo turn', async () => {
+    const p = await provider(['--provider', 'echo']);
+    await p.connect();
+    expect(p.info?.protocolVersion).toBe(1);
+    const session = await p.create('muse-code');
+    const done = collect(p, session.id);
+    await p.submit(session.id, 'muse-code', 'bridge live check');
+    const complete = (await done).at(-1)!;
+    expect(complete.payload.text).toBe('echo: bridge live check');
+    expect((await p.sessions('muse-code')).some((s) => s.id === session.id)).toBe(true);
+    p.disconnect();
+  }, 60_000);
+  it('reports sign-in state honestly', async () => {
+    const p = await provider([]);
+    await p.connect();
+    try {
+      await p.create('muse-code');
+      expect(p.auth).toBe('ok');
+    } catch (e) {
+      expect(String(e)).toMatch(/muse login/);
+      expect(p.auth).toBe('required');
+    }
+    p.disconnect();
+  }, 60_000);
+});

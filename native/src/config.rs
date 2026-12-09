@@ -14,6 +14,9 @@ pub struct Config {
     pub agents: Vec<AgentSeed>,
     #[serde(default)]
     pub limits: Limits,
+    /// What goes into prompts besides the conversation.
+    #[serde(default)]
+    pub context: ContextConfig,
     /// The managed browser (Chromium over CDP).
     #[serde(default)]
     pub browser: crate::browser::BrowserConfig,
@@ -28,6 +31,9 @@ pub struct Config {
     /// Time zone for routines, such as "Australia/Perth"; the system's when unset.
     #[serde(default)]
     pub timezone: Option<String>,
+    /// Agent Link: an MCP endpoint that Grok Bot, OpenAI Dots and Muse check in to. Off by default.
+    #[serde(default)]
+    pub agent_link: crate::agent_link::AgentLinkConfig,
     #[serde(skip)]
     pub home: PathBuf,
 }
@@ -137,6 +143,36 @@ pub struct Limits {
     /// Hard cap on prompt tokens sent during one turn; stops runaway loops on any model.
     #[serde(default = "default_turn_tokens")]
     pub turn_tokens: u64,
+    /// When the working-set cap leaves out old turns, summarise them with one extra model call
+    /// on the cheapest route (falls back to a list of the requests if it can't).
+    #[serde(default = "default_true")]
+    pub summarise_omitted: bool,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct ContextConfig {
+    /// Instruction files read from the workspace root once the owner approves them; the first
+    /// one present is used. An empty list turns this off.
+    #[serde(default = "default_project_files")]
+    pub project_files: Vec<String>,
+}
+
+impl Default for ContextConfig {
+    fn default() -> Self {
+        ContextConfig {
+            project_files: default_project_files(),
+        }
+    }
+}
+
+fn default_project_files() -> Vec<String> {
+    crate::project::DEFAULT_FILES
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Limits {
@@ -148,6 +184,7 @@ impl Default for Limits {
             daily_usd: None,
             turn_usd: None,
             turn_tokens: default_turn_tokens(),
+            summarise_omitted: true,
         }
     }
 }
@@ -178,6 +215,12 @@ pub const TEMPLATE: &str = r#"# Bridge Native runtime configuration.
 # API keys are read from the environment variable named in api_key_env; never put keys here.
 
 listen = "127.0.0.1:9150"
+
+# Agent Link lets Grok Bot, OpenAI Dots and Meta's Muse app check in over MCP (bridge link token NAME).
+# Loopback only: publish the port with your own HTTPS tunnel (Tailscale Funnel, Cloudflare Tunnel).
+# [agent_link]
+# enabled = true
+# listen = "127.0.0.1:9151"
 # timezone = "Australia/Perth"   # for routines; defaults to this computer's time zone
 
 # Hard limits, enforced before every model call.
@@ -185,6 +228,12 @@ listen = "127.0.0.1:9150"
 # daily_usd = 5.0        # all agents, per UTC day
 # turn_usd = 1.0         # one request from you, including every step it takes
 # turn_tokens = 1000000  # prompt tokens per turn, even on subscription models
+# working_set_tokens = 48000   # older turns past this are left out (and summarised)
+# summarise_omitted = true     # one call on the cheapest route; a list of requests if it can't
+
+# Instruction files read from the workspace root, used once you approve each version.
+# [context]
+# project_files = ["AGENTS.md", "CLAUDE.md", ".cursorrules"]
 
 [[providers]]
 id = "openrouter"

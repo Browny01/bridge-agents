@@ -39,6 +39,13 @@ pub fn load_or_create_token(home: &Path) -> Result<String> {
 
 pub async fn serve(engine: Arc<Engine>) -> Result<()> {
     let token = load_or_create_token(&engine.config.home)?;
+    let link =
+        crate::agent_link::AgentLink::open(&engine.config.home, engine.config.agent_link.clone())?;
+    match crate::agent_link::start(link.clone()).await {
+        Ok(Some(addr)) => eprintln!("Agent Link (MCP) listening on http://{addr}/mcp"),
+        Ok(None) => {}
+        Err(e) => eprintln!("Agent Link is off: {e:#}"),
+    }
     // A quick restart can find the port briefly unavailable; retry for a few seconds.
     let mut attempt = 0;
     let listener = loop {
@@ -68,9 +75,9 @@ pub async fn serve(engine: Arc<Engine>) -> Result<()> {
     }
     loop {
         let (stream, _) = listener.accept().await?;
-        let (engine, token) = (engine.clone(), token.clone());
+        let (engine, token, link) = (engine.clone(), token.clone(), link.clone());
         tokio::spawn(async move {
-            if let Err(e) = connection(engine, stream, token).await {
+            if let Err(e) = connection(engine, stream, token, link).await {
                 eprintln!("connection closed: {e:#}");
             }
         });
@@ -179,7 +186,12 @@ async fn webhook(engine: Arc<Engine>, mut stream: TcpStream) -> Result<()> {
 }
 
 #[allow(clippy::result_large_err)]
-async fn connection(engine: Arc<Engine>, stream: TcpStream, token: String) -> Result<()> {
+async fn connection(
+    engine: Arc<Engine>,
+    stream: TcpStream,
+    token: String,
+    link: Arc<crate::agent_link::AgentLink>,
+) -> Result<()> {
     let mut peek = [0u8; 24];
     if let Ok(Ok(n)) =
         tokio::time::timeout(std::time::Duration::from_secs(5), stream.peek(&mut peek)).await
@@ -192,6 +204,12 @@ async fn connection(engine: Arc<Engine>, stream: TcpStream, token: String) -> Re
         }
         if peek[..n].starts_with(b"GET /a2a/") || peek[..n].starts_with(b"POST /a2a/") {
             return a2a(engine, stream).await;
+        }
+        if [&b"GET /link/"[..], b"POST /link/", b"DELETE /link/"]
+            .iter()
+            .any(|p| peek[..n].starts_with(p))
+        {
+            return crate::agent_link::serve_owner(link, stream, &token).await;
         }
     }
     let ws = tokio_tungstenite::accept_hdr_async(stream, |req: &Request, mut resp: Response| {
@@ -926,6 +944,8 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
             "providers": engine.config.providers.iter().map(|p| json!({"id": p.id, "kind": format!("{:?}", p.kind).to_lowercase(), "models": p.models.iter().map(|m| &m.id).collect::<Vec<_>>()})).collect::<Vec<_>>(),
             "sandbox": crate::sandbox::support(),
             "desktop": crate::desktop::support(),
+            // Commands this runtime reads from a message (Bridge's slash menu lists them).
+            "commands": crate::engine::COMMANDS,
         }),
         "agents.list" => {
             let mut rows = Vec::new();
@@ -1031,7 +1051,7 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
             if text.trim().is_empty() && attachments.is_empty() {
                 bail!("missing `text`");
             }
-            engine.submit_with(str_param(p, "session")?, text, &attachments)?;
+            engine.submit_interactive(str_param(p, "session")?, text, &attachments)?;
             json!({ "ok": true })
         }
         "turn.cancel" => json!({ "cancelled": engine.cancel(str_param(p, "session")?) }),

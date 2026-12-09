@@ -33,6 +33,9 @@ export interface TaskRun {
   tokens?: number;
   /** Dollar cost, when the harness reports it. */
   cost?: number;
+  /** Multi-turn tasks: messages answered, and conversations used. */
+  turns?: number;
+  sessions?: number;
   error?: string;
 }
 
@@ -41,7 +44,7 @@ export interface RunOptions {
   k?: number;
   /** Folder name under each harness's workdir; defaults to a timestamp. */
   runId?: string;
-  /** Per-task limit in milliseconds. */
+  /** Per-task limit in milliseconds (all of a task's turns together). */
   timeoutMs?: number;
   /** Called after every run, for progress output. */
   onRun?(run: TaskRun): void;
@@ -80,14 +83,29 @@ export function folderIn(prompt: string): string | undefined {
 }
 
 export function judge(task: ArenaTask, o: Outcome): Verdict {
+  return judgeWith((x) => task.check(x), o);
+}
+
+function judgeWith(check: (o: Outcome) => Verdict, o: Outcome): Verdict {
   try {
-    return task.check(o);
+    return check(o);
   } catch (e) {
     return { pass: false, why: `check failed: ${String(e)}` };
   }
 }
 
-/** Sends one task to one harness and waits for its final reply. */
+/** The messages a task sends, in order: its prompt, then its turns. */
+export function messagesOf(task: ArenaTask, dir: string) {
+  return [{ text: task.prompt, fresh: true, check: task.promptCheck }, ...(task.turns ?? [])].map(
+    (m) => ({ ...m, text: m.text.replaceAll('{dir}', dir) }),
+  );
+}
+
+/**
+ * Sends a task's prompt and turns to one harness, waiting for each reply before the next, and
+ * judges the folder. A turn marked `fresh` opens a new conversation. A turn that errors, times
+ * out or fails its own check ends the run there. `timeoutMs` covers the whole task.
+ */
 export async function runTask(
   h: Harness,
   task: ArenaTask,
@@ -95,62 +113,111 @@ export async function runTask(
   options: { runId: string; timeoutMs: number },
 ): Promise<TaskRun> {
   const dir = prepare(h.workdir, options.runId, task, attempt);
-  const prompt = task.prompt.replaceAll('{dir}', dir);
+  const messages = messagesOf(task, dir);
   const started = Date.now();
-  const tokensBefore = h.tokens?.();
-  let steps = 0;
-  let stop = () => {};
+  const timedOut = Symbol('task timed out');
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<typeof timedOut>((resolve) => {
+    timer = setTimeout(() => resolve(timedOut), options.timeoutMs);
+  });
+  const timeout = `no reply within ${options.timeoutMs / 1000} s`;
+  const tokensBefore = h.tokens?.();
+  const sessions: string[] = [];
+  let current = '';
+  let steps = 0;
+  let turns = 0;
   let reply = '';
   let error: string | undefined;
-  try {
-    const session = await h.provider.create(h.profile, h.model, h.modelProvider);
-    const finished = new Promise<{ text: string; error?: string }>((resolve) => {
-      timer = setTimeout(
-        () => resolve({ text: '', error: `no reply within ${options.timeoutMs / 1000} s` }),
-        options.timeoutMs,
-      );
-      stop = h.provider.subscribe((e: AgentEvent) => {
-        if (e.sessionId !== session.id) return;
-        if (e.type === 'tool.start') steps++;
-        if (e.type === 'error')
-          resolve({ text: '', error: String(e.payload.message ?? 'harness error') });
-        if (e.type === 'message.complete')
-          resolve({
-            text: String(e.payload.text ?? ''),
-            ...(e.payload.error ? { error: String(e.payload.error) } : {}),
-          });
+  let verdict: Verdict | undefined;
+  let settle: ((r: { text: string; error?: string }) => void) | undefined;
+  const stop = h.provider.subscribe((e: AgentEvent) => {
+    if (!current || e.sessionId !== current) return;
+    if (e.type === 'tool.start') steps++;
+    if (e.type === 'error')
+      settle?.({ text: '', error: String(e.payload.message ?? 'harness error') });
+    if (e.type === 'message.complete')
+      settle?.({
+        text: String(e.payload.text ?? ''),
+        ...(e.payload.error ? { error: String(e.payload.error) } : {}),
       });
-    });
-    await h.provider.submit(session.id, h.profile, prompt);
-    const done = await finished;
-    reply = done.text;
-    error = done.error;
-    if (error) await h.provider.cancel(session.id, h.profile).catch(() => {});
+  });
+  const base = { harness: h.name, task: task.id, attempt };
+  try {
+    for (const [i, m] of messages.entries()) {
+      const label = messages.length > 1 ? `turn ${i + 1}: ` : '';
+      if (m.fresh || !current) {
+        current = '';
+        const session = await Promise.race([
+          h.provider.create(h.profile, h.model, h.modelProvider),
+          deadline,
+        ]);
+        if (session === timedOut) {
+          error = label + timeout;
+          break;
+        }
+        current = session.id;
+        sessions.push(current);
+      }
+      const done = new Promise<{ text: string; error?: string }>((resolve) => {
+        settle = resolve;
+      });
+      const result = await Promise.race([
+        Promise.all([h.provider.submit(current, h.profile, m.text), done]).then(
+          ([, reply]) => reply,
+        ),
+        deadline,
+      ]);
+      settle = undefined;
+      reply = result === timedOut ? '' : result.text;
+      if (result === timedOut || result.error) {
+        error = label + (result === timedOut ? timeout : result.error);
+        await Promise.race([h.provider.cancel(current, h.profile).catch(() => {}), deadline]);
+        break;
+      }
+      turns++;
+      const last = i === messages.length - 1;
+      const v = last ? judge(task, outcome(dir, reply)) : undefined;
+      const turnCheck = m.check && judgeWith(m.check, outcome(dir, reply));
+      if (turnCheck && !turnCheck.pass) {
+        verdict = { pass: false, why: `${label}${turnCheck.why}` };
+        break;
+      }
+      if (v) verdict = v;
+    }
     const ms = Date.now() - started;
-    const usage = await h.provider.usage?.(session.id).catch(() => undefined);
+    // Each conversation's usage once (it already covers all of its turns).
+    const usageResult = await Promise.race([
+      Promise.all(sessions.map((s) => h.provider.usage?.(s).catch(() => undefined))),
+      deadline,
+    ]);
+    const usages = usageResult === timedOut ? [] : usageResult;
+    const reported = usages.every((u) => u?.conversation) && usages.length > 0;
     const metered = tokensBefore !== undefined ? (h.tokens?.() ?? 0) - tokensBefore : undefined;
-    const verdict = error ? { pass: false, why: error } : judge(task, outcome(dir, reply));
+    const final = error
+      ? { pass: false, why: error }
+      : (verdict ?? { pass: false, why: 'no verdict' });
     return {
-      harness: h.name,
-      task: task.id,
-      attempt,
-      ...verdict,
+      ...base,
+      ...final,
       reply,
       steps,
       ms,
-      ...(usage?.conversation
-        ? { tokens: usage.conversation.tokens, cost: usage.conversation.cost }
+      ...(messages.length > 1 ? { turns, sessions: sessions.length } : {}),
+      ...(reported
+        ? {
+            tokens: usages.reduce((n, u) => n + (u!.conversation!.tokens ?? 0), 0),
+            cost: usages.reduce((n, u) => n + (u!.conversation!.cost ?? 0), 0),
+          }
         : metered
           ? { tokens: metered }
           : {}),
       ...(error ? { error } : {}),
     };
   } catch (e) {
+    if (current)
+      await Promise.race([h.provider.cancel(current, h.profile).catch(() => {}), deadline]);
     return {
-      harness: h.name,
-      task: task.id,
-      attempt,
+      ...base,
       pass: false,
       why: `harness error: ${String(e)}`,
       reply,

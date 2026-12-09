@@ -131,7 +131,13 @@ pub async fn complete(
         ProviderKind::Openai => openai(provider, req, on_text).await,
         ProviderKind::Anthropic => anthropic(provider, req, on_text).await,
         ProviderKind::Responses => responses(provider, req, on_text).await,
-        ProviderKind::Mock => mock(provider, req, on_text),
+        ProviderKind::Mock => {
+            let (resp, delay) = mock(provider, req, on_text)?;
+            if delay > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            }
+            Ok(resp)
+        }
     }
 }
 
@@ -874,11 +880,12 @@ async fn anthropic(
 
 /// Scripted model for tests: `base_url` is a JSON file holding a list of steps, each
 /// `{"text": "..."}` and/or `{"code": "..."}`. Step N answers the Nth assistant turn.
+/// `{"error": "..."}` fails the call; `"delay_ms"` makes it take that long. Returns the delay.
 fn mock(
     provider: &ProviderConfig,
     req: Request<'_>,
     on_text: &mut (dyn FnMut(&str) + Send),
-) -> Result<Response> {
+) -> Result<(Response, u64)> {
     let path = provider
         .base_url
         .as_deref()
@@ -886,6 +893,21 @@ fn mock(
     // A list of steps, or {"default": [...], "<text>": [...]}: the list whose key appears in
     // the conversation's first message (so sub-agents and other agents can have scripts too).
     let script: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    // Tests that create `<script>.log` get one JSON line per request (system blocks, messages).
+    let log = format!("{path}.log");
+    if std::path::Path::new(&log).exists() {
+        use std::io::Write as _;
+        let line = json!({
+            "system": req.system,
+            "messages": req.messages.iter().map(|m| format!("{m:?}")).collect::<Vec<_>>(),
+            "max_tokens": req.max_tokens,
+            "model": req.model,
+            "effort": req.effort,
+        });
+        if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&log) {
+            let _ = writeln!(f, "{line}");
+        }
+    }
     let first = req
         .messages
         .iter()
@@ -911,6 +933,10 @@ fn mock(
         .filter(|m| matches!(m, Msg::Assistant { .. }))
         .count();
     let step = steps.get(n).cloned().unwrap_or(json!({"text": "Done."}));
+    if let Some(e) = step["error"].as_str() {
+        bail!("mock provider error: {e}");
+    }
+    let delay = step["delay_ms"].as_u64().unwrap_or(0);
     let mut out = Response {
         stop: "end_turn".into(),
         ..Default::default()
@@ -954,7 +980,7 @@ fn mock(
         output: (out.text.len() / 4) as u64 + 10,
         ..Default::default()
     };
-    Ok(out)
+    Ok((out, delay))
 }
 
 #[cfg(test)]

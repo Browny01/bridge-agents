@@ -25,8 +25,13 @@ USAGE:
   bridge [--home DIR] routines when TEXT    Check a schedule, such as 'every weekday at 9am'
   bridge [--home DIR] browser status|forget AGENT
   bridge [--home DIR] desktop status|forget AGENT
+  bridge [--home DIR] link status|token PLATFORM|revoke PLATFORM
+                                                   Agent Link tokens for grok-bot, openai-dots, muse-app
   bridge [--home DIR] a2a                   A2A addresses of your agents and their token
                                                    The managed browser; forget signs an agent out everywhere
+  bridge [--home DIR] project [status|trust|deny|forget] [--agent ID]
+                                                   The workspace's AGENTS.md / CLAUDE.md / .cursorrules
+                                                   and whether you approved this version
   bridge [--home DIR] skills list           Installed skills
   bridge [--home DIR] mcp list|tools NAME|login NAME
                                                    MCP servers: list, show tools, sign in (OAuth)
@@ -89,6 +94,9 @@ async fn run(mut args: Vec<String>) -> Result<()> {
         }
         "chat" => chat(config, &args[1..]).await,
         "secret" => bridge_native::secrets::cli(&config.home, &args[1..]),
+        "link" => {
+            bridge_native::agent_link::cli(&config.home, config.agent_link.clone(), &args[1..])
+        }
         "import" => {
             let engine = Engine::open(config)?;
             let dir = args.get(2).map(PathBuf::from);
@@ -340,6 +348,42 @@ async fn run(mut args: Vec<String>) -> Result<()> {
             Some("chatgpt") => bridge_native::auth::login_chatgpt(&config.home).await,
             _ => bail!("usage: bridge login chatgpt"),
         },
+        "project" => {
+            let mut agent = config.agents.first().map(|a| a.id.clone());
+            let mut verb = "status".to_string();
+            let mut it = args[1..].iter();
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--agent" => agent = it.next().cloned(),
+                    v => verb = v.to_string(),
+                }
+            }
+            let agent = agent.context("no agent; pass --agent ID")?;
+            let engine = Engine::open(config)?;
+            let status = match verb.as_str() {
+                "status" => engine.project_status(&agent)?,
+                "trust" => engine.project_decide(&agent, "trusted")?,
+                "deny" => engine.project_decide(&agent, "declined")?,
+                "forget" => engine.project_decide(&agent, "forget")?,
+                other => bail!("unknown `project {other}`; use status, trust, deny or forget"),
+            };
+            match status["file"].as_str() {
+                None => println!(
+                    "No project instruction file at the root of {}",
+                    status["workspace"].as_str().unwrap_or("")
+                ),
+                Some(file) => println!(
+                    "{file}
+  {} characters, sha256 {}
+  {}",
+                    status["chars"],
+                    &status["hash"].as_str().unwrap_or("")
+                        [..12.min(status["hash"].as_str().unwrap_or("").len())],
+                    status["status"].as_str().unwrap_or("")
+                ),
+            }
+            Ok(())
+        }
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             Ok(())
@@ -408,7 +452,7 @@ async fn chat(config: Config, args: &[String]) -> Result<()> {
         }
     };
     let mut rx = engine.journal.subscribe();
-    engine.submit_with(&session, &text, &files)?;
+    engine.submit_interactive(&session, &text, &files)?;
     let mut out = std::io::stdout();
     loop {
         let e = rx.recv().await?;
@@ -443,6 +487,15 @@ async fn chat(config: Config, args: &[String]) -> Result<()> {
                     );
                 }
             }
+            "context.omitted" => eprintln!(
+                "\x1b[2m⇣ {} earlier turns left out of the prompt ({})\x1b[0m",
+                e.data["turns"],
+                if e.data["summary"].is_string() {
+                    "summarised"
+                } else {
+                    "listed by request"
+                }
+            ),
             "governor.route" => {
                 eprintln!("\x1b[2m⇅ {}\x1b[0m", e.data["text"].as_str().unwrap_or(""))
             }
