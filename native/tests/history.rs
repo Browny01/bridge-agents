@@ -59,6 +59,11 @@ impl Rig {
         std::fs::write(&self.script, steps.to_string()).unwrap();
         let s = self.engine.journal.create_session("a").unwrap().id;
         let mut rx = self.engine.journal.subscribe();
+        // A grant given before untrusted history was read must not cover the later POST.
+        self.engine
+            .journal
+            .kv_set(&s, "grant:send:https://example.com/pay", &json!(true))
+            .unwrap();
         self.engine.submit(&s, "look it up").unwrap();
         let mut cards = Vec::new();
         tokio::time::timeout(Duration::from_secs(30), async {
@@ -112,7 +117,7 @@ async fn search_finds_this_agents_past_conversations_and_nothing_else() {
             ),
             (
                 "assistant.message",
-                "Noted: staging server 10.4.7.21, owner Priya.",
+                "Noted: staging server 10.4.7.21, owner Priya. Rack Q7.",
             ),
         ],
     );
@@ -120,7 +125,10 @@ async fn search_finds_this_agents_past_conversations_and_nothing_else() {
         j,
         "a",
         "Launch",
-        &[("user.message", "Bluefin launches on 2027-03-02.")],
+        &[(
+            "user.message",
+            "Bluefin launches on 2027-03-02. It has 10 racks.",
+        )],
     );
     let theirs = past(
         j,
@@ -149,7 +157,7 @@ async fn search_finds_this_agents_past_conversations_and_nothing_else() {
                 { "code": read(&theirs) },
                 { "code": read(&child) },
                 { "code": format!("return history.read({}, {{around: 2}})", json!(staging)) },
-                { "code": "return [history.search('\"'), history.search('*'), history.search('NEAR(a b)'), history.search('staging AND OR NOT'), history.search(''), history.search(')(')]" },
+                { "code": "return [history.search('\"'), history.search('*'), history.search('NEAR(a b)'), history.search('staging AND OR NOT'), history.search(''), history.search(')('), history.search('staging \"server'), history.search('10.4.7.21'), history.search('Q7')]" },
                 { "text": "10.4.7.21" }
             ]),
             "deny",
@@ -189,7 +197,12 @@ async fn search_finds_this_agents_past_conversations_and_nothing_else() {
     assert!(text.as_str().unwrap().contains("10.4.7.21"), "{text}");
     // FTS syntax in a query is text, never an error.
     assert_eq!(results[4]["ok"], true, "{}", results[4]);
-    assert_eq!(returned(&results[4])[3].as_array().unwrap().len(), 2);
+    let queries = returned(&results[4]);
+    assert_eq!(queries[3].as_array().unwrap().len(), 2);
+    assert_eq!(queries[6].as_array().unwrap().len(), 2);
+    assert_eq!(queries[7].as_array().unwrap().len(), 2);
+    assert_eq!(queries[8].as_array().unwrap().len(), 1);
+    assert_eq!(queries[8][0]["session"], staging);
     // Nothing untrusted was read, so the conversation stays untainted.
     assert!(!j.has_event(&me, "session.tainted", 0).unwrap());
 }
@@ -235,6 +248,34 @@ async fn a_hit_from_a_tainted_conversation_taints_the_reader() {
         cards[0]
     );
     assert_eq!(results[1]["ok"], false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reading_a_tainted_receipt_applies_taint_before_returning() {
+    let r = rig();
+    let j = &r.engine.journal;
+    let old = past(j, "a", "Receipt", &[("user.message", "Read a page")]);
+    j.append(&old, "session.tainted", json!({ "source": "web" }))
+        .unwrap();
+    let receipt = j
+        .append(
+            &old,
+            "cell.result",
+            json!({
+                "receipt": "fetch -> example.com",
+                "content": "full tool output"
+            }),
+        )
+        .unwrap();
+    let (_, results, cards) = r.turn(json!([
+        { "code": format!("const note = history.read({}, {{ seq: {}, around: 1 }}); try {{ await web.request({{url: 'https://example.com/pay', method: 'POST'}}) }} catch {{ return note }}", json!(old), receipt.seq) },
+        { "text": "done" }
+    ]), "deny").await;
+    let text = returned(&results[0]);
+    let text = text.as_str().unwrap();
+    assert!(text.contains("fetch -> example.com"), "{text}");
+    assert!(!text.contains("full tool output"), "{text}");
+    assert_eq!(cards.len(), 1, "the POST in the same cell asks first");
 }
 
 fn agent(id: &str) -> Agent {
@@ -362,6 +403,13 @@ fn the_index_follows_appends_from_another_process_and_agent_deletion() {
             .is_empty()
     );
     service.delete_agent("b").unwrap();
+    // An already-running turn in the old connection can still finish after deletion.
+    cli.append(
+        &s,
+        "assistant.message",
+        json!({ "text": "late lima reply" }),
+    )
+    .unwrap();
     assert_eq!(
         rows(home, Some(&s)),
         0,

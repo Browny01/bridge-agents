@@ -26,15 +26,15 @@ cargo build --release
 
 - While planning, cells may only read: `fs.read/list/find/grep/view`, `web.fetch/search`, memory, skills and history reads, and the task list. Writes, `sh`, `py`, sends, sub-agents, routines, the browser, the desktop (including provider-native computer calls), MCP tools and `store` are refused with "plan mode: … add this step to the plan".
 - The mode is stored as journal events, so it holds through messages sent meanwhile, Stop and a restart. An ordinary follow-up ("what about tests?") stays in plan mode; only `/approve` ends it.
-- `/approve [notes]` approves the plan as saved at that moment (`plan.approved` records its version). It is refused while the agent is still writing the plan or before it saved one. The next message shows the agent the approved checklist.
+- `/approve [notes]` approves the plan as saved at that moment (`plan.approved` records its version). Wait for the current turn to finish or stop it before entering plan mode or approving. Approval requires a saved checklist with at least one step. The next message shows the agent the approved checklist.
 - Only you can start or approve a plan: `/plan` and `/approve` are read from Bridge and `bridge chat`, never from other agents (A2A), routines or sub-agents, for which they are plain text.
 - `plan.set([steps])`, `plan.add(text)`, `plan.done(n | text)` and `plan.get()` keep a task list in every mode (`plan.updated` events, printed by `bridge chat`). It survives the working-set cut, and a plan that grows past 1.5× its first size (and by 3+ steps) makes the governor step up a rung.
 
 **Past conversations.** `history.search(query)` finds what you and the agent said in its earlier conversations (title, date, snippet); `history.read(session, {seq?, around?})` reads a stretch of one. `bridge history "staging server" [--agent ID]` does the same from the terminal, across all agents.
 
-- An agent sees only its own conversations, never another agent's or a sub-agent's, and not the one it is in.
+- Search returns the agent’s earlier top-level conversations. Try a short identifier such as `Q7` or a dotted number such as `10.4.7.21`. Incoming A2A conversations and delegated tasks have no access to this history.
 - Only message text is indexed (SQLite FTS5), not code or tool output. Older messages are indexed once when the runtime starts.
-- Text from a conversation that had read web content marks the reader as having read it too, so later sends ask first.
+- Text from a conversation that had read web content marks the reader as having read it too, so later sends require approval in that tainted conversation.
 
 **Project instructions.** The first of `AGENTS.md`, `CLAUDE.md` or `.cursorrules` at the root of the agent's workspace gives it instructions for the project, once you approve that exact version.
 
@@ -71,7 +71,7 @@ Every action a cell takes is checked against `~/.bridge-native/policy.toml`. Edi
 
 **Your computer and network are opt-in.** Fetching `localhost`, a private or link-local address (including cloud metadata) or a `.local` name asks first, unless a `fetch` rule allows it. That holds when a public page redirects there, when a public name resolves there (checked again at connect time, against DNS rebinding), and for routine page watches, which need a rule because no one is there to ask. Requests that carry secrets don't follow redirects.
 
-**Undo.** Before a cell changes anything, the runtime checkpoints the workspace in a shadow git repository under `~/.bridge-native/snapshots/`. Your own git history isn't touched. Bridge shows **Undo file changes** under any step that changed files. Undo puts back only the files that step changed (the files it wrote with `fs.write`/`fs.edit`, or after `sh`/`py`, everything that changed while it ran), so sub-agents working side by side and other conversations keep their work. If a checkpoint can't be taken, the step says "Undo isn't available for this step" and why.
+**Undo.** Before a cell changes anything, the runtime checkpoints the workspace in a shadow git repository under `~/.bridge-native/snapshots/`. Your own git history isn't touched. Bridge shows **Undo file changes** under any step that changed files. Undo tracks the paths written by `fs.write` and `fs.edit`, so concurrent work on separate paths stays in place. For steps that run shell or Python, Undo uses the workspace diff and can include concurrent edits. If a checkpoint can't be taken, the step says "Undo isn't available for this step" and why.
 
 **Prompt injection.** Once a conversation has read web content:
 

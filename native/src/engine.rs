@@ -235,6 +235,11 @@ pub fn default_workspace(agent_id: &str) -> PathBuf {
         .join(agent_id)
 }
 
+enum PlanTransition {
+    Enter,
+    Approve,
+}
+
 impl Engine {
     pub fn open(config: Config) -> Result<Arc<Engine>> {
         let journal = Arc::new(Journal::open(&config.home)?);
@@ -640,6 +645,59 @@ impl Engine {
         text: &str,
         attachments: &[Value],
     ) -> Result<()> {
+        self.submit_message(session, text, attachments, None)
+    }
+
+    fn submit_message(
+        self: &Arc<Self>,
+        session: &str,
+        text: &str,
+        attachments: &[Value],
+        command: Option<PlanTransition>,
+    ) -> Result<()> {
+        let mut running = self.running.lock().unwrap();
+        let active = crate::plan::active_in(&self.journal, session)?;
+        let (active, switch) = match command {
+            Some(PlanTransition::Enter) => {
+                anyhow::ensure!(
+                    !text.is_empty() || !attachments.is_empty(),
+                    "add what to plan: /plan <task>"
+                );
+                anyhow::ensure!(
+                    active || !running.contains_key(session),
+                    "the agent is still working; wait or stop it before entering plan mode"
+                );
+                (
+                    true,
+                    (!active).then(|| ("plan.mode", json!({ "on": true }))),
+                )
+            }
+            Some(PlanTransition::Approve) => {
+                anyhow::ensure!(
+                    active,
+                    "there's no plan waiting for approval; start one with /plan <task>"
+                );
+                anyhow::ensure!(
+                    !running.contains_key(session),
+                    "the agent is still working on the plan; wait for it to finish (or stop it), then /approve"
+                );
+                let on = self
+                    .journal
+                    .last_of(session, &["plan.mode"])?
+                    .map_or(0, |e| e.seq);
+                let plan = self.journal.last_of(session, &["plan.updated"])?
+                    .filter(|e| e.seq > on && e.data["steps"].as_array().is_some_and(|steps| !steps.is_empty()))
+                    .ok_or_else(|| anyhow!("there's no saved plan to approve yet; ask the agent to save it with plan.set"))?;
+                (
+                    false,
+                    Some((
+                        "plan.approved",
+                        json!({ "v": plan.data["v"], "steps": plan.data["steps"], "plan": plan.seq }),
+                    )),
+                )
+            }
+            None => (active, None),
+        };
         let s = self.journal.session(session)?;
         let mut files = Vec::new();
         if !attachments.is_empty() {
@@ -669,11 +727,11 @@ impl Engine {
         if !files.is_empty() {
             data["attachments"] = json!(files);
         }
-        let mut running = self.running.lock().unwrap();
-        if crate::plan::active_in(&self.journal, session)? {
+        if active {
             data["mode"] = json!("plan");
         }
-        self.journal.append(session, "user.message", data)?;
+        self.journal
+            .append_message_events(session, switch, "user.message", data)?;
         if s.title.is_empty() {
             let named = match files.first() {
                 Some(f) if text.trim().is_empty() => f["name"].as_str().unwrap_or("").to_string(),
@@ -782,72 +840,25 @@ impl Engine {
         match crate::plan::command(text) {
             Some(crate::plan::Command::Plan(task)) => self.enter_plan(session, &task, attachments),
             Some(crate::plan::Command::Approve(note)) => {
-                self.approve_plan(session, &note, attachments)
+                let text = if note.is_empty() {
+                    "Go ahead with the plan."
+                } else {
+                    &note
+                };
+                self.submit_message(session, text, attachments, Some(PlanTransition::Approve))
             }
             None => self.submit_with(session, text, attachments),
         }
     }
 
-    /// `/plan <task>`: plan mode from now on (durable), then the task as a message. Only
-    /// `submit_interactive` calls this, so other agents (A2A) can't switch modes.
+    /// Enters plan mode for the task. Also used by `bridge chat --plan`.
     pub fn enter_plan(
         self: &Arc<Self>,
         session: &str,
         task: &str,
         attachments: &[Value],
     ) -> Result<()> {
-        self.journal.session(session)?;
-        anyhow::ensure!(
-            !task.is_empty() || !attachments.is_empty(),
-            "add what to plan: /plan <task>"
-        );
-        if !crate::plan::active_in(&self.journal, session)? {
-            self.journal
-                .append(session, "plan.mode", json!({ "on": true }))?;
-        }
-        self.submit_with(session, task, attachments)
-    }
-
-    /// `/approve [notes]`: the user approves the plan as it is saved now. Records the version
-    /// (`plan.approved`), ends plan mode, and sends the next message with the approved plan.
-    pub fn approve_plan(
-        self: &Arc<Self>,
-        session: &str,
-        note: &str,
-        attachments: &[Value],
-    ) -> Result<()> {
-        self.journal.session(session)?;
-        {
-            let running = self.running.lock().unwrap();
-            anyhow::ensure!(
-                crate::plan::active_in(&self.journal, session)?,
-                "there's no plan waiting for approval; start one with /plan <task>"
-            );
-            anyhow::ensure!(
-                !running.contains_key(session),
-                "the agent is still working on the plan; wait for it to finish (or stop it), then /approve"
-            );
-            let on = self
-                .journal
-                .last_of(session, &["plan.mode"])?
-                .map_or(0, |e| e.seq);
-            let plan = self
-                .journal
-                .last_of(session, &["plan.updated"])?
-                .filter(|e| e.seq > on)
-                .ok_or_else(|| anyhow!("there's no saved plan to approve yet; ask the agent to save it with plan.set"))?;
-            self.journal.append(
-                session,
-                "plan.approved",
-                json!({ "v": plan.data["v"], "steps": plan.data["steps"], "plan": plan.seq }),
-            )?;
-        }
-        let text = if note.is_empty() {
-            "Go ahead with the plan."
-        } else {
-            note
-        };
-        self.submit_with(session, text, attachments)
+        self.submit_message(session, task, attachments, Some(PlanTransition::Enter))
     }
 
     /// `/compact [focus]`: leaves out every earlier turn now, with a summary. Runs as a job in
@@ -1770,7 +1781,8 @@ impl Engine {
 
     /// Puts back the files the given cell changed, as they were before it ran.
     pub fn restore(&self, session: &str, call: &str) -> Result<Value> {
-        if self.is_running(session) {
+        let running = self.running.lock().unwrap();
+        if running.contains_key(session) {
             return Err(anyhow!("stop the agent before undoing its changes"));
         }
         let s = self.journal.session(session)?;

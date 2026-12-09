@@ -167,10 +167,12 @@ async fn plan_mode_only_looks_until_the_plan_is_approved() {
         std::fs::read_to_string(r.ws.join("notes.txt")).unwrap(),
         "see a.txt"
     );
-    assert!(
-        r.engine.journal.sessions("a").unwrap().len() == 1,
+    assert_eq!(
+        r.engine.journal.sessions("a").unwrap().len(),
+        1,
         "no sub-agent ran"
     );
+    assert!(!r.events(&s).iter().any(|e| e.kind.starts_with("agent.")));
     // The mode is durable and the message carries the note (not the system prompt).
     let events = r.events(&s);
     assert!(
@@ -270,6 +272,46 @@ async fn approval_needs_a_saved_plan_and_a_finished_turn() {
         .find(|e| e.kind == "user.message")
         .unwrap();
     assert_eq!(msg.data["text"], "/plan x");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plan_transitions_require_a_clean_turn_and_valid_submission() {
+    let r = rig();
+    let s = r.engine.journal.create_session("a").unwrap().id;
+    assert!(
+        r.engine
+            .submit_interactive(&s, "/plan", &[json!({})])
+            .is_err()
+    );
+    assert!(!plan::active_in(&r.engine.journal, &s).unwrap());
+
+    r.script(json!({ "default": [
+        { "text": "thinking", "delay_ms": 1000 },
+        { "code": "plan.set([])" },
+        { "text": "empty" },
+        { "code": "plan.set(['write the notes'])" },
+        { "text": "ready" }
+    ]}));
+    let mut rx = r.engine.journal.subscribe();
+    r.engine.submit(&s, "normal turn").unwrap();
+    let err = r
+        .engine
+        .submit_interactive(&s, "/plan retry", &[])
+        .unwrap_err();
+    assert!(err.to_string().contains("still working"), "{err}");
+    assert!(!plan::active_in(&r.engine.journal, &s).unwrap());
+    assert_eq!(Rig::wait(&mut rx, &s).await, "turn.done");
+
+    assert_eq!(r.send(&s, "/plan retry").await, "turn.done");
+    assert!(r.engine.submit_interactive(&s, "/approve", &[]).is_err());
+    assert_eq!(r.send(&s, "save a step").await, "turn.done");
+    assert!(
+        r.engine
+            .submit_interactive(&s, "/approve", &[json!({})])
+            .is_err()
+    );
+    assert!(plan::active_in(&r.engine.journal, &s).unwrap());
+    assert!(!r.events(&s).iter().any(|e| e.kind == "plan.approved"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

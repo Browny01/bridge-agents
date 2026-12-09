@@ -217,13 +217,19 @@ impl Gatekeeper {
 
     /// Marks the conversation as having read untrusted content (journaled once).
     pub fn taint(&self, source: &str) {
-        if !self.tainted.swap(true, Ordering::SeqCst) {
-            let _ = self.journal.append(
+        let _ = self.record_taint(source);
+    }
+
+    fn record_taint(&self, source: &str) -> Result<()> {
+        if !self.is_tainted() {
+            self.journal.append(
                 &self.session,
                 "session.tainted",
                 json!({ "source": source }),
-            );
+            )?;
+            self.tainted.store(true, Ordering::SeqCst);
         }
+        Ok(())
     }
 
     /// The policy decision for an effect, after taint and your approvals. Errors mean "refused".
@@ -339,7 +345,12 @@ impl Gatekeeper {
                 } else {
                     target.to_string()
                 };
-                let grant = format!("grant:{}:{scope}", effect.name());
+                let trust = if tainted && effect == Effect::Send {
+                    "tainted:"
+                } else {
+                    ""
+                };
+                let grant = format!("grant:{trust}{}:{scope}", effect.name());
                 if self.journal.kv_get(&self.session, &grant)?.as_bool() == Some(true) {
                     return Ok(Decision::Allow);
                 }
@@ -555,7 +566,10 @@ impl CellHost {
                     .all(|c| matches!(c, std::path::Component::Normal(_))) =>
             {
                 if let Some(t) = self.touched.borrow_mut().as_mut() {
-                    t.insert(rel.to_string_lossy().replace('\\', "/"));
+                    let name = rel.to_string_lossy();
+                    #[cfg(windows)]
+                    let name = name.replace('\\', "/");
+                    t.insert(name.into());
                 }
             }
             _ => *self.touched.borrow_mut() = None,
@@ -2787,13 +2801,21 @@ impl CellHost {
                         .join("\n")
                 ))
             }
-            "store" => {
-                self.journal
-                    .kv_set(&self.session, &s(0)?, a.get(1).unwrap_or(&Value::Null))?;
+            "store" | "load" => {
+                let key = s(0)?;
+                if key.starts_with("grant:") || key.starts_with("capsule.") {
+                    bail!("reserved conversation state key");
+                }
+                if name == "load" {
+                    return self.journal.kv_get(&self.session, &key);
+                }
+                self.journal.kv_set(&self.session, &key, a.get(1).unwrap_or(&Value::Null))?;
                 Ok(Value::Null)
             }
-            "load" => self.journal.kv_get(&self.session, &s(0)?),
             "history.search" => {
+                if !self.journal.allows_history_lookup(&self.session)? {
+                    bail!("conversation history is unavailable in peer messages and delegated tasks");
+                }
                 let query = s(0)?;
                 let limit = opt(1, "limit").and_then(|v| v.as_u64()).unwrap_or(8).clamp(1, 20);
                 self.authorize(Effect::Read, &format!("history {query}"), "Search past conversations")?;
@@ -2808,7 +2830,7 @@ impl CellHost {
                 // first, then return it.
                 for h in &hits {
                     if self.journal.has_event(&h.session, "session.tainted", 0)? {
-                        self.taint(&format!("history {}", h.title));
+                        self.gk.record_taint(&format!("history {}", h.title))?;
                     }
                 }
                 Ok(json!(hits.iter().map(|h| json!({
@@ -2821,51 +2843,29 @@ impl CellHost {
                 })).collect::<Vec<_>>()))
             }
             "history.read" => {
+                if !self.journal.allows_history_lookup(&self.session)? {
+                    bail!("conversation history is unavailable in peer messages and delegated tasks");
+                }
                 let session = s(0)?;
-                if !self.journal.owns_conversation(&self.fx.agent, &session)? {
+                if session == self.session || !self.journal.owns_conversation(&self.fx.agent, &session)? {
                     bail!("no conversation {session} of yours; history.search finds them");
                 }
                 let title = self.journal.session(&session)?.title;
                 self.authorize(Effect::Read, &format!("history {title}"), "Read a past conversation")?;
+                let around = opt(1, "around").and_then(|v| v.as_i64()).unwrap_or(6).clamp(1, 20);
+                let seq = opt(1, "seq").and_then(|v| v.as_i64());
+                let lines = self.journal.history_lines(&session, seq, around)?;
                 if self.journal.has_event(&session, "session.tainted", 0)? {
-                    self.taint(&format!("history {title}"));
+                    self.gk.record_taint(&format!("history {title}"))?;
                 }
-                let around = opt(1, "around").and_then(|v| v.as_u64()).unwrap_or(6).clamp(1, 20) as usize;
-                let lines: Vec<(i64, String)> = self
-                    .journal
-                    .session_events(&session)?
-                    .into_iter()
-                    .filter(|e| !crate::context::is_command(e))
-                    .filter_map(|e| {
-                        let text = match e.kind.as_str() {
-                            "user.message" => format!("user: {}", e.data["text"].as_str().unwrap_or("")),
-                            "assistant.message" => {
-                                let t = e.data["text"].as_str().unwrap_or("").trim().to_string();
-                                if t.is_empty() {
-                                    return None;
-                                }
-                                format!("agent: {t}")
-                            }
-                            "cell.result" => format!("  {}", e.data["receipt"].as_str().unwrap_or("")),
-                            _ => return None,
-                        };
-                        Some((e.seq, format!("[{}] {}", e.seq, clip_text(&text, 1_500))))
-                    })
-                    .collect();
-                let mid = match opt(1, "seq").and_then(|v| v.as_i64()) {
-                    Some(seq) => lines.partition_point(|(s, _)| *s < seq),
-                    None => lines.len().saturating_sub(around),
-                };
-                let from = mid.saturating_sub(around);
-                let to = (mid + around + 1).min(lines.len());
                 let mut out = format!("Conversation \"{title}\" ({session}):");
-                for (_, l) in &lines[from.min(to)..to] {
-                    if out.len() > 12_000 {
+                for (seq, line) in lines {
+                    let line = clip_text(&line, 1_500);
+                    if out.len() + line.len() + 24 > 12_000 {
                         out.push_str("\n… (more: read again with a later seq)");
                         break;
                     }
-                    out.push('\n');
-                    out.push_str(l);
+                    out.push_str(&format!("\n[{seq}] {line}"));
                 }
                 Ok(json!(out))
             }
@@ -2873,7 +2873,8 @@ impl CellHost {
                 // The task list is this conversation's own state, like store(): no gate.
                 let prev = self
                     .journal
-                    .last_of(&self.session, &["plan.updated"])?
+                    .last_of(&self.session, &["plan.updated", "plan.mode"])?
+                    .filter(|e| e.kind == "plan.updated")
                     .map(|e| e.data);
                 match crate::plan::apply(name, a, prev.as_ref())? {
                     Some(next) => {

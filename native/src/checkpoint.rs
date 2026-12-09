@@ -44,7 +44,19 @@ impl Checkpoints {
         }
     }
 
+    fn git_names(&self, args: &[&str]) -> Result<Vec<String>> {
+        let output = String::from_utf8(self.git_output(args)?)
+            .context("Undo cannot represent a non-UTF-8 workspace path")?;
+        Ok(output.split_terminator('\0').map(String::from).collect())
+    }
+
     fn git(&self, args: &[&str]) -> Result<String> {
+        Ok(String::from_utf8_lossy(&self.git_output(args)?)
+            .trim()
+            .to_string())
+    }
+
+    fn git_output(&self, args: &[&str]) -> Result<Vec<u8>> {
         let out = Command::new("git")
             .arg("--literal-pathspecs")
             .arg("--git-dir")
@@ -68,7 +80,7 @@ impl Checkpoints {
                 String::from_utf8_lossy(&out.stderr).trim()
             );
         }
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        Ok(out.stdout)
     }
 
     fn ensure(&self) -> Result<()> {
@@ -133,12 +145,32 @@ impl Checkpoints {
         }
         let m = repo_lock(&self.git_dir);
         let _held = hold(&m);
+        // Refuse a path whose parent was replaced with a symlink or a file.
+        for p in paths {
+            for parent in Path::new(p)
+                .ancestors()
+                .skip(1)
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+            {
+                match std::fs::symlink_metadata(self.work_tree.join(parent)) {
+                    Ok(meta) if meta.is_dir() => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                    Ok(_) => bail!("Undo needs a workspace directory at {}", parent.display()),
+                    Err(e) => {
+                        return Err(e).with_context(|| format!("inspect {}", parent.display()));
+                    }
+                }
+            }
+        }
         let before = self.take_locked(&format!("before restoring {id}"))?;
         let mut existed = std::collections::HashSet::new();
         for chunk in paths.chunks(PATH_CHUNK) {
-            let mut args = vec!["ls-tree", "-r", "--name-only", id, "--"];
+            let mut args = vec!["ls-tree", "-r", "-z", "--name-only", id, "--"];
             args.extend(chunk.iter().map(String::as_str));
-            existed.extend(self.git(&args)?.lines().map(String::from));
+            existed.extend(self.git_names(&args)?);
         }
         let (old, new): (Vec<&String>, Vec<&String>) =
             paths.iter().partition(|p| existed.contains(*p));
@@ -179,17 +211,21 @@ impl Checkpoints {
         self.ensure()?;
         self.git(&["add", "-A", "."])?;
         let Some(within) = within else {
-            return Ok(self
-                .git(&["diff", "--cached", "--name-only", id])?
-                .lines()
-                .map(String::from)
-                .collect());
+            return self.git_names(&["diff", "--cached", "--name-only", "--no-renames", "-z", id]);
         };
         let mut out = Vec::new();
         for chunk in within.chunks(PATH_CHUNK) {
-            let mut args = vec!["diff", "--cached", "--name-only", id, "--"];
+            let mut args = vec![
+                "diff",
+                "--cached",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                id,
+                "--",
+            ];
             args.extend(chunk.iter().map(String::as_str));
-            out.extend(self.git(&args)?.lines().map(String::from));
+            out.extend(self.git_names(&args)?);
         }
         Ok(out)
     }
@@ -255,6 +291,25 @@ mod tests {
             "theirs"
         );
         assert!(cp.restore_paths(&id, &["../escape".to_string()]).is_err());
+    }
+
+    #[test]
+    fn renamed_unicode_files_restore_under_their_original_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir(&ws).unwrap();
+        let cp = Checkpoints::new(&dir.path().join("home"), "agent", &ws);
+        std::fs::write(ws.join("café.txt"), "contents").unwrap();
+        let id = cp.take("before rename").unwrap();
+        std::fs::rename(ws.join("café.txt"), ws.join("été.txt")).unwrap();
+        let paths = cp.changed_since(&id).unwrap();
+        assert_eq!(paths, ["café.txt", "été.txt"]);
+        cp.restore_paths(&id, &paths).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(ws.join("café.txt")).unwrap(),
+            "contents"
+        );
+        assert!(!ws.join("été.txt").exists());
     }
 
     #[test]

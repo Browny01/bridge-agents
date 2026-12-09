@@ -820,7 +820,16 @@ async fn parallel_children_both_get_undo_and_undo_keeps_the_siblings_work() {
         "two"
     };
     let sibling = if mine == "one" { "two" } else { "one" };
-    r.engine.restore(child, call).unwrap();
+    let (engine, child, call) = (r.engine.clone(), child.clone(), call.clone());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(engine.restore(&child, &call));
+    });
+    tokio::time::timeout(Duration::from_secs(10), rx)
+        .await
+        .expect("restore can take a checkpoint without locking recursively")
+        .unwrap()
+        .unwrap();
     for i in 0..40 {
         assert!(
             !ws.join(format!("{mine}/{i}.txt")).exists(),
@@ -846,4 +855,33 @@ async fn parallel_children_both_get_undo_and_undo_keeps_the_siblings_work() {
         "bulk 7"
     );
     r.engine.cancel(&other);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_checkpoint_failure_is_visible_on_the_cell_result() {
+    let r = rig("", "");
+    std::fs::write(r.home.join("snapshots"), "cannot create a shadow repo here").unwrap();
+    r.script(json!([
+        { "code": "fs.write('done.txt', 'saved'); return 'ok'" },
+        { "text": "done" }
+    ]));
+    let (_, events) = r.turn(None, "go", |_| None).await;
+    let cells = of(&events, "cell.result");
+    assert_eq!(cells.len(), 1, "{events:?}");
+    let cell = &cells[0];
+    assert_eq!(cell["ok"], true, "{cell}");
+    assert!(cell["checkpoint"].is_null(), "{cell}");
+    for field in ["undoError", "content"] {
+        assert!(
+            cell[field]
+                .as_str()
+                .unwrap()
+                .contains("Undo isn't available for this step"),
+            "{cell}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(r.home.parent().unwrap().join("ws/done.txt")).unwrap(),
+        "saved"
+    );
 }

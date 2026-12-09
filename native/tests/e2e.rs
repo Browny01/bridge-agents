@@ -700,3 +700,152 @@ async fn slash_commands_over_the_wire() {
     server.kill().unwrap();
     let _ = server.wait();
 }
+
+#[tokio::test]
+async fn only_websocket_commands_switch_plan_mode_for_an_a2a_conversation() {
+    struct Server(Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let (home, ws, port) = (dir.path().join("home"), dir.path().join("ws"), free_port());
+    setup(
+        &home,
+        &ws,
+        port,
+        json!([
+            { "code": "history.search('staging')" },
+            { "code": "history.read('missing')" },
+            { "text": "Received the text" },
+            { "code": "return plan.set(['write the report'])" },
+            { "text": "Awaiting approval" },
+            { "code": "fs.write('unapproved.txt', 'never')" },
+            { "text": "Still planning" },
+            { "code": "fs.write('approved.txt', 'done')" },
+            { "text": "Finished" }
+        ]),
+    );
+    let _server = Server(start(&home));
+    let mut socket = connect(&home, port).await;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap();
+    let token = bridge_native::server::a2a_token(&home).unwrap();
+    let send_a2a = |text: &str| {
+        client
+            .post(format!("http://127.0.0.1:{port}/a2a/default"))
+            .bearer_auth(token.trim())
+            .json(&json!({
+                "jsonrpc": "2.0", "id": 1, "method": "message/send",
+                "params": { "message": {
+                    "contextId": "test-plan-context", "role": "user",
+                    "parts": [{ "kind": "text", "text": text }]
+                }}
+            }))
+            .send()
+    };
+
+    let reply: Value = send_a2a("/plan remote task")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(reply["result"]["status"]["state"], "completed", "{reply}");
+    let session = reply["result"]["contextSession"].as_str().unwrap();
+    let mut events = vec![];
+    call(
+        &mut socket,
+        1,
+        "events.subscribe",
+        json!({ "session": session }),
+        &mut events,
+    )
+    .await;
+    let result = call(
+        &mut socket,
+        2,
+        "sessions.get",
+        json!({ "id": session }),
+        &mut events,
+    )
+    .await;
+    let journal = result["events"].as_array().unwrap();
+    assert!(!journal.iter().any(|e| e["kind"] == "plan.mode"));
+    assert!(
+        journal
+            .iter()
+            .any(|e| e["kind"] == "user.message" && e["data"]["text"] == "/plan remote task")
+    );
+    let refusals: Vec<_> = journal
+        .iter()
+        .filter(|e| e["kind"] == "cell.result")
+        .collect();
+    assert_eq!(refusals.len(), 2);
+    for result in refusals {
+        assert_eq!(result["data"]["ok"], false, "{result}");
+        assert!(
+            result["data"]["content"]
+                .as_str()
+                .unwrap()
+                .contains("conversation history is unavailable"),
+            "{result}"
+        );
+    }
+    let after = journal.last().unwrap()["seq"].as_i64().unwrap();
+
+    call(
+        &mut socket,
+        3,
+        "turn.submit",
+        json!({ "session": session, "text": "/plan local task" }),
+        &mut events,
+    )
+    .await;
+    wait_event(&mut socket, &mut events, |e| {
+        e["kind"] == "turn.done" && e["seq"].as_i64().is_some_and(|seq| seq > after)
+    })
+    .await;
+
+    let reply: Value = send_a2a("/approve").await.unwrap().json().await.unwrap();
+    assert_eq!(reply["result"]["status"]["state"], "completed", "{reply}");
+    assert_eq!(reply["result"]["contextSession"], session);
+    assert!(!ws.join("unapproved.txt").exists());
+    let result = call(
+        &mut socket,
+        4,
+        "sessions.get",
+        json!({ "id": session }),
+        &mut events,
+    )
+    .await;
+    let journal = result["events"].as_array().unwrap();
+    assert!(!journal.iter().any(|e| e["kind"] == "plan.approved"));
+    assert!(journal.iter().any(|e| e["kind"] == "user.message"
+        && e["data"]["text"] == "/approve"
+        && e["data"]["mode"] == "plan"));
+    let after = journal.last().unwrap()["seq"].as_i64().unwrap();
+
+    call(
+        &mut socket,
+        5,
+        "turn.submit",
+        json!({ "session": session, "text": "/approve" }),
+        &mut events,
+    )
+    .await;
+    wait_event(&mut socket, &mut events, |e| {
+        e["kind"] == "turn.done" && e["seq"].as_i64().is_some_and(|seq| seq > after)
+    })
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(ws.join("approved.txt")).unwrap(),
+        "done"
+    );
+    socket.close(None).await.unwrap();
+}

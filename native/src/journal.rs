@@ -150,7 +150,8 @@ fn index_history(
     if let Some((role, text)) = history_text(kind, data) {
         tx.execute("DELETE FROM history_fts WHERE rowid = ?1", [seq])?;
         tx.execute(
-            "INSERT INTO history_fts (rowid, text, session, role) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO history_fts (rowid, text, session, role)
+             SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ?3)",
             params![seq, text, session, role],
         )?;
     }
@@ -220,7 +221,7 @@ impl Journal {
         let mut done = 0;
         loop {
             let mut db = self.db();
-            let tx = db.transaction()?;
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let mark: i64 = tx
                 .query_row(
                     "SELECT CAST(value AS INTEGER) FROM meta WHERE key = ?1",
@@ -271,7 +272,7 @@ impl Journal {
         exclude: Option<&str>,
         limit: usize,
     ) -> Result<Vec<HistoryHit>> {
-        let Some(q) = crate::memory::fts_query(query) else {
+        let Some(q) = crate::memory::history_query(query) else {
             return Ok(vec![]);
         };
         let db = self.db();
@@ -312,6 +313,17 @@ impl Journal {
         )?)
     }
 
+    /// Owner history is outside the scope of incoming peer messages and delegated tasks.
+    pub(crate) fn allows_history_lookup(&self, session: &str) -> Result<bool> {
+        Ok(self.db().query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM kv WHERE session = ?1 AND key = 'capsule.root')
+                AND NOT EXISTS (SELECT 1 FROM events WHERE session = ?1 AND kind = 'session.tainted'
+                    AND json_extract(data, '$.source') = 'a2a')",
+            [session],
+            |r| r.get(0),
+        )?)
+    }
+
     fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -323,38 +335,52 @@ impl Journal {
     /// agents, sub-agents, a routine) arrive as 6 then 5; a subscriber that had moved on to 6
     /// then dropped 5 as already seen, and that event was missing until the next reconnect.
     pub fn append(&self, session: &str, kind: &str, data: Value) -> Result<Event> {
+        self.append_message_events(session, None, kind, data)
+    }
+
+    /// Optionally records a plan switch in the same transaction as its user message.
+    pub(crate) fn append_message_events(
+        &self,
+        session: &str,
+        before: Option<(&str, Value)>,
+        kind: &str,
+        data: Value,
+    ) -> Result<Event> {
         let at = now();
         let mut db = self.db();
         let tx = db.transaction()?;
-        tx.execute(
-            "INSERT INTO events (session, kind, data, at) VALUES (?1, ?2, ?3, ?4)",
-            params![session, kind, data.to_string(), at],
-        )?;
-        let seq = tx.last_insert_rowid();
-        // The search index changes with the event, in the same transaction. The watermark
-        // moves only when everything before this event was already indexed.
-        index_history(&tx, seq, session, kind, &data)?;
-        tx.execute(
-            "UPDATE meta SET value = ?1 WHERE key = ?2 AND CAST(value AS INTEGER) =
-               (SELECT COALESCE(MAX(seq), 0) FROM events WHERE seq < ?1)",
-            params![seq.to_string(), HISTORY_MARK],
-        )?;
+        let mut events = Vec::with_capacity(1 + usize::from(before.is_some()));
+        for (kind, data) in before.into_iter().chain([(kind, data)]) {
+            tx.execute(
+                "INSERT INTO events (session, kind, data, at) VALUES (?1, ?2, ?3, ?4)",
+                params![session, kind, data.to_string(), at],
+            )?;
+            let seq = tx.last_insert_rowid();
+            index_history(&tx, seq, session, kind, &data)?;
+            // Move the watermark only if all preceding events were already indexed.
+            tx.execute(
+                "UPDATE meta SET value = ?1 WHERE key = ?2 AND CAST(value AS INTEGER) >=
+                   (SELECT COALESCE(MAX(seq), 0) FROM events WHERE seq < ?1)",
+                params![seq.to_string(), HISTORY_MARK],
+            )?;
+            events.push(Event {
+                seq,
+                session: session.into(),
+                kind: kind.into(),
+                data,
+                at,
+            });
+        }
         tx.execute(
             "UPDATE sessions SET updated = ?2 WHERE id = ?1",
             params![session, at],
         )?;
         tx.commit()?;
-        let event = Event {
-            seq,
-            session: session.into(),
-            kind: kind.into(),
-            data,
-            at,
-        };
-        // `broadcast::Sender::send` never blocks, so holding the lock here is cheap.
-        let _ = self.tx.send(event.clone());
-        drop(db);
-        Ok(event)
+        // Broadcast under the lock so live subscribers see durable events in seq order.
+        for event in &events {
+            let _ = self.tx.send(event.clone());
+        }
+        Ok(events.pop().expect("the requested event was appended"))
     }
 
     /// Broadcasts a transient event (streaming text, state changes). Not stored; seq is 0.
@@ -430,6 +456,41 @@ impl Journal {
             params![session, kind, seq],
             |r| r.get(0),
         )?)
+    }
+
+    /// Get a bounded window of visible history lines, ordered by event sequence.
+    pub(crate) fn history_lines(
+        &self,
+        session: &str,
+        seq: Option<i64>,
+        around: i64,
+    ) -> Result<Vec<(i64, String)>> {
+        let db = self.db();
+        let mut stmt = db.prepare(
+            "WITH visible AS NOT MATERIALIZED (
+                SELECT seq, kind, data FROM events
+                WHERE session = ?1 AND (
+                    (kind = 'user.message' AND json_extract(data, '$.command') IS NULL)
+                    OR (kind = 'assistant.message' AND trim(json_extract(data, '$.text')) != '')
+                    OR kind = 'cell.result'
+                )
+            ), before AS (
+                SELECT * FROM visible WHERE ?2 IS NULL OR seq < ?2 ORDER BY seq DESC LIMIT ?3
+            ), after AS (
+                SELECT * FROM visible WHERE seq >= ?2 ORDER BY seq LIMIT ?4
+            )
+            SELECT seq, substr(CASE kind
+                WHEN 'user.message' THEN 'user: ' || COALESCE(json_extract(data, '$.text'), '')
+                WHEN 'assistant.message' THEN 'agent: ' || trim(json_extract(data, '$.text'))
+                ELSE '  ' || COALESCE(json_extract(data, '$.receipt'), '')
+            END, 1, 1501)
+            FROM (SELECT * FROM before UNION ALL SELECT * FROM after) ORDER BY seq",
+        )?;
+        let before = if seq.is_some() { around } else { around * 2 };
+        let rows = stmt.query_map(params![session, seq, before, around + 1], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     /// The newest event of one of `kinds` in a session.
