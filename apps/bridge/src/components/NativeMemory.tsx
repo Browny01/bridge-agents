@@ -48,10 +48,10 @@ export function NativeMemory({ data, reload }: { data: Row; reload: () => Promis
   const limit = Number(data.profileLimit ?? 600);
   const api = provider?.management;
 
-  useEffect(() => {
-    setAbout(String(data.profile ?? ''));
-    setPersona(String(data.persona ?? ''));
-  }, [data.profile, data.persona]);
+  // Each editor follows only its own saved value, so a reload after saving one field never wipes
+  // unsaved typing in the other.
+  useEffect(() => setAbout(String(data.profile ?? '')), [data.profile]);
+  useEffect(() => setPersona(String(data.persona ?? '')), [data.persona]);
 
   async function loadHistory() {
     if (!api) return;

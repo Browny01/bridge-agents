@@ -116,7 +116,9 @@ test('Native memory edits, forgets, shows a diff and undoes the change', async (
       .getByRole('button', { name: 'Save' });
     await editor.fill(text);
     await save.click();
+    // Disabled also while the save is in flight; wait until the reloaded value is shown.
     await expect(save).toBeDisabled();
+    await expect(editor).toHaveValue(text);
     expect(native.calls).toContainEqual({
       method: 'memory.write',
       params: { agent: 'fixture', kind, text },
