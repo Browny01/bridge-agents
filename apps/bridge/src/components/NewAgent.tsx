@@ -4,6 +4,7 @@ import { ArrowLeft, ChevronRight, LoaderCircle, X } from 'lucide-react';
 import { Button, IconButton } from '@bridge/ui';
 import type { BotCustomization } from '@bridge/core';
 import { useBridge } from '../lib/store';
+import { keepSettingsFocus } from '../lib/settingsFocus';
 import { agentId, agentTemplates, type AgentTemplate } from '../lib/agentTemplates';
 import { BotAvatar } from './Brand';
 import { AvatarStudio } from './AvatarStudio';
@@ -80,6 +81,7 @@ export function NewAgent({ onClose }: { onClose: () => void }) {
         <Dialog.Content
           ref={content}
           className={`new-agent-dialog ${draft ? 'details' : 'pick'}`}
+          onCloseAutoFocus={keepSettingsFocus}
           onOpenAutoFocus={(e) => {
             e.preventDefault();
             content.current?.querySelector<HTMLElement>('.template-card, input')?.focus();

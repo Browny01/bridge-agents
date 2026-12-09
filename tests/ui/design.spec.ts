@@ -168,6 +168,64 @@ test('entering Settings focuses its heading and leaving returns focus to the ope
   await expect(input).toBeFocused();
 });
 
+test('the conversation menu opens Settings with focus inside, and Esc returns to the menu button', async ({
+  page,
+}) => {
+  await connectNative(page);
+  const settings = page.getByRole('region', { name: 'Settings page' });
+  const menu = page.getByRole('button', { name: 'Conversation options' });
+  for (let round = 0; round < 2; round += 1) {
+    await menu.click();
+    await page.getByRole('menuitem', { name: 'Connection settings' }).click();
+    await expect(settings).toBeVisible();
+    // The menu closing must not pull focus back out to <body> after Settings took it.
+    await page.waitForTimeout(400);
+    expect(await settings.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(settings).toBeHidden();
+    await expect(menu).toBeFocused();
+  }
+});
+
+test('phones keep focus when the list replaces a page', async ({ page }, info) => {
+  test.skip(info.project.name !== 'mobile', 'The list and pages are separate screens on phones');
+  await connectNative(page);
+  const settings = page.getByRole('region', { name: 'Settings page' });
+  const nav = settings.getByRole('navigation', { name: 'Settings', exact: true });
+  await openSettings(page, 'Shortcuts');
+  await expect(settings.getByRole('button', { name: 'All settings' })).toBeFocused();
+
+  // Ctrl+, from an open page shows the list: the active row takes focus.
+  await page.keyboard.press('Control+,');
+  await expect(nav.getByRole('button', { name: 'Shortcuts', exact: true })).toBeFocused();
+
+  // With the active row filtered out by the search, the list title takes focus instead.
+  const search = settings.getByRole('searchbox', { name: 'Search settings' });
+  await search.fill('memory');
+  await expect(nav.getByRole('button', { name: 'Shortcuts', exact: true })).toHaveCount(0);
+  // A deep link (a "Connect" button elsewhere) pushes a page the search does not match.
+  await page.evaluate(async () => {
+    const { useBridge } = await import(String('/src/lib/store.ts'));
+    useBridge.setState({ settingsSection: 'shortcuts', settingsList: false });
+  });
+  const back = settings.getByRole('button', { name: 'All settings' });
+  await expect(back).toBeFocused();
+  await back.click();
+  await expect(settings.getByRole('heading', { name: 'Settings', level: 1 })).toBeFocused();
+
+  // Ctrl+, on that page does the same.
+  await page.evaluate(async () => {
+    const { useBridge } = await import(String('/src/lib/store.ts'));
+    useBridge.setState({ settingsSection: 'shortcuts', settingsList: false });
+  });
+  await expect(back).toBeFocused();
+  await page.keyboard.press('Control+,');
+  await expect(settings.getByRole('heading', { name: 'Settings', level: 1 })).toBeFocused();
+  await page.keyboard.press('Escape'); // clears the search
+  await page.keyboard.press('Escape');
+  await expect(settings).toBeHidden();
+});
+
 test('a new settings section starts at the top; the phone list keeps its place', async ({
   page,
 }, info) => {

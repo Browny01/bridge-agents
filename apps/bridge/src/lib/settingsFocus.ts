@@ -45,3 +45,12 @@ export function restoreSettingsFocus() {
   opener = null;
   target?.focus();
 }
+
+/**
+ * For menus and dialogs that can open Settings: pass as `onCloseAutoFocus`. When the overlay closed
+ * because Settings opened, it must not pull focus back to its (now hidden) trigger or <body> after
+ * Settings has focused its heading.
+ */
+export function keepSettingsFocus(event: Event) {
+  if (useBridge.getState().settings) event.preventDefault();
+}

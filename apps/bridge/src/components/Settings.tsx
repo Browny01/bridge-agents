@@ -435,20 +435,16 @@ export function Settings() {
   const nav = useRef<HTMLElement>(null);
   const sidebar = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
-  const pushed = useRef(false);
   const listScroll = useRef(0);
+  const shown = useRef<{ open: boolean; list: boolean; tab: string }>(undefined);
   const [query, setQuery] = useState('');
   const visible = filterSections(query);
   const setTab = (tab: string) => {
-    pushed.current = true;
     // Phones hide the list while a page is open (display: none drops its scroll position).
     listScroll.current = sidebar.current?.scrollTop ?? 0;
     useBridge.setState({ settingsSection: tab, settingsList: false });
   };
-  const showList = () => {
-    pushed.current = true;
-    useBridge.setState({ settingsList: true });
-  };
+  const showList = () => useBridge.setState({ settingsList: true });
   const close = () => {
     useBridge.setState({ settings: false });
     // Settings hid the control that opened it; focus it again once the app is back.
@@ -465,29 +461,39 @@ export function Settings() {
   };
   const phone = () => !matchMedia('(min-width: 760px)').matches;
   useLayoutEffect(() => {
-    // Entering Settings (any path, including deep links) moves focus inside it, so Esc and the
-    // keyboard work at once instead of starting from <body>.
-    if (s.settings) focusHeading(phone() && s.settingsList);
-    // Only on entry; section and view changes are handled below.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s.settings]);
-  useLayoutEffect(() => {
-    // A new section starts at the top instead of the previous page's scroll position.
+    const before = shown.current;
+    shown.current = { open: s.settings, list: s.settingsList, tab };
+    if (!s.settings) return;
+    if (!before?.open) {
+      // Entering Settings (any path, including menus and deep links) moves focus inside it, so
+      // Esc and the keyboard work at once. Overlays that opened Settings are told not to restore
+      // focus (keepSettingsFocus); if one still drops it on <body>, take it back.
+      const list = phone() && s.settingsList;
+      focusHeading(list);
+      const reclaim = () => {
+        const active = document.activeElement;
+        if (useBridge.getState().settings && (!active || active === document.body))
+          focusHeading(phone() && useBridge.getState().settingsList);
+      };
+      requestAnimationFrame(reclaim);
+      const timer = setTimeout(reclaim, 300);
+      return () => clearTimeout(timer);
+    }
+    if (before.list === s.settingsList && before.tab === tab) return;
+    // A new section or view starts at the top instead of the previous page's scroll position.
     if (body.current) body.current.scrollTop = 0;
-  }, [tab, s.settingsList]);
-  useLayoutEffect(() => {
-    // Phones swap between the section list and a section page. Move focus with the view, since
-    // the control that was pressed is hidden by the swap (focus() on a hidden element is a no-op,
-    // so on desktop focus stays where it is).
-    if (!pushed.current) return;
-    pushed.current = false;
+    // Phones swap between the section list and a section page, which hides whatever had focus
+    // (a row, the back button, the search). Move focus with the view. On desktop both stay
+    // visible: the back button is hidden, so focus() on it is a no-op and focus stays put.
     if (s.settingsList) {
+      if (!phone()) return;
       if (sidebar.current) sidebar.current.scrollTop = listScroll.current;
-      nav.current
-        ?.querySelector<HTMLElement>('[aria-current="page"]')
-        ?.focus({ preventScroll: true });
+      const row = nav.current?.querySelector<HTMLElement>('[aria-current="page"]');
+      // The active row may be filtered out by the search; then the list title takes focus.
+      if (row) row.focus({ preventScroll: true });
+      else focusHeading(true);
     } else back.current?.focus();
-  }, [s.settingsList, tab]);
+  }, [s.settings, s.settingsList, tab]);
   if (!s.settings) return null;
   return (
     <section
