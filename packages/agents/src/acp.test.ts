@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent } from '@bridge/core';
 import { fileURLToPath } from 'node:url';
 import { AcpProvider, type AcpTransport } from './acp';
@@ -190,6 +190,119 @@ describe('ACP provider (recorded Muse Code shapes)', () => {
     await expect.poll(() => events.some((e) => e.type === 'message.delta')).toBe(true);
     await provider.cancel(session.id);
     expect((await done).at(-1)?.payload).toEqual({ text: 'Working' });
+  });
+
+  it('declines permissions requested after cancellation while the prompt is still pending', async () => {
+    const { provider, sent } = fake();
+    await provider.connect();
+    const { id } = await provider.create('muse-code');
+    const done = collect(provider, id);
+    const listener = vi.fn();
+    provider.subscribe(listener);
+    await provider.submit(id, 'muse-code', 'late permission');
+    await expect
+      .poll(() => listener.mock.calls.some(([e]) => e.type === 'message.delta'))
+      .toBe(true);
+    await provider.cancel(id);
+    expect((await done).map((event) => event.type)).not.toContain('approval.request');
+    expect(sent().find((message) => message.id === 1000)?.result).toEqual({
+      outcome: { outcome: 'cancelled' },
+    });
+  });
+
+  it('ignores malformed and foreign updates and handles each tool only once', async () => {
+    const { provider, launches, sent } = fake();
+    await provider.connect();
+    const { id } = await provider.create('muse-code');
+    const done = collect(provider, id);
+    await provider.submit(id, 'muse-code', 'slow job');
+    const receive = launches[0]!.transport.onLine!;
+    const update = (sessionId: string, update: object) =>
+      receive(
+        JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update } }),
+      );
+    receive('{bad json');
+    const promptId = sent().at(-1)!.id;
+    receive(JSON.stringify({ id: promptId, result: {} }));
+    receive(JSON.stringify({ jsonrpc: '2.0', id: promptId, result: {}, error: 'malformed' }));
+    update('other-session', {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'wrong session' },
+    });
+    update(id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 1 } });
+    update(id, { sessionUpdate: 'plan', entries: [null] });
+    const complete = {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 't',
+      status: 'completed',
+      content: [null],
+    };
+    update(id, complete);
+    update(id, { sessionUpdate: 'tool_call', toolCallId: 't', title: 'Late start' });
+    update(id, complete);
+    await provider.cancel(id);
+    const events = await done;
+    expect(events.filter((e) => e.payload.tool_id === 't').map((e) => e.type)).toEqual([
+      'tool.start',
+      'tool.complete',
+    ]);
+    expect(events.at(-1)?.payload).toEqual({ text: 'Working' });
+  });
+
+  it('sends only one prompt when concurrent submits race', async () => {
+    const { provider, sent } = fake();
+    await provider.connect();
+    const { id } = await provider.create('muse-code');
+    const results = await Promise.allSettled([
+      provider.submit(id, 'muse-code', 'slow first'),
+      provider.submit(id, 'muse-code', 'slow second'),
+    ]);
+    expect(results.map((result) => result.status)).toEqual(['fulfilled', 'rejected']);
+    expect(sent().filter((message) => message.method === 'session/prompt')).toHaveLength(1);
+  });
+
+  it('waits for initialization before sending a concurrent session request', async () => {
+    let reply!: () => void;
+    const transport: AcpTransport = {
+      onLine: null,
+      onExit: null,
+      close: vi.fn(),
+      send: vi.fn(async (line: string) => {
+        const message = JSON.parse(line);
+        const respond = (result: object) =>
+          transport.onLine?.(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }));
+        if (message.method === 'initialize') reply = () => respond({ protocolVersion: 1 });
+        else respond({ sessionId: 'session' });
+      }),
+    };
+    const provider = new AcpProvider(async () => transport, { agentId: 'x', name: 'X', cwd: '/p' });
+    providers.push(provider);
+    const connecting = provider.connect();
+    await expect.poll(() => reply).toBeTypeOf('function');
+    const creating = provider.create('x');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(transport.send).toHaveBeenCalledTimes(1);
+    reply();
+    await connecting;
+    await expect(creating).resolves.toMatchObject({ id: 'session' });
+  });
+
+  it('closes a process whose launch completes after disconnect', async () => {
+    const close = vi.fn();
+    let finish!: (transport: AcpTransport) => void;
+    const factory = vi.fn(
+      () =>
+        new Promise<AcpTransport>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const provider = new AcpProvider(factory, { agentId: 'x', name: 'X', cwd: '/p' });
+    const connecting = provider.connect();
+    await expect.poll(() => factory.mock.calls.length).toBe(1);
+    provider.disconnect();
+    finish({ onLine: null, onExit: null, send: vi.fn(), close });
+    await expect(connecting).rejects.toThrow('disconnected');
+    expect(close).toHaveBeenCalledOnce();
   });
 
   it('reports a refusal as an explicit error', async () => {

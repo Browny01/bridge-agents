@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { installPlatformHost } from './platforms-fixture';
 
 type Fixture = {
+  modelRequests: { url: string; path: string; keyAccepted: boolean; remember: boolean }[];
   link: {
     linked: boolean;
     lastSeen: number | null;
@@ -107,26 +108,75 @@ test('OpenAI Dots and Muse show their Agent Link setup and unverified notes', as
   await expect(form.getByText(/cannot reach localhost/)).toBeVisible();
 });
 
-test('Grok (xAI API) preset lists models and chats with the key', async ({ page }) => {
-  await installPlatformHost(page);
-  await openPlatform(page, 'Grok (xAI API)');
-  const form = page.locator('form.connection-form');
-  await expect(
-    form.getByText('This is the model, not the Grok Bot app.', { exact: false }),
-  ).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Add Grok (xAI API)' })).toContainText(
-    'not the Grok Bot app',
-  );
-  await expect(form.getByLabel('Address')).toHaveValue('https://api.x.ai/v1');
-  await form.getByLabel('xAI API key (XAI_API_KEY)').fill('xai-test');
-  await form.getByRole('button', { name: 'Connect Grok (xAI API)' }).click();
-  await expect(page.getByPlaceholder('Message grok-4.7')).toBeVisible();
-  await page.getByPlaceholder('Message grok-4.7').fill('Hi');
-  await page.getByPlaceholder('Message grok-4.7').press('Enter');
-  await expect(
-    page.getByRole('region', { name: 'Conversation' }).getByText('Hello from Grok'),
-  ).toBeVisible();
-});
+for (const preset of [
+  {
+    name: 'Grok (xAI API)',
+    host: 'https://api.x.ai',
+    model: 'grok-4.7',
+    key: 'xai-fixture-key',
+    label: /XAI_API_KEY/,
+    answer: 'Hello from Grok',
+  },
+  {
+    name: 'Muse Spark (Meta Model API)',
+    host: 'https://api.meta.ai',
+    model: 'muse-spark-1.3',
+    key: 'meta-fixture-key',
+    label: /MODEL_API_KEY/,
+    answer: 'Hello from Muse Spark',
+  },
+]) {
+  test(`${preset.name} lists models and chats via the credential store transport`, async ({
+    page,
+  }) => {
+    await installPlatformHost(page);
+    const logs: string[] = [];
+    page.on('console', (message) => logs.push(message.text()));
+    await openPlatform(page, preset.name);
+    const form = page.locator('form.connection-form');
+    await expect(form.getByLabel('Address')).toHaveValue(`${preset.host}/v1`);
+    await form.getByLabel(preset.label).fill(preset.key);
+    await form.getByRole('button', { name: `Connect ${preset.name}` }).click();
+    const input = page.getByPlaceholder(`Message ${preset.model}`);
+    await input.fill('Hi');
+    await input.press('Enter');
+    await expect(
+      page.getByRole('region', { name: 'Conversation' }).getByText(preset.answer),
+    ).toBeVisible();
+    const { modelRequests } = await fixture(page);
+    expect(modelRequests.map((request) => request.path)).toEqual(
+      expect.arrayContaining(['/v1/models', '/v1/chat/completions']),
+    );
+    expect(
+      modelRequests.every(
+        (request) => request.url === preset.host && request.keyAccepted && request.remember,
+      ),
+    ).toBe(true);
+    await expect
+      .poll(async () => {
+        const deviceData = await page.evaluate(async () => {
+          const result = indexedDB.open('bridge-agent-sessions');
+          return new Promise<string>((resolve, reject) => {
+            result.onerror = () => reject(result.error);
+            result.onsuccess = () => {
+              const db = result.result;
+              const read = db.transaction('sessions').objectStore('sessions').getAll();
+              read.onsuccess = () =>
+                resolve(JSON.stringify({ localStorage, sessionStorage, sessions: read.result }));
+              read.onerror = () => reject(read.error);
+              db.close();
+            };
+          });
+        });
+        return {
+          answerSaved: deviceData.includes(preset.answer),
+          keySaved: deviceData.includes(preset.key),
+        };
+      })
+      .toEqual({ answerSaved: true, keySaved: false });
+    expect(logs.join('\n')).not.toContain(preset.key);
+  });
+}
 
 test('Muse Code launches over ACP on desktop and is unavailable on mobile', async ({
   page,

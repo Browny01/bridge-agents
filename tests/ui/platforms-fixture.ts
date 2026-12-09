@@ -2,13 +2,13 @@ import type { Page } from '@playwright/test';
 
 /**
  * Stands in for the Tauri host for the new platforms: `agent_fetch` serves an in-page copy of
- * Bridge Native's Agent Link owner API and the xAI model list; `acp_spawn`/`acp_send` play a
+ * Bridge Native's Agent Link owner API and the xAI and Meta model lists; `acp_spawn`/`acp_send` play a
  * Muse Code ACP agent using the shapes recorded from Muse Code 1.4.25.
  */
 export async function installPlatformHost(page: Page) {
   await page.addInitScript(() => {
     type Args = {
-      target?: { url: string; token: string | null };
+      target?: { url: string; token: string | null; remember: boolean };
       request?: {
         path: string;
         method: string;
@@ -42,6 +42,8 @@ export async function installPlatformHost(page: Page) {
       }[],
       requests: [] as { path: string; method: string; token: string | null }[],
     };
+    const modelRequests: { url: string; path: string; keyAccepted: boolean; remember: boolean }[] =
+      [];
     const acp = {
       auth: 'ok',
       spawns: [] as unknown[],
@@ -194,7 +196,7 @@ export async function installPlatformHost(page: Page) {
     }
     Object.assign(window, {
       isTauri: true,
-      __platformFixture: { link, acp },
+      __platformFixture: { link, acp, modelRequests },
       __TAURI_INTERNALS__: {
         transformCallback: () => 0,
         async invoke(command: string, args: Args) {
@@ -212,14 +214,33 @@ export async function installPlatformHost(page: Page) {
                 target!.token === 'pairing-token'
                   ? owner(request!.path, request!.method, body)
                   : json(401, { error: 'missing or wrong pairing token' });
-            } else if (target!.url === 'https://api.x.ai') {
+            } else if (
+              target!.url === 'https://api.x.ai' ||
+              target!.url === 'https://api.meta.ai'
+            ) {
+              const grok = target!.url === 'https://api.x.ai';
+              const model = grok ? 'grok-4.7' : 'muse-spark-1.3';
+              const owner = grok ? 'xai' : 'meta';
+              const keyAccepted = target!.token === `${owner}-fixture-key`;
+              modelRequests.push({
+                url: target!.url,
+                path: request!.path,
+                keyAccepted,
+                remember: target!.remember,
+              });
+              if (!keyAccepted) return json(401, {});
+
               if (request!.path === '/v1/models')
                 response = json(200, {
                   object: 'list',
-                  data: [{ id: 'grok-4.7', object: 'model', owned_by: 'xai' }],
+                  data: [{ id: model, object: 'model', owned_by: owner }],
                 });
-              else {
-                const chunk = { choices: [{ delta: { content: 'Hello from Grok' } }] };
+              else if (request!.path === '/v1/chat/completions') {
+                const chunk = {
+                  choices: [
+                    { delta: { content: grok ? 'Hello from Grok' : 'Hello from Muse Spark' } },
+                  ],
+                };
                 args.events!.onmessage({
                   kind: 'head',
                   status: 200,
@@ -231,7 +252,7 @@ export async function installPlatformHost(page: Page) {
                 });
                 args.events!.onmessage({ kind: 'end' });
                 return { status: 200, contentType: 'text/event-stream', body: '' };
-              }
+              } else response = json(404, {});
             } else response = json(404, {});
             return response;
           }

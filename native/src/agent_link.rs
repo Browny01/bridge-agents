@@ -179,20 +179,24 @@ impl AgentLink {
             uuid::Uuid::new_v4().simple()
         );
         let mut tokens = self.tokens.lock().unwrap();
-        tokens.insert(
+        let mut updated = tokens.clone();
+        updated.insert(
             platform.into(),
             TokenRecord {
                 hash: hash(&token),
                 created: now(),
             },
         );
-        self.save_tokens(&tokens)?;
+        self.save_tokens(&updated)?;
+        *tokens = updated;
         Ok(token)
     }
     pub fn revoke(&self, platform: &str) -> Result<bool> {
         let mut tokens = self.tokens.lock().unwrap();
-        let removed = tokens.remove(platform).is_some();
-        self.save_tokens(&tokens)?;
+        let mut updated = tokens.clone();
+        let removed = updated.remove(platform).is_some();
+        self.save_tokens(&updated)?;
+        *tokens = updated;
         Ok(removed)
     }
     /// The platform a bearer token belongs to. Every stored hash is compared in constant time.
@@ -528,6 +532,12 @@ impl AgentLink {
                     .get("arguments")
                     .cloned()
                     .unwrap_or(json!({}));
+                if name.is_empty() || !args.is_object() {
+                    return Some(error(
+                        -32602,
+                        "expected a tool name and arguments object".into(),
+                    ));
+                }
                 if !matches!(
                     name,
                     "bridge_inbox" | "bridge_reply" | "bridge_post" | "bridge_status"
@@ -698,9 +708,8 @@ pub async fn serve_mcp_connection(link: Arc<AgentLink>, mut stream: TcpStream) -
     if req.path != "/mcp" {
         return respond(&mut stream, "404 Not Found", &[], None).await;
     }
-    // Browsers send Origin; the remote agents this is for call from their servers. Refusing
-    // browser origins blocks DNS-rebinding and drive-by requests (MCP transport guidance).
-    if req.header("origin").is_some() {
+    // Reject browser fetches, including same-origin requests that omit Origin after DNS rebinding.
+    if req.header("origin").is_some() || req.header("sec-fetch-site").is_some() {
         return respond(
             &mut stream,
             "403 Forbidden",
@@ -757,7 +766,6 @@ pub async fn serve_mcp_connection(link: Arc<AgentLink>, mut stream: TcpStream) -
         )
         .await;
     }
-    link.touch(&platform);
     let Ok(message) = serde_json::from_slice::<Value>(&req.body) else {
         return respond(
             &mut stream,
@@ -767,14 +775,38 @@ pub async fn serve_mcp_connection(link: Arc<AgentLink>, mut stream: TcpStream) -
         )
         .await;
     };
-    if !message.is_object() {
+    let id = message.get("id");
+    let valid_id = id.is_none_or(|id| id.is_string() || id.is_i64() || id.is_u64());
+    let method = message["method"]
+        .as_str()
+        .is_some_and(|name| !name.is_empty());
+    let has_result = message.get("result").is_some();
+    let has_error = message.get("error").is_some();
+    let valid_message = if method {
+        !has_result
+            && !has_error
+            && message
+                .get("params")
+                .is_none_or(|params| params.is_object())
+    } else {
+        message.get("method").is_none()
+            && id.is_some()
+            && has_result != has_error
+            && (!has_error
+                || (message["error"]["code"].is_i64() && message["error"]["message"].is_string()))
+    };
+    if message["jsonrpc"] != "2.0" || !valid_id || !valid_message {
         return respond(
             &mut stream,
             "400 Bad Request",
             &[],
-            Some(&rpc_error(-32600, "send one JSON-RPC message per request")),
+            Some(&rpc_error(-32600, "invalid JSON-RPC message")),
         )
         .await;
+    }
+    link.touch(&platform);
+    if !method {
+        return respond(&mut stream, "202 Accepted", &[], None).await;
     }
     match link.mcp(&platform, &message) {
         Some(reply) => respond(&mut stream, "200 OK", &[], Some(&reply)).await,
@@ -1028,6 +1060,24 @@ mod tests {
         assert_eq!(again.authenticate(&dots).as_deref(), Some("openai-dots"));
     }
 
+    #[test]
+    fn failed_token_writes_keep_the_current_token_valid() {
+        let (link, dir) = link(true);
+        let token = link.issue_token("grok-bot").unwrap();
+        let path = AgentLink::token_path(dir.path());
+        let backup = path.with_extension("backup");
+        std::fs::rename(&path, &backup).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(link.issue_token("grok-bot").is_err());
+        assert_eq!(link.authenticate(&token).as_deref(), Some("grok-bot"));
+        assert!(link.revoke("grok-bot").is_err());
+        assert_eq!(link.authenticate(&token).as_deref(), Some("grok-bot"));
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(backup, path).unwrap();
+        let restarted = AgentLink::open(dir.path(), AgentLinkConfig::default()).unwrap();
+        assert_eq!(restarted.authenticate(&token).as_deref(), Some("grok-bot"));
+    }
+
     #[tokio::test]
     async fn requires_a_valid_token_and_refuses_browsers() {
         let (l, _d) = link(true);
@@ -1050,6 +1100,16 @@ mod tests {
             "old token"
         );
         let new = l.issue_token("grok-bot").unwrap();
+        assert_eq!(
+            http(
+                addr,
+                post(Some(&new), &init, "sec-fetch-site: same-origin\r\n")
+            )
+            .await
+            .0,
+            403,
+            "same-origin browser requests can omit Origin"
+        );
         assert_eq!(
             http(
                 addr,
@@ -1199,6 +1259,46 @@ mod tests {
             (status, parse["error"]["code"].as_i64()),
             (400, Some(-32600))
         );
+    }
+
+    #[tokio::test]
+    async fn validates_json_rpc_envelopes_and_distinguishes_requests_from_notifications() {
+        let (link, _dir) = link(true);
+        let token = link.issue_token("openai-dots").unwrap();
+        let addr = start(link.clone()).await.unwrap().unwrap();
+        for invalid in [
+            json!({}),
+            json!({"jsonrpc": "1.0", "id": 1, "method": "ping"}),
+            json!({"jsonrpc": "2.0", "id": null, "method": "ping"}),
+            json!({"jsonrpc": "2.0", "id": true, "method": "ping"}),
+            json!({"jsonrpc": "2.0", "id": 1, "method": 5}),
+            json!({"jsonrpc": "2.0", "id": 1, "method": "ping", "result": {}}),
+        ] {
+            let (status, _, reply) = http(addr, post(Some(&token), &invalid, "")).await;
+            assert_eq!(status, 400, "{invalid}");
+            assert_eq!(reply["error"]["code"], -32600);
+            assert_eq!(reply["id"], Value::Null);
+        }
+        assert!(link.status()["platforms"][1]["lastSeen"].is_null());
+
+        let ping = json!({"jsonrpc": "2.0", "id": "ping-1", "method": "ping"});
+        let broken = post(Some(&token), &ping, "")
+            .replace(&ping.to_string(), &"!".repeat(ping.to_string().len()));
+        let (status, _, reply) = http(addr, broken).await;
+        assert_eq!(status, 400);
+        assert_eq!(reply["error"]["code"], -32700);
+
+        let reply = http(addr, post(Some(&token), &ping, "")).await;
+        assert_eq!((reply.0, reply.2["id"].as_str()), (200, Some("ping-1")));
+        let response = json!({"jsonrpc": "2.0", "id": 5, "result": {}});
+        let accepted = http(addr, post(Some(&token), &response, "")).await;
+        assert_eq!((accepted.0, accepted.2), (202, Value::Null));
+        let (_, _, bad_args) = http(
+            addr,
+            post(Some(&token), &tool(6, "bridge_inbox", json!([1])), ""),
+        )
+        .await;
+        assert_eq!(bad_args["error"]["code"], -32602);
     }
 
     #[tokio::test]

@@ -23,17 +23,28 @@ export function acpTransport(config: ConnectionConfig): AcpTransportFactory {
     if (blocked) throw new Error(blocked);
     const events = new Channel<Event>();
     let id = 0;
+    let exit: Extract<Event, { kind: 'exit' }> | undefined;
+    let onExit: AcpTransport['onExit'] = null;
     const transport: AcpTransport = {
       onLine: null,
-      onExit: null,
+      get onExit() {
+        return onExit;
+      },
+      set onExit(handler) {
+        onExit = handler;
+        if (handler && exit)
+          queueMicrotask(() => {
+            if (exit) onExit?.(exit);
+            exit = undefined;
+          });
+      },
       send: (text) => invoke('acp_send', { id, text }),
       close: () => void invoke('acp_close', { id }).catch(() => {}),
     };
-    const early: Event[] = [];
     events.onmessage = (event) => {
-      if (!id) early.push(event);
-      else if (event.kind === 'line') transport.onLine?.(event.text);
-      else transport.onExit?.({ code: event.code, stderr: event.stderr });
+      if (event.kind === 'line') transport.onLine?.(event.text);
+      else if (onExit) onExit(event);
+      else exit = event;
     };
     id = await invoke<number>('acp_spawn', {
       request: {
@@ -43,9 +54,6 @@ export function acpTransport(config: ConnectionConfig): AcpTransportFactory {
         project: config.cwd ?? '',
       },
       events,
-    });
-    queueMicrotask(() => {
-      for (const event of early.splice(0)) events.onmessage(event);
     });
     return transport;
   };

@@ -109,6 +109,9 @@ pub struct Launch {
 }
 
 fn has_meta(text: &str) -> bool {
+    // Windows canonical paths may start with the extended-length path prefix.
+    #[cfg(windows)]
+    let text = text.strip_prefix(r"\\?\").unwrap_or(text);
     text.contains(SHELL_META) || text.chars().any(char::is_control)
 }
 fn executable(path: &Path) -> bool {
@@ -128,7 +131,11 @@ fn executable(path: &Path) -> bool {
 }
 fn binary_matches(path: &Path, binary: &str) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    name == binary || (cfg!(windows) && name.eq_ignore_ascii_case(&format!("{binary}.exe")))
+    if cfg!(windows) {
+        name.eq_ignore_ascii_case(&format!("{binary}.exe"))
+    } else {
+        name == binary
+    }
 }
 
 /// Finds the agent's binary: the confirmed absolute path, or the first match on PATH.
@@ -151,20 +158,31 @@ pub fn resolve_binary(
             return Err(format!("The program must be named {}.", agent.binary));
         }
         let real = std::fs::canonicalize(path).map_err(|_| "That program does not exist.")?;
+        if !binary_matches(&real, agent.binary) {
+            return Err(format!(
+                "The program path must resolve to {}.",
+                agent.binary
+            ));
+        }
         if !executable(&real) {
             return Err("That path is not an executable program.".into());
         }
-        return Ok(path.to_path_buf());
+        return Ok(real);
     }
     for dir in std::env::split_paths(path_env.unwrap_or_default()) {
         if !dir.is_absolute() {
             continue; // never resolve against the working directory
         }
-        for name in [agent.binary.to_string(), format!("{}.exe", agent.binary)] {
-            let candidate = dir.join(&name);
-            if (name == agent.binary || cfg!(windows)) && executable(&candidate) {
-                return Ok(candidate);
-            }
+        let candidate = if cfg!(windows) {
+            dir.join(format!("{}.exe", agent.binary))
+        } else {
+            dir.join(agent.binary)
+        };
+        let Ok(real) = std::fs::canonicalize(candidate) else {
+            continue;
+        };
+        if binary_matches(&real, agent.binary) && executable(&real) {
+            return Ok(real);
         }
     }
     Err(format!(
@@ -221,6 +239,15 @@ pub fn plan(
     let project = project_folder(&request.project)?;
     let env = env
         .filter(|(k, _)| ENV_ALLOW.contains(&k.as_str()))
+        .map(|(k, mut v)| {
+            if k == "PATH" {
+                v = std::env::join_paths(std::env::split_paths(&v).filter(|p| p.is_absolute()))
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+            }
+            (k, v)
+        })
         .collect();
     Ok(Launch {
         binary,
@@ -293,19 +320,27 @@ mod desktop {
     pub struct Running {
         pub project: PathBuf,
         stdin: tokio::sync::Mutex<ChildStdin>,
-        pub(crate) pid: Option<u32>,
-        _kill: oneshot::Sender<()>,
+        pub(crate) pid: Arc<Mutex<Option<u32>>>,
+        stop: Mutex<Option<oneshot::Sender<()>>>,
+    }
+    fn kill_group(pid: &Mutex<Option<u32>>) {
+        if let Some(_pid) = pid.lock().unwrap().take() {
+            #[cfg(unix)]
+            unsafe {
+                libc::kill(-(_pid as i32), libc::SIGKILL);
+            }
+        }
+    }
+    impl Running {
+        fn stop(&self) {
+            // Kill the group synchronously because async tasks may stop running during app exit.
+            kill_group(&self.pid);
+            self.stop.lock().unwrap().take();
+        }
     }
     impl Drop for Running {
         fn drop(&mut self) {
-            // Dropping `_kill` tells the waiter to kill and reap the child. Also kill the whole
-            // process group now, because the waiter may never run again when the app is exiting.
-            #[cfg(unix)]
-            if let Some(pid) = self.pid {
-                unsafe {
-                    libc::kill(-(pid as i32), libc::SIGKILL);
-                }
-            }
+            self.stop();
         }
     }
     #[derive(Default)]
@@ -317,7 +352,9 @@ mod desktop {
         /// Kills every agent (app exit).
         pub fn clear(&self) {
             if let Ok(mut map) = self.map.lock() {
-                map.clear();
+                for running in map.drain().map(|(_, running)| running) {
+                    running.stop();
+                }
             }
         }
     }
@@ -339,16 +376,33 @@ mod desktop {
             .kill_on_drop(true);
         #[cfg(unix)]
         command.process_group(0);
+        #[cfg(target_os = "linux")]
+        {
+            let parent = std::process::id() as libc::pid_t;
+            // Drop handlers cannot run when the desktop process is killed.
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if libc::getppid() != parent {
+                        return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                    }
+                    Ok(())
+                });
+            }
+        }
         let mut child: Child = command
             .spawn()
             .map_err(|_| "Could not start the agent program.".to_string())?;
-        let pid = child.id();
+        let pid = Arc::new(Mutex::new(child.id()));
+        let child_pid = pid.clone();
         let stdin = child.stdin.take().ok_or("Agent stdin unavailable")?;
         let stdout = child.stdout.take().ok_or("Agent stdout unavailable")?;
         let mut stderr = child.stderr.take().ok_or("Agent stderr unavailable")?;
         let on_event = Arc::new(on_event);
         let tail = Arc::new(Mutex::new(Vec::<u8>::new()));
-        {
+        let stderr_reader = {
             let tail = tail.clone();
             tokio::spawn(async move {
                 let mut chunk = [0u8; 4096];
@@ -362,20 +416,23 @@ mod desktop {
                         t.drain(..extra);
                     }
                 }
-            });
-        }
-        let (kill_tx, kill_rx) = oneshot::channel::<()>();
+            })
+        };
+        let (kill_tx, mut kill_rx) = oneshot::channel::<()>();
         let reader_events = on_event.clone();
-        let reader = tokio::spawn(async move {
+        let mut reader = tokio::spawn(async move {
             let mut lines = tokio::io::BufReader::new(stdout);
             let mut line = Vec::new();
             loop {
                 line.clear();
                 // Bounded read: a line longer than the frame limit ends the session.
-                let mut limited = (&mut lines).take(FRAME_LIMIT as u64 + 1);
+                // The newline delimiter does not count against the message size.
+                let mut limited = (&mut lines).take(FRAME_LIMIT as u64 + 2);
                 match limited.read_until(b'\n', &mut line).await {
                     Ok(0) | Err(_) => return true,
-                    Ok(_) if line.len() > FRAME_LIMIT => return false,
+                    Ok(_) if line.len() - usize::from(line.ends_with(b"\n")) > FRAME_LIMIT => {
+                        return false;
+                    }
                     Ok(_) => {
                         let text = String::from_utf8_lossy(&line).trim_end().to_string();
                         if !text.is_empty() {
@@ -386,22 +443,48 @@ mod desktop {
             }
         });
         tokio::spawn(async move {
-            let mut reader = reader;
             let mut oversized = false;
+            let mut reader_done = false;
             let code = tokio::select! {
-                status = child.wait() => status.ok().and_then(|s| s.code()),
                 ended = &mut reader => {
+                    reader_done = true;
                     oversized = ended.ok() == Some(false);
                     if oversized {
+                        kill_group(&child_pid);
                         let _ = child.kill().await;
                     }
-                    child.wait().await.ok().and_then(|s| s.code())
+                    tokio::select! {
+                        status = child.wait() => status.ok().and_then(|s| s.code()),
+                        _ = &mut kill_rx => {
+                            let _ = child.kill().await;
+                            None
+                        }
+                    }
                 }
-                _ = kill_rx => {
+                status = child.wait() => status.ok().and_then(|s| s.code()),
+                _ = &mut kill_rx => {
                     let _ = child.kill().await;
                     None
                 }
             };
+            kill_group(&child_pid);
+            // Deliver buffered stdout and stderr before the exit event. A descendant might
+            // still hold a pipe open, so the drain must have a deadline.
+            let drain_time = std::time::Duration::from_millis(250);
+            if !reader_done {
+                match tokio::time::timeout(drain_time, &mut reader).await {
+                    Ok(Ok(ok)) => oversized = !ok,
+                    Err(_) => reader.abort(),
+                    Ok(Err(_)) => {}
+                }
+            }
+            let mut stderr_reader = stderr_reader;
+            if tokio::time::timeout(drain_time, &mut stderr_reader)
+                .await
+                .is_err()
+            {
+                stderr_reader.abort();
+            }
             let mut stderr = tail
                 .lock()
                 .map(|t| String::from_utf8_lossy(&t).to_string())
@@ -415,7 +498,7 @@ mod desktop {
             project: launch.project,
             stdin: tokio::sync::Mutex::new(stdin),
             pid,
-            _kill: kill_tx,
+            stop: Mutex::new(Some(kill_tx)),
         })
     }
 
@@ -472,8 +555,9 @@ mod desktop {
 
     #[tauri::command]
     pub fn acp_close(id: u32, state: State<'_, AcpProcesses>) {
-        if let Ok(mut map) = state.map.lock() {
-            map.remove(&id);
+        let running = state.map.lock().ok().and_then(|mut map| map.remove(&id));
+        if let Some(running) = running {
+            running.stop();
         }
     }
 }
@@ -501,6 +585,8 @@ mod tests {
 
     fn fake_bin(dir: &Path, name: &str) -> PathBuf {
         let path = dir.join(name);
+        #[cfg(windows)]
+        let path = path.with_extension("exe");
         std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
         #[cfg(unix)]
         {
@@ -526,7 +612,13 @@ mod tests {
         let path = Some(bin.path().as_os_str());
         let env = || {
             vec![
-                ("PATH".to_string(), "/usr/bin".to_string()),
+                (
+                    "PATH".to_string(),
+                    std::env::join_paths([Path::new(""), Path::new("relative"), bin.path()])
+                        .unwrap()
+                        .into_string()
+                        .unwrap(),
+                ),
                 ("META_API_KEY".to_string(), "secret".to_string()),
                 ("LD_PRELOAD".to_string(), "/tmp/evil.so".to_string()),
                 ("HOME".to_string(), "/home/u".to_string()),
@@ -540,7 +632,8 @@ mod tests {
             env(),
         )
         .unwrap();
-        assert_eq!(ok.binary, muse);
+        assert_eq!(ok.binary, std::fs::canonicalize(muse).unwrap());
+        assert_eq!(ok.env[0].1, bin.path().to_str().unwrap());
         assert_eq!(ok.args, ["acp"]);
         assert_eq!(ok.project, std::fs::canonicalize(project.path()).unwrap());
         let names: Vec<&str> = ok.env.iter().map(|(k, _)| k.as_str()).collect();
@@ -583,7 +676,17 @@ mod tests {
         let muse = fake_bin(bin.path(), "muse");
         let bash = fake_bin(bin.path(), "bash");
         let agent = &AGENTS[0];
-        assert_eq!(resolve_binary(agent, muse.to_str(), None).unwrap(), muse);
+        let canonical = std::fs::canonicalize(&muse).unwrap();
+        assert_eq!(
+            resolve_binary(agent, muse.to_str(), None).unwrap(),
+            canonical
+        );
+        assert_eq!(
+            resolve_binary(agent, canonical.to_str(), None).unwrap(),
+            canonical
+        );
+        #[cfg(windows)]
+        assert!(resolve_binary(agent, bin.path().join("muse.cmd").to_str(), None).is_err());
         for bad in [
             "muse".to_string(),
             "./muse".to_string(),
@@ -596,12 +699,33 @@ mod tests {
         ] {
             assert!(resolve_binary(agent, Some(&bad), None).is_err(), "{bad}");
         }
-        let not_exec = bin.path().join("other");
-        std::fs::create_dir(&not_exec).unwrap();
-        std::fs::write(not_exec.join("muse"), "").unwrap();
-        assert!(resolve_binary(agent, not_exec.join("muse").to_str(), None).is_err());
+        #[cfg(unix)]
+        {
+            let not_exec = bin.path().join("other");
+            std::fs::create_dir(&not_exec).unwrap();
+            std::fs::write(not_exec.join("muse"), "").unwrap();
+            assert!(resolve_binary(agent, not_exec.join("muse").to_str(), None).is_err());
+        }
         // PATH lookups skip relative entries.
         assert!(resolve_binary(agent, None, Some(std::ffi::OsStr::new("relative/bin"))).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn binary_symlinks_must_target_the_allowlisted_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("muse");
+        let agent = &AGENTS[0];
+        let unrelated = fake_bin(dir.path(), "other");
+        std::os::unix::fs::symlink(unrelated, &path).unwrap();
+        assert!(resolve_binary(agent, path.to_str(), None).is_err());
+        assert!(resolve_binary(agent, None, Some(dir.path().as_os_str())).is_err());
+
+        std::fs::remove_file(&path).unwrap();
+        let install = tempfile::tempdir().unwrap();
+        let muse = fake_bin(install.path(), "muse");
+        std::os::unix::fs::symlink(&muse, &path).unwrap();
+        assert_eq!(resolve_binary(agent, path.to_str(), None).unwrap(), muse);
     }
 
     #[test]
@@ -654,6 +778,15 @@ mod tests {
             &root
         ));
         assert!(permitted_frame(&frame("session/list", json!({})), &root));
+        #[cfg(unix)]
+        {
+            let symlink = root.join("shortcut");
+            std::os::unix::fs::symlink(outside.path(), &symlink).unwrap();
+            assert!(!permitted_frame(
+                &frame("session/new", json!({ "cwd": symlink, "mcpServers": [] })),
+                &root
+            ));
+        }
         // MCP servers in a session are command lines the agent would run.
         assert!(!permitted_frame(
             &frame(
@@ -710,6 +843,102 @@ mod tests {
 
     #[cfg(all(desktop, unix))]
     #[tokio::test]
+    async fn stdout_frames_and_stderr_tail_are_bounded() {
+        let project = tempfile::tempdir().unwrap();
+        let launch = Launch {
+            binary: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                format!(
+                    "/usr/bin/head -c {} /dev/zero | /usr/bin/tr '\\000' e >&2; printf tail >&2; /usr/bin/head -c {FRAME_LIMIT} /dev/zero; printf '\n'; /usr/bin/head -c {} /dev/zero; printf '\n'",
+                    STDERR_TAIL * 3,
+                    FRAME_LIMIT + 1,
+                ),
+            ],
+            project: project.path().into(),
+            env: vec![],
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let _running = start(launch, move |e| {
+            let _ = tx.send(e);
+        })
+        .unwrap();
+        let (frame, exit) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            (rx.recv().await.unwrap(), rx.recv().await.unwrap())
+        })
+        .await
+        .unwrap();
+        assert!(matches!(frame, AcpEvent::Line { text } if text.len() == FRAME_LIMIT));
+        let AcpEvent::Exit { stderr, .. } = exit else {
+            panic!("expected agent exit");
+        };
+        let (tail, reason) = stderr.split_once('\n').unwrap();
+        assert_eq!(tail.len(), STDERR_TAIL);
+        assert!(tail.ends_with("tail"));
+        assert!(reason.contains("larger than 4 MiB"));
+    }
+
+    #[cfg(all(desktop, target_os = "linux"))]
+    #[test]
+    fn linux_agent_is_killed_when_bridge_is_killed() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+
+        const HELPER: &str = "BRIDGE_ACP_CRASH_TEST_CHILD";
+        if std::env::var_os(HELPER).is_some() {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let project = tempfile::tempdir().unwrap();
+                let _running = start(
+                    Launch {
+                        binary: "/usr/bin/sleep".into(),
+                        args: vec!["30".into()],
+                        project: project.path().into(),
+                        env: vec![],
+                    },
+                    |_| {},
+                )
+                .unwrap();
+                println!("acp-child:{}", _running.pid.lock().unwrap().unwrap());
+                std::future::pending::<()>().await;
+            });
+            return;
+        }
+        let mut bridge = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "acp::tests::linux_agent_is_killed_when_bridge_is_killed",
+                "--nocapture",
+            ])
+            .env(HELPER, "1")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = BufReader::new(bridge.stdout.take().unwrap())
+            .lines()
+            .map_while(Result::ok)
+            .find_map(|line| line.strip_prefix("acp-child:")?.parse::<u32>().ok())
+            .expect("launcher helper reported the ACP process id");
+        bridge.kill().unwrap();
+        bridge.wait().unwrap();
+        for _ in 0..100 {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"));
+            if stat.is_err() || stat.is_ok_and(|s| s.contains(") Z ")) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        unsafe {
+            libc::kill(pid as i32, libc::SIGKILL);
+        }
+        panic!("agent survived the loss of its Bridge parent");
+    }
+
+    #[cfg(all(desktop, unix))]
+    #[tokio::test]
     async fn dropping_the_handle_kills_the_agent() {
         let project = tempfile::tempdir().unwrap();
         let sleeper = [AllowedAgent {
@@ -729,7 +958,7 @@ mod tests {
             let _ = tx.send(e);
         })
         .unwrap();
-        let pid = running.pid.unwrap() as i32;
+        let pid = running.pid.lock().unwrap().unwrap() as i32;
         assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "running");
         drop(running);
         let exit = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
@@ -751,6 +980,7 @@ mod tests {
         }];
         let state = AcpProcesses::default();
         let mut pids = Vec::new();
+        let mut in_flight = Vec::new();
         for i in 0..2 {
             let launch = plan(
                 &sleeper,
@@ -759,13 +989,10 @@ mod tests {
                 std::iter::empty(),
             )
             .unwrap();
-            let running = start(launch, |_| {}).unwrap();
-            pids.push(running.pid.unwrap() as i32);
-            state
-                .map
-                .lock()
-                .unwrap()
-                .insert(i, std::sync::Arc::new(running));
+            let running = std::sync::Arc::new(start(launch, |_| {}).unwrap());
+            pids.push(running.pid.lock().unwrap().unwrap() as i32);
+            in_flight.push(running.clone());
+            state.map.lock().unwrap().insert(i, running);
         }
         state.clear();
         for _ in 0..100 {

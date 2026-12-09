@@ -118,6 +118,16 @@ async function prompt(id, { sessionId, prompt }) {
     chunk(sessionId, `permission: ${answer.outcome.optionId}`);
     return done('end_turn');
   }
+  if (text === 'late permission') {
+    chunk(sessionId, 'Working');
+    await new Promise((resolve) => cancels.set(sessionId, resolve));
+    await ask('session/request_permission', {
+      sessionId,
+      toolCall: { toolCallId: 'late' },
+      options: [{ optionId: 'once', name: 'Allow once', kind: 'allow_once' }],
+    });
+    return done('cancelled');
+  }
   if (text.startsWith('slow')) {
     chunk(sessionId, 'Working');
     await new Promise((resolve) => cancels.set(sessionId, resolve));

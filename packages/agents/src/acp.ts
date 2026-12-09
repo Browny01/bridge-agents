@@ -100,7 +100,8 @@ interface PermissionOption {
 }
 interface Turn {
   answer: string;
-  tools: Map<string, { name: string; detail: string }>;
+  tools: Map<string, { name: string; detail: string; completed: boolean }>;
+  cancelled?: boolean;
   plan?: string;
 }
 interface PendingPermission {
@@ -120,8 +121,9 @@ const kindChoice: Record<string, string> = {
 /** Text for an ACP content block; non-text blocks become short placeholders. */
 function blockText(block: unknown): string {
   const b = block as { type?: string; text?: string; name?: string; uri?: string };
-  if (b?.type === 'text') return b.text ?? '';
-  if (b?.type === 'resource_link') return b.name ?? b.uri ?? '';
+  if (b?.type === 'text' && typeof b.text === 'string') return b.text;
+  if (b?.type === 'resource_link')
+    return typeof b.name === 'string' ? b.name : typeof b.uri === 'string' ? b.uri : '';
   if (b?.type === 'image') return '[image]';
   return '';
 }
@@ -136,10 +138,10 @@ function toolContentText(content: unknown[] | undefined): string {
         newText?: string;
         oldText?: string | null;
       };
-      if (item.type === 'content') return blockText(item.content);
-      if (item.type === 'diff')
+      if (item?.type === 'content') return blockText(item.content);
+      if (item?.type === 'diff')
         return `${item.oldText == null ? 'Created' : 'Edited'} ${item.path ?? 'a file'}`;
-      if (item.type === 'terminal') return '[terminal output]';
+      if (item?.type === 'terminal') return '[terminal output]';
       return '';
     })
     .filter(Boolean)
@@ -148,7 +150,9 @@ function toolContentText(content: unknown[] | undefined): string {
 function toolDetail(call: ToolCall): string {
   const lines: string[] = [];
   if (call.kind) lines.push(`Kind: ${call.kind}`);
-  for (const l of call.locations ?? []) lines.push(`${l.path}${l.line ? `:${l.line}` : ''}`);
+  if (Array.isArray(call.locations))
+    for (const l of call.locations)
+      if (typeof l?.path === 'string') lines.push(`${l.path}${l.line ? `:${l.line}` : ''}`);
   if (call.rawInput !== undefined) {
     const raw = JSON.stringify(call.rawInput, null, 2) ?? '';
     lines.push(raw.length > 4000 ? `${raw.slice(0, 4000)}…` : raw);
@@ -214,9 +218,15 @@ export class AcpProvider implements AgentProvider {
   // ---- transport and JSON-RPC ----
 
   private async start() {
+    if (this.starting) return this.starting;
     if (this.transport) return;
+    if (this.closed) throw new AcpError(`${this.options.name} is disconnected.`);
     this.starting ??= (async () => {
       const transport = await this.factory();
+      if (this.closed) {
+        transport.close();
+        throw new AcpError(`${this.options.name} is disconnected.`);
+      }
       this.transport = transport;
       this.live.clear();
       transport.onLine = (line) => this.receive(line);
@@ -279,14 +289,13 @@ export class AcpProvider implements AgentProvider {
   private exited(transport: AcpTransport, info: { code: number | null; stderr: string }) {
     if (this.transport !== transport) return;
     this.transport = undefined;
+    transport.onLine = null;
+    transport.onExit = null;
+    transport.close();
     this.live.clear();
     const tail = info.stderr.trim().split('\n').slice(-3).join(' ').slice(0, 300);
     const message = `${this.options.name} stopped unexpectedly${info.code === null ? '' : ` (exit code ${info.code})`}.${tail ? ` ${tail}` : ''} Your message was not sent again; send it once more to retry.`;
     this.failAll(new AcpError(message));
-    for (const [id, p] of this.permissions) {
-      this.permissions.delete(id);
-      this.emit({ type: 'approval.settled', sessionId: p.sessionId, payload: { prompt_id: id } });
-    }
     // Running turns end with an explicit error. Nothing is resubmitted.
     for (const sessionId of [...this.turns.keys()]) this.finishTurn(sessionId, message);
   }
@@ -313,6 +322,7 @@ export class AcpProvider implements AgentProvider {
   }
   private receive(line: string) {
     let message: {
+      jsonrpc?: string;
       id?: number | string;
       method?: string;
       params?: Record<string, unknown>;
@@ -324,8 +334,9 @@ export class AcpProvider implements AgentProvider {
     } catch {
       return; // ACP stdout carries JSON-RPC only; ignore anything else.
     }
-    if (!message || typeof message !== 'object') return;
-    if (message.method && message.id !== undefined) {
+    if (message?.jsonrpc !== '2.0') return;
+    if (message.method !== undefined && typeof message.method !== 'string') return;
+    if (message.method && (typeof message.id === 'number' || typeof message.id === 'string')) {
       this.request(message.id, message.method, message.params ?? {});
       return;
     }
@@ -334,6 +345,14 @@ export class AcpProvider implements AgentProvider {
       return;
     }
     if (typeof message.id !== 'number') return;
+    const hasResult = Object.hasOwn(message, 'result');
+    const hasError = Object.hasOwn(message, 'error');
+    if (hasResult === hasError) return;
+    if (
+      hasError &&
+      (typeof message.error?.code !== 'number' || typeof message.error.message !== 'string')
+    )
+      return;
     const waiter = this.pending.get(message.id);
     if (!waiter) return;
     this.pending.delete(message.id);
@@ -354,10 +373,15 @@ export class AcpProvider implements AgentProvider {
       }).catch(() => {});
       return;
     }
-    const sessionId = String(params.sessionId ?? '');
+    const sessionId = typeof params.sessionId === 'string' ? params.sessionId : '';
     const call = (params.toolCall ?? {}) as ToolCall;
-    const options = Array.isArray(params.options) ? (params.options as PermissionOption[]) : [];
-    if (!options.length || !this.turns.has(sessionId)) {
+    const options = Array.isArray(params.options)
+      ? (params.options as PermissionOption[]).filter(
+          (option) => typeof option?.optionId === 'string' && typeof option.name === 'string',
+        )
+      : [];
+    const turn = this.turns.get(sessionId);
+    if (!options.length || !turn || turn.cancelled) {
       void this.write({ jsonrpc: '2.0', id, result: { outcome: { outcome: 'cancelled' } } }).catch(
         () => {},
       );
@@ -370,8 +394,9 @@ export class AcpProvider implements AgentProvider {
       if (!map.has(choice)) map.set(choice, o.optionId);
     }
     const approvalId = `acp-${sessionId}-${String(id)}`;
+    if (this.permissions.has(approvalId)) return;
     this.permissions.set(approvalId, { sessionId, rpcId: id, options: map });
-    const known = this.turns.get(sessionId)?.tools.get(call.toolCallId);
+    const known = turn.tools.get(call.toolCallId);
     this.emit({
       type: 'approval.request',
       sessionId,
@@ -385,7 +410,7 @@ export class AcpProvider implements AgentProvider {
     });
   }
   private update(params: Record<string, unknown>) {
-    const sessionId = String(params.sessionId ?? '');
+    const sessionId = typeof params.sessionId === 'string' ? params.sessionId : '';
     const update = (params.update ?? {}) as Record<string, unknown> & { sessionUpdate?: string };
     const replay = this.replay.get(sessionId);
     if (replay) {
@@ -411,36 +436,33 @@ export class AcpProvider implements AgentProvider {
         this.emit({ type: 'message.delta', sessionId, payload: { text } });
         return;
       }
-      case 'tool_call': {
-        const call = update as unknown as ToolCall;
-        const name = call.title ?? call.kind ?? 'Tool';
-        const detail = toolDetail(call);
-        turn.tools.set(call.toolCallId, { name, detail });
-        this.emit({
-          type: 'tool.start',
-          sessionId,
-          payload: { tool_id: call.toolCallId, name, args_text: detail },
-        });
-        if (call.status === 'completed' || call.status === 'failed') this.toolDone(sessionId, call);
-        return;
-      }
+      case 'tool_call':
       case 'tool_call_update': {
         const call = update as unknown as ToolCall;
-        if (!turn.tools.has(call.toolCallId)) {
+        if (typeof call.toolCallId !== 'string') return;
+        const known = turn.tools.get(call.toolCallId);
+        if (known?.completed) return;
+        const completed = call.status === 'completed' || call.status === 'failed';
+        if (!known) {
           const name = call.title ?? call.kind ?? 'Tool';
-          turn.tools.set(call.toolCallId, { name, detail: toolDetail(call) });
+          const detail = toolDetail(call);
+          turn.tools.set(call.toolCallId, { name, detail, completed });
           this.emit({
             type: 'tool.start',
             sessionId,
-            payload: { tool_id: call.toolCallId, name, args_text: toolDetail(call) },
+            payload: { tool_id: call.toolCallId, name, args_text: detail },
           });
+        } else {
+          known.completed = completed;
         }
-        if (call.status === 'completed' || call.status === 'failed') this.toolDone(sessionId, call);
+        if (completed) this.toolDone(sessionId, call);
         return;
       }
       case 'plan': {
         const entries = Array.isArray(update.entries)
-          ? (update.entries as { content?: string; status?: string }[])
+          ? (update.entries as { content?: string; status?: string }[]).filter(
+              (entry) => typeof entry?.content === 'string',
+            )
           : [];
         const text = planText(entries);
         const id = `plan-${sessionId}-${this.turnIndex(sessionId)}`;
@@ -534,7 +556,6 @@ export class AcpProvider implements AgentProvider {
     this.closed = true;
     for (const sessionId of [...this.turns.keys()])
       this.finishTurn(sessionId, `${this.options.name} was disconnected.`);
-    this.permissions.clear();
     this.stopProcess();
     clearTimeout(this.saveTimer);
     void this.flush();
@@ -715,7 +736,7 @@ export class AcpProvider implements AgentProvider {
     }
     return this.snapshot(row);
   }
-  private async promptBlocks(text: string, attachments: AgentAttachment[]) {
+  private promptBlocks(text: string, attachments: AgentAttachment[]) {
     const prompt: ContentBlock[] = [];
     let body = text;
     const caps = this.info?.agentCapabilities?.promptCapabilities;
@@ -752,7 +773,8 @@ export class AcpProvider implements AgentProvider {
         );
       if (replayed?.length) row.messages = replayed;
     }
-    const prompt = await this.promptBlocks(text, attachments);
+    const prompt = this.promptBlocks(text, attachments);
+    if (this.turns.has(id)) throw new AcpError(`${this.options.name} is still answering.`);
     const first = !row.messages.some((m) => m.role === 'user');
     row.profile = profile || row.profile;
     row.messages.push({
@@ -785,6 +807,11 @@ export class AcpProvider implements AgentProvider {
     const turn = this.turns.get(sessionId);
     if (!turn) return;
     this.turns.delete(sessionId);
+    for (const [id, permission] of this.permissions) {
+      if (permission.sessionId !== sessionId) continue;
+      this.permissions.delete(id);
+      this.emit({ type: 'approval.settled', sessionId, payload: { prompt_id: id } });
+    }
     const row = this.rows.get(sessionId);
     if (row) {
       for (const [toolId, tool] of turn.tools)
@@ -806,7 +833,9 @@ export class AcpProvider implements AgentProvider {
     this.emit({ type: 'sessions.changed', payload: {} });
   }
   async cancel(id: string) {
-    if (!this.turns.has(id)) return;
+    const turn = this.turns.get(id);
+    if (!turn || turn.cancelled) return;
+    turn.cancelled = true;
     // The client must answer open permission requests with `cancelled` (ACP prompt-turn).
     for (const [approvalId, p] of this.permissions)
       if (p.sessionId === id) {
@@ -822,7 +851,8 @@ export class AcpProvider implements AgentProvider {
   }
   async approve(approval: Approval, _profile: string, choice: string) {
     const pending = this.permissions.get(approval.id);
-    if (!pending) throw new AcpError('This permission request is no longer open.');
+    if (!pending || this.turns.get(pending.sessionId)?.cancelled)
+      throw new AcpError('This permission request is no longer open.');
     const optionId = pending.options.get(choice);
     if (!optionId) throw new AcpError(`Unknown choice: ${choice}`);
     this.permissions.delete(approval.id);
