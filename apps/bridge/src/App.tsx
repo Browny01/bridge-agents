@@ -27,6 +27,7 @@ import { useBridge } from './lib/store';
 import { BotAvatar, BridgeMark } from './components/Brand';
 const Plugins = lazy(() => import('./components/Plugins').then((m) => ({ default: m.Plugins })));
 import { BotList } from './components/BotList';
+import './lib/settingsFocus';
 import { useFolders } from './lib/folders';
 const Groups = lazy(() => import('./components/Groups').then((m) => ({ default: m.Groups })));
 const Settings = lazy(() => import('./components/Settings').then((m) => ({ default: m.Settings })));
@@ -356,7 +357,7 @@ export default function App() {
                   </span>
                   Plugins
                 </button>
-                <button onClick={settings}>
+                <button onClick={settings} data-settings-trigger>
                   <span className="footer-icon">
                     <Gear size={19} />
                   </span>

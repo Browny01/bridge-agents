@@ -280,7 +280,7 @@ export function Connections() {
         </div>
       )}
       {s.connections.length > 0 && (
-        <Group title="Connected">
+        <Group title="Saved connections">
           {s.connections.map((c) => {
             const live =
               (s.connectionId === c.id && s.status === 'connected') ||

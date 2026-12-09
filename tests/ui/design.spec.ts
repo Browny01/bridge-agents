@@ -89,12 +89,88 @@ test('settings is its own surface: agent list hidden, back to app, Esc closes', 
   await expect(settings).toBeHidden();
   if (info.project.name === 'desktop') await expect(agents).toBeVisible();
 
-  // Esc from anywhere but a field closes Settings.
+  // Esc works straight after opening: entry already moved focus inside Settings.
   await page.keyboard.press('Control+,');
   await expect(settings).toBeVisible();
-  await settings.getByRole('button', { name: 'Back to app' }).focus();
+  await expect(page.locator(':focus')).toHaveCount(1);
+  expect(await settings.evaluate((el) => el.contains(document.activeElement))).toBe(true);
   await page.keyboard.press('Escape');
   await expect(settings).toBeHidden();
+});
+
+test('entering Settings focuses its heading and leaving returns focus to the opener', async ({
+  page,
+}, info) => {
+  const mobile = info.project.name === 'mobile';
+  await connectNative(page);
+  const settings = page.getByRole('region', { name: 'Settings page' });
+  const focusedInside = () => settings.evaluate((el) => el.contains(document.activeElement));
+
+  // 1. The app sidebar's Settings button. Phones open on the list (its title takes focus);
+  //    desktop shows the page, whose title takes focus.
+  if (mobile) await page.getByRole('button', { name: 'Show agents' }).click();
+  const trigger = page
+    .getByRole('complementary', { name: 'Agents', exact: true })
+    .getByRole('button', { name: 'Settings', exact: true });
+  await trigger.click();
+  await expect(
+    mobile
+      ? settings.getByRole('heading', { name: 'Settings', level: 1 })
+      : settings.getByRole('heading', { name: 'Connections', exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(settings).toBeHidden();
+  if (mobile) {
+    // The sidebar closed when Settings opened, so focus falls back to the chat header.
+    await expect(page.getByRole('button', { name: 'Show agents' })).toBeFocused();
+  } else {
+    await expect(trigger).toBeFocused();
+  }
+
+  // 2. Ctrl+, from the composer, closed with Back to app (list or page per screen size).
+  const input = page.getByRole('textbox', { name: 'Message your agent' });
+  await input.focus();
+  await page.keyboard.press('Control+,');
+  expect(await focusedInside()).toBe(true);
+  await settings.getByRole('button', { name: 'Back to app' }).click();
+  await expect(settings).toBeHidden();
+  await expect(input).toBeFocused();
+
+  // 3. A deep link straight to a section page focuses that page's title on every screen size.
+  await input.focus();
+  await page.evaluate(async () => {
+    const { useBridge } = await import(String('/src/lib/store.ts'));
+    useBridge.setState({ settings: true, settingsSection: 'appearance', settingsList: false });
+  });
+  await expect(settings.getByRole('heading', { name: 'Appearance', exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(settings).toBeHidden();
+  await expect(input).toBeFocused();
+});
+
+test('a new settings section starts at the top; the phone list keeps its place', async ({
+  page,
+}, info) => {
+  await connectNative(page);
+  await openSettings(page, 'Appearance');
+  const body = page.locator('.settings-body');
+  await body.evaluate((el) => (el.scrollTop = el.scrollHeight));
+  expect(await body.evaluate((el) => el.scrollTop)).toBeGreaterThan(100);
+  await settingsSection(page, 'Shortcuts');
+  await expect(page.getByRole('heading', { name: 'Shortcuts', exact: true })).toBeVisible();
+  expect(await body.evaluate((el) => el.scrollTop)).toBe(0);
+
+  if (info.project.name !== 'mobile') return;
+  await page.getByRole('button', { name: 'All settings', exact: true }).click();
+  const list = page.locator('.settings-sidebar');
+  await list.evaluate((el) => (el.scrollTop = el.scrollHeight));
+  const kept = await list.evaluate((el) => el.scrollTop);
+  expect(kept).toBeGreaterThan(50);
+  await page.getByRole('button', { name: 'About Bridge', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'About Bridge', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'All settings', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'About Bridge', exact: true })).toBeFocused();
+  expect(await list.evaluate((el) => el.scrollTop)).toBe(kept);
 });
 
 test('design tokens follow the selected theme', async ({ page }) => {
@@ -271,45 +347,72 @@ test('chat, agent details and Settings fit the viewport in both themes', async (
   }
 });
 
-test('chat links keep at least 4.5:1 contrast on their bubble in both themes', async ({ page }) => {
+test('chat links keep at least 4.5:1 contrast for every accent, bubble and theme', async ({
+  page,
+}) => {
   const native = await connectNative(page);
   native.event('user.message', { text: 'Read https://example.com/user first.' });
   native.finish('See [the release notes](https://example.com/notes) for details.');
-  const links = page.locator('.message-content a');
-  await expect(links).toHaveCount(2);
+  const sent = page.locator('.message-user .message-content a');
+  const reply = page.locator('.message-assistant .message-content a');
+  await expect(sent).toHaveCount(1);
+  await expect(reply).toHaveCount(1);
 
-  for (const theme of ['Light', 'Dark']) {
-    await openSettings(page, 'Appearance');
-    await page.getByRole('button', { name: theme, exact: true }).click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', theme.toLowerCase());
-    await page.getByRole('button', { name: 'Close settings' }).click();
-    for (const link of await links.all()) {
-      const ratio = await link.evaluate((a) => {
-        const rgb = (value: string) =>
-          value
-            .match(/[\d.]+/g)!
-            .slice(0, 4)
-            .map(Number);
-        // The first opaque background behind the link: bubble, transcript or page.
-        let node: Element | null = a;
-        let bg = [255, 255, 255];
-        while (node) {
-          const [r, g, b, alpha = 1] = rgb(getComputedStyle(node).backgroundColor);
-          if (alpha > 0.5) {
-            bg = [r, g, b];
-            break;
-          }
-          node = node.parentElement;
+  const contrast = (link: typeof sent) =>
+    link.evaluate((a) => {
+      // rgb()/rgba(), or color(srgb r g b / a) with 0..1 channels (what color-mix() computes to).
+      const rgb = (value: string) => {
+        const n = value.match(/[\d.]+/g)!.map(Number);
+        return value.startsWith('color(')
+          ? [...n.slice(0, 3).map((v) => v * 255), n[3] ?? 1]
+          : n.slice(0, 4);
+      };
+      // The first opaque background behind the link: bubble, transcript or page.
+      let node: Element | null = a;
+      let bg = [255, 255, 255];
+      while (node) {
+        const [r, g, b, alpha = 1] = rgb(getComputedStyle(node).backgroundColor);
+        if (alpha > 0.5) {
+          bg = [r, g, b];
+          break;
         }
-        const luminance = ([r, g, b]: number[]) =>
-          [r, g, b]
-            .map((v) => v / 255)
-            .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
-            .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
-        const [fg, back] = [luminance(rgb(getComputedStyle(a).color)), luminance(bg)];
-        return (Math.max(fg, back) + 0.05) / (Math.min(fg, back) + 0.05);
-      });
-      expect(ratio, `${theme} link contrast`).toBeGreaterThanOrEqual(4.5);
+        node = node.parentElement;
+      }
+      const luminance = ([r, g, b]: number[]) =>
+        [r, g, b]
+          .map((v) => v / 255)
+          .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+          .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+      const [fg, back] = [luminance(rgb(getComputedStyle(a).color)), luminance(bg)];
+      return (Math.max(fg, back) + 0.05) / (Math.min(fg, back) + 0.05);
+    });
+
+  for (const theme of ['light', 'dark'] as const) {
+    for (const accent of ['neutral', 'blue', 'violet', 'green', 'amber', 'rose']) {
+      // Assistant replies are checked as soft-card bubbles and as flat text on the page.
+      for (const bubbles of [true, false]) {
+        await page.evaluate(
+          async ([theme, accent, bubbles]) => {
+            const { useBridge } = await import(String('/src/lib/store.ts'));
+            const { usePreferences } = await import(String('/src/lib/preferences.ts'));
+            useBridge.getState().setTheme(theme);
+            usePreferences.setState({ accent, bubbles });
+          },
+          [theme, accent, bubbles] as const,
+        );
+        await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+        await expect(page.locator('html')).toHaveAttribute('data-accent', accent);
+        await expect(page.locator('html')).toHaveAttribute('data-bubbles', String(bubbles));
+        for (const [kind, link] of [
+          ['sent', sent],
+          ['assistant', reply],
+        ] as const) {
+          const ratio = await contrast(link);
+          expect(ratio, `${theme} ${accent} ${kind} (bubbles ${bubbles})`).toBeGreaterThanOrEqual(
+            4.5,
+          );
+        }
+      }
     }
   }
 });

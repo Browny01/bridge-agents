@@ -1,5 +1,5 @@
 import { useShallow } from 'zustand/react/shallow';
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useActivity } from '../lib/activity';
 import { Management } from './Management';
 import { Connections } from './Connections';
@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { Badge, Button, IconButton, ListItem, SearchField } from '@bridge/ui';
 import { useBridge } from '../lib/store';
+import { restoreSettingsFocus } from '../lib/settingsFocus';
 import { BridgeMark } from './Brand';
 import { usePeers } from '../lib/peers';
 import { Group, Kbd, Row, Segmented, Slider, Swatch, Toggle } from './settings-ui';
@@ -421,13 +422,20 @@ export function Settings() {
     })),
   );
   const tab = s.settingsSection ?? 'connections';
+  const root = useRef<HTMLElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
   const back = useRef<HTMLButtonElement>(null);
   const nav = useRef<HTMLElement>(null);
+  const sidebar = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
   const pushed = useRef(false);
+  const listScroll = useRef(0);
   const [query, setQuery] = useState('');
   const visible = filterSections(query);
   const setTab = (tab: string) => {
     pushed.current = true;
+    // Phones hide the list while a page is open (display: none drops its scroll position).
+    listScroll.current = sidebar.current?.scrollTop ?? 0;
     useBridge.setState({ settingsSection: tab, settingsList: false });
   };
   const showList = () => {
@@ -436,24 +444,47 @@ export function Settings() {
   };
   const close = () => {
     useBridge.setState({ settings: false });
-    // Return keyboard users to the conversation instead of <body> (desktop only: no soft keyboard).
-    if (matchMedia('(min-width: 760px)').matches)
-      requestAnimationFrame(() =>
-        document.querySelector<HTMLElement>('.composer textarea, .sidebar-bottom button')?.focus(),
-      );
+    // Settings hid the control that opened it; focus it again once the app is back.
+    requestAnimationFrame(restoreSettingsFocus);
   };
-  useEffect(() => {
+  /** The visible heading of what Settings shows: the phone list title or the page title. */
+  const focusHeading = (list: boolean) => {
+    const heading = list
+      ? title.current
+      : root.current?.querySelector<HTMLElement>('.settings-content h2');
+    if (!heading) return;
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+  };
+  const phone = () => !matchMedia('(min-width: 760px)').matches;
+  useLayoutEffect(() => {
+    // Entering Settings (any path, including deep links) moves focus inside it, so Esc and the
+    // keyboard work at once instead of starting from <body>.
+    if (s.settings) focusHeading(phone() && s.settingsList);
+    // Only on entry; section and view changes are handled below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s.settings]);
+  useLayoutEffect(() => {
+    // A new section starts at the top instead of the previous page's scroll position.
+    if (body.current) body.current.scrollTop = 0;
+  }, [tab, s.settingsList]);
+  useLayoutEffect(() => {
     // Phones swap between the section list and a section page. Move focus with the view, since
     // the control that was pressed is hidden by the swap (focus() on a hidden element is a no-op,
     // so on desktop focus stays where it is).
     if (!pushed.current) return;
     pushed.current = false;
-    if (s.settingsList) nav.current?.querySelector<HTMLElement>('[aria-current="page"]')?.focus();
-    else back.current?.focus();
+    if (s.settingsList) {
+      if (sidebar.current) sidebar.current.scrollTop = listScroll.current;
+      nav.current
+        ?.querySelector<HTMLElement>('[aria-current="page"]')
+        ?.focus({ preventScroll: true });
+    } else back.current?.focus();
   }, [s.settingsList, tab]);
   if (!s.settings) return null;
   return (
     <section
+      ref={root}
       className="settings-page"
       aria-label="Settings page"
       data-view={s.settingsList ? 'list' : 'page'}
@@ -464,14 +495,16 @@ export function Settings() {
       }}
     >
       <div className="settings-frame">
-        <div className="settings-sidebar">
+        <div className="settings-sidebar" ref={sidebar}>
           <div className="settings-sidebar-top" data-tauri-drag-region>
             <button type="button" className="settings-back-app" onClick={close}>
               <ArrowLeft size={16} aria-hidden="true" />
               Back to app
             </button>
           </div>
-          <h1 className="settings-title">Settings</h1>
+          <h1 className="settings-title" ref={title}>
+            Settings
+          </h1>
           <SearchField
             className="settings-search"
             label="Search settings"
@@ -511,7 +544,7 @@ export function Settings() {
             )}
           </nav>
         </div>
-        <div className="settings-body">
+        <div className="settings-body" ref={body}>
           <header className="settings-top" data-tauri-drag-region>
             <button
               ref={back}
