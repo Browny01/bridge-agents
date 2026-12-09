@@ -196,6 +196,91 @@ describe('Bridge Native provider', () => {
     });
   });
 
+  describe('slash commands through Bridge', () => {
+    /** A runtime that answers `runtime.describe` with `describe` and records every request. */
+    async function runtime(describe: Record<string, unknown>) {
+      const sent: { method: string; params: Record<string, unknown> }[] = [];
+      const socket: WireSocket = {
+        send(text: string) {
+          const req = JSON.parse(text);
+          sent.push(req);
+          const result =
+            req.method === 'runtime.describe'
+              ? { seq: 0, journal: 'j', ...describe }
+              : req.method === 'blobs.write'
+                ? { handle: 'h:f', size: 3 }
+                : { ok: true };
+          queueMicrotask(() =>
+            socket.onmessage?.(JSON.stringify({ jsonrpc: '2.0', id: req.id, result })),
+          );
+        },
+        close() {},
+        onmessage: null,
+        onclose: null,
+      };
+      const provider = new BridgeNativeProvider(async () => socket);
+      await provider.connect();
+      return { provider, sent };
+    }
+
+    /** What Bridge's store does with a message (apps/bridge/src/lib/store.ts), unchanged. */
+    async function send(
+      provider: BridgeNativeProvider,
+      text: string,
+      attachments: Parameters<BridgeNativeProvider['submit']>[3] = [],
+    ) {
+      if (text.startsWith('/')) {
+        const match = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(text);
+        if (match) {
+          const result = await provider.management.write('command', 'a', {
+            session_id: 's1',
+            name: match[1],
+            arg: match[2] ?? '',
+          });
+          expect(result.type).toBe('send');
+          text = String(result.message ?? text);
+        }
+      }
+      await provider.submit('s1', 'a', text, attachments);
+    }
+
+    it('lists the commands the runtime handles for the slash menu', async () => {
+      const { provider } = await runtime({
+        commands: [['compact', 'Summarise older turns'], ['broken'], 7],
+      });
+      expect(await provider.management.read('commands', 'a')).toEqual({
+        pairs: [['compact', 'Summarise older turns']],
+      });
+    });
+
+    it('lists no commands on an older runtime', async () => {
+      const { provider } = await runtime({});
+      expect(await provider.management.read('commands', 'a')).toEqual({ pairs: [] });
+    });
+
+    it.each([
+      '/compact keep the launch details',
+      '/etc/hosts  has two   spaces here\nand a second line',
+      '/unknown-command with words',
+      '/',
+      '/tmp/report.csv',
+    ])('sends %j to the runtime exactly as typed', async (text) => {
+      const { provider, sent } = await runtime({ commands: [['compact', 'x']] });
+      await send(provider, text);
+      expect(sent.at(-1)).toMatchObject({ method: 'turn.submit', params: { session: 's1', text } });
+    });
+
+    it('keeps attachments on a message that starts with a slash', async () => {
+      const { provider, sent } = await runtime({});
+      const a = await provider.attach('s1', 'a', new File(['abc'], 'a.txt'));
+      await send(provider, '/etc/hosts is attached', [a]);
+      expect(sent.at(-1)).toMatchObject({
+        method: 'turn.submit',
+        params: { text: '/etc/hosts is attached', attachments: [{ handle: 'h:f', name: 'a.txt' }] },
+      });
+    });
+  });
+
   it('shows generative UI with the next reply and marks sent forms', () => {
     const spec = { kind: 'form', id: 'form1', fields: [{ name: 'city' }] };
     const snap = snapshotFromEvents(
