@@ -9,6 +9,7 @@
 //! - the same step repeated, or a screen action refused as a loop
 //! - you stepped in mid-turn, or your message corrects the last answer
 //! - the task running much longer than a routine one
+//! - the plan growing well past its first estimate (`plan::grew_past_estimate`)
 //!
 //! Escalation lasts until the turn ends; the next turn starts cheap again. Every change is
 //! journaled with a one-line reason, so routing is explainable. The learned, per-user routing
@@ -173,6 +174,7 @@ pub fn route(rungs: &[(String, Option<String>)], turn: &[Event]) -> Route {
     let mut errors_in_row = 0;
     let mut steps = 0;
     let mut long_counted = false;
+    let mut plan_counted = false;
     let mut last_code: Option<String> = None;
     let mut seen_reply = false;
     for (i, e) in turn.iter().enumerate() {
@@ -212,6 +214,10 @@ pub fn route(rungs: &[(String, Option<String>)], turn: &[Event]) -> Route {
                         &mut reason,
                     );
                 }
+            }
+            "plan.updated" if !plan_counted && crate::plan::grew_past_estimate(&e.data) => {
+                plan_counted = true;
+                climb(&mut rung, "the plan grew past its estimate", &mut reason);
             }
             "cell.result" => {
                 let content = e.data["content"].as_str().unwrap_or("");
@@ -390,6 +396,27 @@ mod tests {
         // It never goes past the top.
         t.push(call("c"));
         assert_eq!(route(&r, &t).rung, 2);
+    }
+
+    #[test]
+    fn a_plan_that_grows_past_its_estimate_escalates_once() {
+        let r = rungs();
+        let plan = |n: usize| {
+            ev(
+                "plan.updated",
+                json!({"steps": vec![json!({"text": "x"}); n], "v": n, "estimate": 2}),
+            )
+        };
+        let mut t = vec![ev("user.message", json!({"text": "go"})), plan(2), plan(4)];
+        assert_eq!(route(&r, &t).rung, 0, "two more steps is normal");
+        t.push(plan(5));
+        let up = route(&r, &t);
+        assert_eq!(
+            (up.rung, up.reason.as_str()),
+            (1, "the plan grew past its estimate")
+        );
+        t.push(plan(6));
+        assert_eq!(route(&r, &t).rung, 1, "it counts once per turn");
     }
 
     #[test]

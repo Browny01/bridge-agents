@@ -52,6 +52,8 @@ globalThis.routines = __ns("routines", ["list", "create", "update", "delete", "r
 globalThis.llm = (...a) => __call("llm", a);
 globalThis.agent = __ns("agent", ["spawn", "all", "race", "ask", "list", "board"]);
 globalThis.ui = __ns("ui", ["show"]);
+globalThis.plan = __ns("plan", ["set", "add", "done", "get"]);
+globalThis.history = __ns("history", ["search", "read"]);
 globalThis.desktop = __ns("desktop", ["open", "snapshot", "screenshot", "act", "click", "type", "key", "scroll", "focus", "find", "read", "windows", "apps", "launch", "handoff", "trajectory", "replay", "run", "stop", "native"]);
 globalThis.browser = __ns("browser", ["open", "snapshot", "act", "click", "type", "press", "select", "find", "extract", "screenshot", "tabs", "tab", "closeTab", "downloads", "close", "handoff", "trajectory", "replay", "run"]);
 globalThis.sh = (...a) => __call("sh", a);

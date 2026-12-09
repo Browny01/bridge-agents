@@ -7,7 +7,8 @@ const USAGE: &str = "bridge — Bridge Native, the local-first agent runtime for
 
 USAGE:
   bridge [--home DIR] serve                 Run the service (WebSocket on runtime.toml `listen`)
-  bridge [--home DIR] chat [--agent ID] [--new] [--attach FILE]... MESSAGE
+  bridge [--home DIR] chat [--agent ID] [--new] [--plan] [--attach FILE]... MESSAGE
+                                            --plan: plan only, change nothing until /approve
                                                    Send a message and stream the reply in this terminal
   bridge [--home DIR] token                 Print the pairing token for Bridge
   bridge [--home DIR] service install      Run in the background at login (systemd / launchd)
@@ -400,6 +401,7 @@ async fn chat(config: Config, args: &[String]) -> Result<()> {
         .map(|a| a.id.clone())
         .unwrap_or_else(|| "default".into());
     let mut fresh = false;
+    let mut plan = false;
     let mut words = Vec::new();
     let mut attach = Vec::new();
     let mut it = args.iter();
@@ -407,11 +409,15 @@ async fn chat(config: Config, args: &[String]) -> Result<()> {
         match a.as_str() {
             "--agent" => agent = it.next().cloned().unwrap_or(agent),
             "--new" => fresh = true,
+            "--plan" => plan = true,
             "--attach" => attach.extend(it.next().cloned()),
             _ => words.push(a.clone()),
         }
     }
-    let text = words.join(" ");
+    let mut text = words.join(" ");
+    if plan {
+        text = format!("/plan {text}");
+    }
     if text.trim().is_empty() && attach.is_empty() {
         bail!("give a message, for example: bridge chat \"what's in my workspace?\"");
     }
@@ -496,6 +502,13 @@ async fn chat(config: Config, args: &[String]) -> Result<()> {
                     "listed by request"
                 }
             ),
+            "plan.updated" => {
+                eprintln!("\x1b[2m{}\x1b[0m", bridge_native::plan::checklist(&e.data))
+            }
+            "plan.mode" if e.data["on"] == true => eprintln!(
+                "\x1b[2m◇ plan mode: the agent only looks; send /approve to let it carry out the plan\x1b[0m"
+            ),
+            "plan.approved" => eprintln!("\x1b[2m◆ plan v{} approved\x1b[0m", e.data["v"]),
             "governor.route" => {
                 eprintln!("\x1b[2m⇅ {}\x1b[0m", e.data["text"].as_str().unwrap_or(""))
             }

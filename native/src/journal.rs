@@ -267,6 +267,18 @@ impl Journal {
         )?)
     }
 
+    /// The newest event of one of `kinds` in a session.
+    pub fn last_of(&self, session: &str, kinds: &[&str]) -> Result<Option<Event>> {
+        let list = serde_json::to_string(kinds)?;
+        Ok(self
+            .rows(
+                "SELECT seq, session, kind, data, at FROM events WHERE session = ?1
+                 AND kind IN (SELECT value FROM json_each(?2)) ORDER BY seq DESC LIMIT 1",
+                &[&session, &list],
+            )?
+            .pop())
+    }
+
     /// Text of the newest assistant reply in a session, for previews.
     pub fn last_reply(&self, session: &str) -> Result<Option<String>> {
         let data: Option<String> = self

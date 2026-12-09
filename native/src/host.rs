@@ -50,6 +50,8 @@ pub struct Effects {
     pub desktop: Option<Arc<crate::desktop::Desktops>>,
     /// Only reading and fetching are allowed (the learner's skill tests).
     pub read_only: bool,
+    /// The conversation is in plan mode: only the inspection functions in `plan::allowed` run.
+    pub plan_only: bool,
 }
 
 /// One model call from inside a cell: `(prompt, max_tokens) -> text`.
@@ -71,6 +73,8 @@ pub struct Gatekeeper {
     pub cards: String,
     /// Refuse everything but reading and fetching (no one is there to approve).
     pub read_only: bool,
+    /// Plan mode: refuse everything but reading and fetching (approval cards still work).
+    pub plan_only: bool,
     /// Public host names that resolve to this computer or network and were approved like a
     /// local address. Connections to others that resolve there are refused (DNS rebinding).
     pub local_names: Arc<Mutex<HashSet<String>>>,
@@ -227,6 +231,12 @@ impl Gatekeeper {
         if self.read_only && !matches!(effect, Effect::Read | Effect::Fetch) {
             bail!(
                 "a skill test only reads and fetches; this step needs `{}` permission",
+                effect.name()
+            );
+        }
+        if self.plan_only && !matches!(effect, Effect::Read | Effect::Fetch) {
+            bail!(
+                "plan mode: this step needs `{}` permission, which waits until the user approves the plan; add it to the plan instead",
                 effect.name()
             );
         }
@@ -463,6 +473,7 @@ browser.open(url) → {view}: page snapshot with refs like [e12] · browser.act(
 desktop.open() → {view}: your own screen as lines with refs like [d3] · desktop.act([{click: "d3"}], {expect}) · help("desktop")
 agent.spawn(task) → {answer, handle}: a sub-agent with only that task · agent.all([tasks]) in parallel · agent.ask(name, task) · help("agent")
 ui.show({kind: "chart", type: "line", data: "sales.csv" | rows, x: "date", y: "revenue"}) shows it in the chat; also metric, table, form, diagram, layouts; data never enters your context · help("ui")
+plan.set([steps]) · plan.add(text) · plan.done(n | text) · plan.get(): this conversation's task list
 Writes are checkpointed (the user can undo them). POST/PUT/DELETE requests may wait for the user's approval or an undo window."#;
 
 impl CellHost {
@@ -488,6 +499,7 @@ impl CellHost {
                 .and_then(|v| v.as_str().map(String::from))
                 .unwrap_or_else(|| session.clone()),
             read_only: fx.read_only,
+            plan_only: fx.plan_only,
             local_names: Default::default(),
         };
         let http = http_client(&gk, true);
@@ -2337,6 +2349,10 @@ impl CellHost {
                 .ok_or_else(|| anyhow!("{name}: argument {} must be a string", i + 1))
         };
         let opt = |i: usize, key: &str| a.get(i).and_then(|o| o.get(key)).cloned();
+        // Plan mode is deny-by-default: only the listed inspection functions run.
+        if self.fx.plan_only && !crate::plan::allowed(name, a) {
+            bail!("{}", crate::plan::refusal(name));
+        }
         match name {
             "print" => {
                 let mut p = self.printed.borrow_mut();
@@ -2776,6 +2792,25 @@ impl CellHost {
                 Ok(Value::Null)
             }
             "load" => self.journal.kv_get(&self.session, &s(0)?),
+            "plan.set" | "plan.add" | "plan.done" | "plan.get" => {
+                // The task list is this conversation's own state, like store(): no gate.
+                let prev = self
+                    .journal
+                    .last_of(&self.session, &["plan.updated"])?
+                    .map(|e| e.data);
+                match crate::plan::apply(name, a, prev.as_ref())? {
+                    Some(next) => {
+                        let text = crate::plan::checklist(&next);
+                        self.journal.append(&self.session, "plan.updated", next)?;
+                        Ok(json!(text))
+                    }
+                    None => Ok(json!(
+                        prev.as_ref()
+                            .map(crate::plan::checklist)
+                            .unwrap_or_else(|| "There is no plan yet; write one with plan.set([steps]).".into())
+                    )),
+                }
+            }
             "help" => Ok(json!(match a.first().and_then(|v| v.as_str()) {
                 None => API_INDEX.to_string(),
                 Some("browser") => BROWSER_HELP.to_string(),

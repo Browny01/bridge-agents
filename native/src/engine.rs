@@ -107,10 +107,20 @@ fn summary_routes(
 }
 
 /// `[name, description]` of each runtime command, for Bridge's slash menu.
-pub const COMMANDS: &[[&str; 2]] = &[[
-    "compact",
-    "Summarise earlier turns to shrink the prompt (add what to keep, if anything)",
-]];
+pub const COMMANDS: &[[&str; 2]] = &[
+    [
+        "compact",
+        "Summarise earlier turns to shrink the prompt (add what to keep, if anything)",
+    ],
+    [
+        "plan",
+        "Plan first: the agent only looks and writes a plan; nothing changes until you /approve",
+    ],
+    [
+        "approve",
+        "Approve the saved plan so the agent carries it out (add notes, if any)",
+    ],
+];
 
 /// `/compact [focus]` as the whole message (attachments make it an ordinary message).
 fn compact_command(text: &str) -> Option<String> {
@@ -660,6 +670,9 @@ impl Engine {
             data["attachments"] = json!(files);
         }
         let mut running = self.running.lock().unwrap();
+        if crate::plan::active_in(&self.journal, session)? {
+            data["mode"] = json!("plan");
+        }
         self.journal.append(session, "user.message", data)?;
         if s.title.is_empty() {
             let named = match files.first() {
@@ -714,16 +727,16 @@ impl Engine {
         let typed = crate::ui::form_values(f, values)?;
         let text = crate::ui::form_summary(f, &typed);
         let mut running = self.running.lock().unwrap();
+        let mut message = json!({ "text": text, "form": { "ui": ui, "id": fid, "title": f["title"], "values": typed } });
+        if crate::plan::active_in(&self.journal, session)? {
+            message["mode"] = json!("plan");
+        }
         self.journal.append(
             session,
             "ui.submitted",
             json!({ "ui": ui, "form": fid, "values": typed }),
         )?;
-        self.journal.append(
-            session,
-            "user.message",
-            json!({ "text": text, "form": { "ui": ui, "id": fid, "title": f["title"], "values": typed } }),
-        )?;
+        self.journal.append(session, "user.message", message)?;
         self.start_turn(session, &mut running);
         Ok(typed)
     }
@@ -763,10 +776,78 @@ impl Engine {
         text: &str,
         attachments: &[Value],
     ) -> Result<()> {
-        match compact_command(text).filter(|_| attachments.is_empty()) {
-            Some(focus) => self.compact(session, text, focus),
+        if let Some(focus) = compact_command(text).filter(|_| attachments.is_empty()) {
+            return self.compact(session, text, focus);
+        }
+        match crate::plan::command(text) {
+            Some(crate::plan::Command::Plan(task)) => self.enter_plan(session, &task, attachments),
+            Some(crate::plan::Command::Approve(note)) => {
+                self.approve_plan(session, &note, attachments)
+            }
             None => self.submit_with(session, text, attachments),
         }
+    }
+
+    /// `/plan <task>`: plan mode from now on (durable), then the task as a message. Only
+    /// `submit_interactive` calls this, so other agents (A2A) can't switch modes.
+    pub fn enter_plan(
+        self: &Arc<Self>,
+        session: &str,
+        task: &str,
+        attachments: &[Value],
+    ) -> Result<()> {
+        self.journal.session(session)?;
+        anyhow::ensure!(
+            !task.is_empty() || !attachments.is_empty(),
+            "add what to plan: /plan <task>"
+        );
+        if !crate::plan::active_in(&self.journal, session)? {
+            self.journal
+                .append(session, "plan.mode", json!({ "on": true }))?;
+        }
+        self.submit_with(session, task, attachments)
+    }
+
+    /// `/approve [notes]`: the user approves the plan as it is saved now. Records the version
+    /// (`plan.approved`), ends plan mode, and sends the next message with the approved plan.
+    pub fn approve_plan(
+        self: &Arc<Self>,
+        session: &str,
+        note: &str,
+        attachments: &[Value],
+    ) -> Result<()> {
+        self.journal.session(session)?;
+        {
+            let running = self.running.lock().unwrap();
+            anyhow::ensure!(
+                crate::plan::active_in(&self.journal, session)?,
+                "there's no plan waiting for approval; start one with /plan <task>"
+            );
+            anyhow::ensure!(
+                !running.contains_key(session),
+                "the agent is still working on the plan; wait for it to finish (or stop it), then /approve"
+            );
+            let on = self
+                .journal
+                .last_of(session, &["plan.mode"])?
+                .map_or(0, |e| e.seq);
+            let plan = self
+                .journal
+                .last_of(session, &["plan.updated"])?
+                .filter(|e| e.seq > on)
+                .ok_or_else(|| anyhow!("there's no saved plan to approve yet; ask the agent to save it with plan.set"))?;
+            self.journal.append(
+                session,
+                "plan.approved",
+                json!({ "v": plan.data["v"], "steps": plan.data["steps"], "plan": plan.seq }),
+            )?;
+        }
+        let text = if note.is_empty() {
+            "Go ahead with the plan."
+        } else {
+            note
+        };
+        self.submit_with(session, text, attachments)
     }
 
     /// `/compact [focus]`: leaves out every earlier turn now, with a summary. Runs as a job in
@@ -1149,6 +1230,8 @@ impl Engine {
             browser: Some(self.browsers.clone()),
             desktop: Some(self.desktops.clone()),
             read_only,
+            // From durable events, read per cell: survives steers, stops and restarts.
+            plan_only: crate::plan::active_in(&self.journal, session)?,
         };
         let joined = tokio::task::spawn_blocking(move || {
             let host = Rc::new(CellHost::new(journal, sid, gate, fx, tainted));

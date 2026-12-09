@@ -623,6 +623,8 @@ async fn slash_commands_over_the_wire() {
     let mut events = vec![];
     let described = call(&mut sock, 1, "runtime.describe", json!({}), &mut events).await;
     assert_eq!(described["commands"][0][0], "compact", "{described}");
+    assert_eq!(described["commands"][1][0], "plan", "{described}");
+    assert_eq!(described["commands"][2][0], "approve", "{described}");
     let session = call(
         &mut sock,
         2,
