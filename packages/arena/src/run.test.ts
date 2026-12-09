@@ -100,6 +100,11 @@ test.skipIf(mode !== 'mock' && mode !== 'live')(
       }
       console.info(md);
       console.table(summarize(runs));
+      // The report is written first, so a failing run still leaves its evidence behind.
+      expect(runs).toHaveLength(list.length * harnesses.length * k);
+      expect(
+        runs.filter((r) => !r.pass).map((r) => `${r.harness} ${r.task}#${r.attempt}: ${r.why}`),
+      ).toEqual([]);
     } finally {
       harnesses.forEach((h) => h.provider.disconnect());
     }

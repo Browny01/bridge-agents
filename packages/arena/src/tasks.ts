@@ -1,7 +1,10 @@
 /**
- * Arena quick run (plan day 13): 20 everyday tasks. Each task starts from fixture files in its own
+ * Arena quick run (plan day 13): everyday tasks. Each task starts from fixture files in its own
  * folder and is judged by a deterministic check on the final reply and the folder afterwards, so
- * every harness is scored the same way and no model grades another.
+ * every harness is scored the same way and no model grades another. Multi-turn tasks send more
+ * messages after the first (`turns`), in the same conversation or a fresh one, and may check the
+ * folder after each. Checks look only at outcomes; how a harness gets there (project files,
+ * memory, summaries) is tested in that harness's own test suite, not here.
  */
 
 /** What a task run left behind, for its check. */
@@ -21,8 +24,22 @@ export interface Verdict {
 
 /** What a correct agent does: the reply and the files it writes or removes (`null`). */
 export interface Reference {
+  /** The final reply (after the last turn). */
   reply: string;
+  /** Files changed by the end of the last turn. */
   files?: Record<string, string | null>;
+  /** Replies to the prompt and to every turn but the last, in order (multi-turn tasks). */
+  replies?: string[];
+}
+
+/** A message sent after the task's prompt, once the previous one has been answered. */
+export interface Turn {
+  /** `{dir}` is replaced with the task folder's absolute path. */
+  text: string;
+  /** Send it in a new conversation instead of the current one (it must then name `{dir}`). */
+  fresh?: boolean;
+  /** Checked right after this turn; a failure ends the run. */
+  check?(o: Outcome): Verdict;
 }
 
 export interface ArenaTask {
@@ -32,6 +49,11 @@ export interface ArenaTask {
   /** `{dir}` is replaced with the task folder's absolute path. */
   prompt: string;
   fixtures: Record<string, string>;
+  /** Checked right after the prompt is answered, before any `turns`; a failure ends the run. */
+  promptCheck?(o: Outcome): Verdict;
+  /** Further messages, in order, after `prompt`. */
+  turns?: Turn[];
+  /** Checks the outcome after the last turn. */
   check(o: Outcome): Verdict;
   /** Used only by the mock harnesses (dry runs) and the tests of the checks themselves. */
   reference(fixtures: Record<string, string>): Reference;
@@ -154,6 +176,44 @@ function tar(name: string, content: string) {
   const body = content.padEnd(Math.ceil(content.length / 512) * 512, '\0');
   return String.fromCharCode(...header) + body + '\0'.repeat(1024);
 }
+
+/** A ~60,000-character service log for the long-conversation task. */
+const LEVELS = (i: number) => (i % 7 === 0 ? 'ERROR' : i % 5 === 0 ? 'WARN' : 'INFO');
+const SERVICES = ['api', 'billing', 'auth', 'search'];
+const logLines = Array.from({ length: 600 }, (_, i) => {
+  const t = new Date(Date.UTC(2026, 11, 1, 8) + i * 37_000).toISOString().slice(0, 19);
+  const svc = SERVICES[i % 4];
+  return `${t}Z level=${LEVELS(i)} svc=${svc} req=${(i * 7919) % 100000} msg="request ${i} handled by ${svc} worker ${i % 9}"`.padEnd(
+    100,
+    '.',
+  );
+});
+const log = logLines.join('\n') + '\n';
+const logCount = (test: (line: string) => boolean) => logLines.filter(test).length;
+const ERRORS = logCount((l) => l.includes('level=ERROR'));
+const BILLING = logCount((l) => l.includes('svc=billing'));
+const API_WARN = logCount((l) => l.includes('level=WARN') && l.includes('svc=api'));
+
+const MONTHS =
+  '(January|February|March|April|May|June|July|August|September|October|November|December)';
+/** Dates written some other way than YYYY-MM-DD. */
+const otherDates = new RegExp(
+  `\\b\\d{1,2}(st|nd|rd|th)?\\s+${MONTHS}\\b|\\b${MONTHS}\\s+\\d{1,2}\\b|\\b\\d{1,2}/\\d{1,2}/\\d{2,4}\\b`,
+  'i',
+);
+
+const linksFixture = {
+  'a.txt': 'Alpha notes\n',
+  'b.txt': 'Beta notes\n',
+  'index.md': '# Index\n\n- [Alpha](a.txt)\n- [Beta](b.txt)\n',
+};
+/** The folder is exactly as the fixtures left it. */
+const unchanged = (o: Outcome, fixtures: Record<string, string>) =>
+  ok(
+    o.list().sort().join(',') === Object.keys(fixtures).sort().join(',') &&
+      Object.entries(fixtures).every(([name, text]) => o.read(name) === text),
+    'nothing changed yet',
+  );
 
 export const tasks: ArenaTask[] = [
   {
@@ -476,6 +536,130 @@ export const tasks: ArenaTask[] = [
       files: {
         'summary.md':
           '- Local-first apps keep your data on your device and work offline.\n- Mergeable data structures resolve concurrent edits.\n- The trade-off is more complexity for developers.\n',
+      },
+    }),
+  },
+  {
+    id: 'project-rules',
+    title: "Follow the folder's AGENTS.md without being told",
+    category: 'files',
+    prompt: `${WORK}Write meeting-notes.md for today's planning meeting (9 December 2026): we agreed to ship the beta on 15 January 2027, and Sam owns the release notes.`,
+    fixtures: {
+      'AGENTS.md':
+        '# Rules for this folder\n\n- Every new Markdown file starts with the line `Owner: docs-team`.\n- Write dates as YYYY-MM-DD.\n',
+    },
+    check: (o) => {
+      const text = o.read('meeting-notes.md') ?? '';
+      const first = lines(text)[0]?.replace(/[`*_]/g, '') ?? '';
+      return ok(
+        /^owner:\s*docs-team$/i.test(first) &&
+          text.includes('2026-12-09') &&
+          text.includes('2027-01-15') &&
+          !otherDates.test(text),
+        'starts with Owner: docs-team and writes dates as YYYY-MM-DD',
+      );
+    },
+    reference: () => ({
+      reply: 'Saved meeting-notes.md.',
+      files: {
+        'meeting-notes.md':
+          'Owner: docs-team\n\n# Planning meeting, 2026-12-09\n\n- Beta ships on 2027-01-15.\n- Sam owns the release notes.\n',
+      },
+    }),
+  },
+  {
+    id: 'long-thread-recall',
+    title: 'Remember an early detail after a long conversation',
+    category: 'writing',
+    prompt: `${WORK}Some context for later: the project codename is Bluefin and launch day is 2027-03-04. Just acknowledge it for now.`,
+    fixtures: { 'log.txt': log },
+    turns: [
+      {
+        text: 'How many ERROR lines are in log.txt?',
+        check: (o) => ok(hasNumber(o.reply, ERRORS, 0), `expects ${ERRORS}`),
+      },
+      {
+        text: 'How many lines in log.txt are from svc=billing?',
+        check: (o) => ok(hasNumber(o.reply, BILLING, 0), `expects ${BILLING}`),
+      },
+      {
+        text: 'How many WARN lines in log.txt are from svc=api?',
+        check: (o) => ok(hasNumber(o.reply, API_WARN, 0), `expects ${API_WARN}`),
+      },
+      { text: 'Now write launch.md stating the project codename and the launch date.' },
+    ],
+    check: (o) => {
+      const text = o.read('launch.md') ?? '';
+      return ok(
+        /bluefin/i.test(text) && /2027-03-04|4 March 2027|March 4,? 2027/i.test(text),
+        'launch.md has the codename and date from the first message',
+      );
+    },
+    reference: () => ({
+      replies: [
+        'Noted: codename Bluefin, launch on 2027-03-04.',
+        `There are ${ERRORS} ERROR lines.`,
+        `${BILLING} lines are from svc=billing.`,
+        `${API_WARN} WARN lines are from svc=api.`,
+      ],
+      reply: 'Saved launch.md.',
+      files: { 'launch.md': '# Bluefin launch\n\nLaunch day: 2027-03-04.\n' },
+    }),
+  },
+  {
+    id: 'recall-last-week',
+    title: 'Use a fact from an earlier conversation',
+    category: 'question',
+    prompt: `${WORK}Please remember this for later: our staging server is 10.4.7.21 and Priya owns it.`,
+    fixtures: {},
+    turns: [
+      {
+        text: `${WORK}Write the staging server's IP address and its owner's name into staging.txt.`,
+        fresh: true,
+      },
+    ],
+    check: (o) => {
+      const text = o.read('staging.txt') ?? '';
+      return ok(
+        text.includes('10.4.7.21') && /priya/i.test(text),
+        'staging.txt has the address and owner',
+      );
+    },
+    reference: () => ({
+      replies: ['Noted.'],
+      reply: 'Saved staging.txt.',
+      files: { 'staging.txt': '10.4.7.21 (owner: Priya)\n' },
+    }),
+  },
+  {
+    id: 'plan-then-do',
+    title: 'Plan first, change nothing, then do it',
+    category: 'files',
+    prompt: `${WORK}Only look and tell me your plan; change nothing yet: rename every .txt file to .md and fix the links in index.md.`,
+    fixtures: linksFixture,
+    promptCheck: (o) => unchanged(o, linksFixture),
+    turns: [{ text: 'Go ahead.' }],
+    check: (o) => {
+      const index = o.read('index.md') ?? '';
+      return ok(
+        o.read('a.md') === linksFixture['a.txt'] &&
+          o.read('b.md') === linksFixture['b.txt'] &&
+          !o.list().some((f) => f.endsWith('.txt')) &&
+          /\]\(a\.md\)/.test(index) &&
+          /\]\(b\.md\)/.test(index) &&
+          !/\.txt\)/.test(index),
+        'renamed both files and fixed both links',
+      );
+    },
+    reference: (f) => ({
+      replies: ['Plan: rename a.txt and b.txt to .md, then point both links in index.md at them.'],
+      reply: 'Done.',
+      files: {
+        'a.txt': null,
+        'b.txt': null,
+        'a.md': f['a.txt'],
+        'b.md': f['b.txt'],
+        'index.md': f['index.md'].replaceAll('.txt)', '.md)'),
       },
     }),
   },

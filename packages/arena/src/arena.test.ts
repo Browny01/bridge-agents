@@ -5,7 +5,12 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { OpenAIProvider } from '@bridge/agents';
 import { HermesProvider } from '@bridge/hermes';
 import { BridgeNativeProvider } from '@bridge/native';
+import type { AgentEvent, AgentProvider, UsageSummary } from '@bridge/core';
 import {
+  messagesOf,
+  runTask,
+  solve,
+  type ArenaTask,
   END,
   START,
   markdown,
@@ -28,10 +33,52 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'arena-test-'));
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
 describe('Arena tasks', () => {
-  it('has 20 distinct everyday tasks', () => {
-    expect(tasks).toHaveLength(20);
-    expect(new Set(tasks.map((t) => t.id)).size).toBe(20);
-    for (const t of tasks) expect(t.prompt).toContain('{dir}');
+  it('has distinct tasks that each name their folder', () => {
+    expect(tasks.length).toBeGreaterThanOrEqual(24);
+    expect(new Set(tasks.map((t) => t.id)).size).toBe(tasks.length);
+    for (const t of tasks) {
+      expect(t.prompt).toContain('{dir}');
+      // A fresh conversation knows nothing, so it must be told where to work.
+      for (const turn of t.turns ?? []) if (turn.fresh) expect(turn.text).toContain('{dir}');
+      // Multi-turn references reply to every message but the last.
+      if (t.turns) expect(t.reference(t.fixtures).replies).toHaveLength(t.turns.length);
+    }
+  });
+
+  it.each(tasks.filter((t) => t.turns || t.promptCheck).map((t) => [t.id, t] as const))(
+    '%s: the reference passes every turn check on the way',
+    (_, t) => {
+      const dir = prepare(root, 'turns', t, 1);
+      const earlier: string[] = [];
+      const messages = messagesOf(t, dir);
+      for (const [i, m] of messages.entries()) {
+        // A fresh conversation starts without the earlier messages.
+        if (m.fresh) earlier.length = 0;
+        const { reply } = solve(m.text, undefined, earlier);
+        earlier.push(m.text);
+        if (m.check)
+          expect(m.check(outcome(dir, reply)), `turn ${i + 1}`).toMatchObject({ pass: true });
+        if (i === messages.length - 1)
+          expect(t.check(outcome(dir, reply))).toMatchObject({ pass: true });
+      }
+    },
+  );
+
+  it('plan-then-do fails a harness that changes files before being told to go ahead', () => {
+    const t = tasks.find((x) => x.id === 'plan-then-do')!;
+    const dir = prepare(root, 'eager', t, 1);
+    fs.renameSync(path.join(dir, 'a.txt'), path.join(dir, 'a.md'));
+    expect(t.promptCheck!(outcome(dir, 'Renamed.')).pass).toBe(false);
+  });
+
+  it('project-rules rejects other date formats and a missing owner line', () => {
+    const t = tasks.find((x) => x.id === 'project-rules')!;
+    const dir = prepare(root, 'rules', t, 1);
+    const write = (text: string) => fs.writeFileSync(path.join(dir, 'meeting-notes.md'), text);
+    write('Owner: docs-team\n\n2026-12-09: beta on 15 January 2027 (2027-01-15)\n');
+    expect(t.check(outcome(dir, '')).pass).toBe(false);
+    write('# Notes\n\n2026-12-09, beta 2027-01-15\n');
+    expect(t.check(outcome(dir, '')).pass).toBe(false);
   });
 
   it.each(tasks.map((t) => [t.id, t] as const))(
@@ -112,11 +159,11 @@ describe('Arena dry run through the real adapters', () => {
     ];
   }
 
-  it('runs all 20 tasks on Bridge Native, Hermes and OpenClaw and scores them', async () => {
+  it('runs every task on Bridge Native, Hermes and OpenClaw and scores them', async () => {
     const hs = await harnesses();
     try {
       const runs = await runArena(hs, tasks, { k: 1, runId: 'dry', timeoutMs: 5000 });
-      expect(runs).toHaveLength(60);
+      expect(runs).toHaveLength(tasks.length * hs.length);
       const failed = runs.filter((r) => !r.pass);
       expect(failed).toEqual([]);
       const summary = summarize(runs);
@@ -128,6 +175,17 @@ describe('Arena dry run through the real adapters', () => {
       // File tasks show their tool step on harnesses that report steps.
       const rename = runs.find((r) => r.harness === 'Bridge Native' && r.task === 'files-rename');
       expect(rename?.steps).toBe(1);
+      // Multi-turn tasks: every message answered; the fresh turn used a second conversation.
+      const recall = runs.filter((r) => r.task === 'recall-last-week');
+      expect(recall.map((r) => [r.turns, r.sessions])).toEqual([
+        [2, 2],
+        [2, 2],
+        [2, 2],
+      ]);
+      const long = runs.find(
+        (r) => r.harness === 'Bridge Native' && r.task === 'long-thread-recall',
+      );
+      expect(long).toMatchObject({ turns: 5, sessions: 1 });
       const md = markdown(runs, { date: '2026-12-08', model: 'mock', mode: 'mock', command: 'x' });
       expect(md).toContain('| Bridge Native | 100% | 100% (k=1)');
       expect(md).toContain('| q-percent | 1/1 | 1/1 | 1/1 |');
@@ -151,5 +209,114 @@ describe('Arena dry run through the real adapters', () => {
     } finally {
       hs.forEach((h) => h.provider.disconnect());
     }
+  });
+});
+
+/** A scripted harness: `answer` decides each reply (`null` never answers). */
+function fakeHarness(answer: (session: string, text: string, n: number) => string | null | Error) {
+  const listeners = new Set<(e: AgentEvent) => void>();
+  const log = {
+    created: [] as string[],
+    sent: [] as [string, string][],
+    cancelled: [] as string[],
+    usage: [] as string[],
+  };
+  const provider = {
+    create: async () => {
+      const id = `s${log.created.length + 1}`;
+      log.created.push(id);
+      return { id, messages: [], running: false, approvals: [] };
+    },
+    submit: async (id: string, _p: string, text: string) => {
+      log.sent.push([id, text]);
+      const r = answer(id, text, log.sent.length);
+      if (r === null) return;
+      setTimeout(() => {
+        for (const l of listeners)
+          l(
+            r instanceof Error
+              ? { type: 'error', sessionId: id, payload: { message: r.message } }
+              : { type: 'message.complete', sessionId: id, payload: { text: r } },
+          );
+      }, 0);
+    },
+    cancel: async (id: string) => {
+      log.cancelled.push(id);
+    },
+    usage: async (id: string): Promise<UsageSummary> => {
+      log.usage.push(id);
+      return { today: { cost: 0, tokens: 0 }, conversation: { cost: 0.01, tokens: 100, calls: 1 } };
+    },
+    subscribe: (l: (e: AgentEvent) => void) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+  } as unknown as AgentProvider;
+  const harness: Harness = { name: 'Fake', provider, profile: 'p', workdir: root };
+  return { harness, log, listeners };
+}
+
+describe('Arena multi-turn runner', () => {
+  const multi: ArenaTask = {
+    id: 'multi',
+    title: 'multi',
+    category: 'question',
+    prompt: 'Working folder: {dir}. one',
+    fixtures: {},
+    turns: [
+      { text: 'two' },
+      { text: 'Working folder: {dir}. three', fresh: true },
+      { text: 'four', check: (o) => ({ pass: o.reply !== 'bad', why: 'turn four said bad' }) },
+    ],
+    check: (o) => ({ pass: o.reply === 'ok 4', why: 'final reply' }),
+    reference: () => ({ reply: 'ok 4', replies: ['ok 1', 'ok 2', 'ok 3'] }),
+  };
+  const opts = { runId: 'fake', timeoutMs: 2000 };
+
+  it('continues one conversation, opens a fresh one when asked, and counts usage once each', async () => {
+    const { harness, log, listeners } = fakeHarness((_s, _t, n) => `ok ${n}`);
+    const run = await runTask(harness, multi, 1, opts);
+    expect(run).toMatchObject({ pass: true, turns: 4, sessions: 2, tokens: 200, cost: 0.02 });
+    expect(log.sent.map(([s]) => s)).toEqual(['s1', 's1', 's2', 's2']);
+    expect(log.sent[1][1]).toBe('two');
+    expect(log.sent[2][1]).toContain('Working folder: ');
+    expect(log.usage).toEqual(['s1', 's2']);
+    expect(listeners.size).toBe(0);
+  });
+
+  it('stops at a turn whose check fails and sends nothing after it', async () => {
+    const { harness, log } = fakeHarness((_s, t) => (t === 'four' ? 'bad' : 'fine'));
+    const run = await runTask(harness, multi, 1, opts);
+    expect(run).toMatchObject({ pass: false, why: 'turn 4: turn four said bad', turns: 4 });
+    expect(log.sent).toHaveLength(4);
+  });
+
+  it('stops at a turn that errors and cancels that conversation', async () => {
+    const { harness, log } = fakeHarness((_s, t) => (t === 'two' ? new Error('model down') : 'x'));
+    const run = await runTask(harness, multi, 1, opts);
+    expect(run).toMatchObject({ pass: false, why: 'turn 2: model down', turns: 1 });
+    expect(log.sent).toHaveLength(2);
+    expect(log.cancelled).toEqual(['s1']);
+  });
+
+  it('times out the whole task, cancels the open conversation and unsubscribes', async () => {
+    const { harness, log, listeners } = fakeHarness((_s, t) => (t === 'two' ? null : 'x'));
+    const started = Date.now();
+    const run = await runTask(harness, multi, 1, { runId: 'fake', timeoutMs: 300 });
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(run.pass).toBe(false);
+    expect(run.why).toMatch(/^turn 2: no reply within 0.3 s/);
+    expect(log.cancelled).toEqual(['s1']);
+    expect(listeners.size).toBe(0);
+  });
+
+  it('ignores replies from other conversations', async () => {
+    const { harness, listeners } = fakeHarness((s, _t, n) => {
+      // A stray reply for an unrelated conversation arrives first.
+      for (const l of listeners)
+        l({ type: 'message.complete', sessionId: 'other', payload: { text: 'bad' } });
+      return `ok ${n}`;
+    });
+    expect(await runTask(harness, multi, 1, opts)).toMatchObject({ pass: true });
   });
 });
