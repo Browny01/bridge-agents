@@ -6,6 +6,10 @@ An independent, open-source AI agent workspace built with Tauri 2, Rust, React, 
 
 **Status: working desktop foundation, not a production release.** Real Hermes streaming and persisted conversations have been tested against a running gateway. Mobile native integration, voice, and release qualification remain unfinished. Hermes management pages are implemented, with host-specific availability and authentication limits. The browser preview never fabricates responses or connects through an insecure development proxy.
 
+## Agent platforms
+
+Bridge connects to Bridge Native, Hermes, OpenClaw, Ollama, LM Studio and other OpenAI-compatible servers, A2A agents, and Muse Code (launched locally over the Agent Client Protocol, desktop only). Grok and Muse Spark models connect through their APIs with your key. Grok Bot, OpenAI Dots and Meta's Muse app have no public API, so they check in to Bridge through Bridge Native's Agent Link MCP endpoint, which you publish with your own HTTPS tunnel. See [docs/platforms.md](docs/platforms.md) for what each one is, how it connects, and what has been verified.
+
 ## Run locally
 
 Requirements: Node.js 24 LTS, Rust stable, a C toolchain, and [Tauri 2 platform prerequisites](https://v2.tauri.app/start/prerequisites/). Linux needs GTK 3, WebKitGTK 4.1, and a working Secret Service for remembered remote credentials. No Hermes runtime is bundled.

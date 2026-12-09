@@ -15,6 +15,8 @@ use tokio_tungstenite::{
 };
 use url::Url;
 
+mod acp;
+
 #[derive(Default)]
 struct Transport {
     sockets: Mutex<HashMap<u32, Socket>>,
@@ -1324,11 +1326,17 @@ pub fn run() {
     } else {
         builder
     };
-    builder
+    let builder = builder
         .plugin(tauri_plugin_notification::init())
         .manage(Transport::default())
-        .manage(AgentRequests::default())
+        .manage(AgentRequests::default());
+    #[cfg(desktop)]
+    let builder = builder.manage(acp::AcpProcesses::default());
+    builder
         .invoke_handler(tauri::generate_handler![
+            acp::acp_spawn,
+            acp::acp_send,
+            acp::acp_close,
             open_gateway,
             open_runtime,
             forget_runtime_credential,
@@ -1346,8 +1354,16 @@ pub fn run() {
             desktop_update,
             system_notification
         ])
-        .run(context)
-        .expect("error running Bridge");
+        .build(context)
+        .expect("error building Bridge")
+        .run(|_app, _event| {
+            // Stop every launched coding agent when Bridge quits.
+            #[cfg(desktop)]
+            if let tauri::RunEvent::Exit = _event {
+                use tauri::Manager;
+                _app.state::<acp::AcpProcesses>().clear();
+            }
+        });
 }
 
 #[cfg(test)]
