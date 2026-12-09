@@ -119,6 +119,32 @@
   --control-h-sm: calc(28 * var(--px));
   --control-h: calc(36 * var(--px));
   --control-h-lg: calc(44 * var(--px));
+
+  /* ── settings surface (macOS-settings-like frame; see docs/design-system.md › Settings) ── */
+  --settings-frame-radius: calc(20 * var(--px));
+  --settings-frame-border: rgb(255 255 255 / 0.08);
+  --settings-sidebar-w: calc(272 * var(--px));
+  --settings-sidebar-bg: #161618;
+  --settings-sidebar-border: rgb(255 255 255 / 0.07);
+  --settings-search-h: calc(44 * var(--px));
+  --settings-search-bg: #1d1d20;
+  --settings-nav-h: calc(40 * var(--px));
+  --settings-nav-text: #b4b4bc;
+  --settings-nav-active: #26262a;
+  --settings-group-label: #8e8e96;
+  --settings-content-bg: var(--color-bg);
+  --settings-content-max: calc(720 * var(--px));
+  --card-radius-lg: calc(16 * var(--px));
+  --settings-card-bg: var(--color-surface);
+  --settings-card-border: rgb(255 255 255 / 0.08);
+  --settings-card-shadow: none;
+  --settings-divider: rgb(255 255 255 / 0.06);
+  --settings-row-desc: #a1a1aa;
+  --row-pad-y: calc(18 * var(--px));
+  --row-pad-x: calc(20 * var(--px));
+
+  /* ── links in chat: ≥ 4.5:1 on the page and on both bubble fills ── */
+  --color-link: #5fb6dc;
 }
 
 :root[data-theme='light'] {
@@ -153,6 +179,20 @@
   --shadow-md: 0 1px 3px rgb(15 15 25 / 0.05), 0 12px 32px -12px rgb(15 15 25 / 0.12);
   --shadow-lg: 0 2px 8px rgb(15 15 25 / 0.06), 0 30px 80px -20px rgb(15 15 25 / 0.22);
   --shadow-inset: inset 0 1px 0 rgb(255 255 255 / 0.6);
+
+  --settings-frame-border: #ececec;
+  --settings-sidebar-bg: #f9f9f9;
+  --settings-sidebar-border: #ececec;
+  --settings-search-bg: #ffffff;
+  --settings-nav-text: #555555;
+  --settings-nav-active: #ececec;
+  --settings-group-label: #6b6b6b;
+  --settings-card-border: #e8e8e8;
+  --settings-card-shadow: 0 1px 2px rgb(15 15 25 / 0.03);
+  --settings-divider: #efefef;
+  --settings-row-desc: #707070;
+
+  --color-link: #1a6f96;
 }
 
 /* A coloured accent tints your own messages, like the reference's green "sent" bubble. */

@@ -57,6 +57,11 @@ input::placeholder,
 textarea::placeholder {
   color: var(--color-text-tertiary);
 }
+/* Links read --link; the neutral default uses the AA-checked --color-link token (both themes).
+   A coloured accent still takes over links via polish.css. */
+:root {
+  --link: var(--color-link);
+}
 a {
   color: var(--link, var(--color-accent));
 }
@@ -516,7 +521,7 @@ a {
   min-height: 0;
 }
 .composer textarea {
-  order: -1;
+  /* First in the DOM and first on screen, so Tab and reading order agree. */
   flex: 1 0 100%;
   min-height: calc(48 * var(--px));
   padding: var(--space-2) var(--space-3) var(--space-1);
@@ -717,39 +722,101 @@ a {
   background: var(--color-surface);
 }
 
-/* ───────────── settings ───────────── */
-.settings-page {
+/* ───────────── settings ─────────────
+ * One framed surface like a system settings window: a light-grey sidebar (back to app, search,
+ * grouped nav) and a content panel of titled pages made of section labels + row cards.
+ * Tokens: --settings-* and --row-pad-* in @bridge/ui/tokens.css. Guide: docs/design-system.md › Settings.
+ * The doubled `.settings-page` selectors outrank the older layers in styles.css and polish.css.
+ */
+.app-shell.settings-open > .sidebar,
+.app-shell.settings-open > .sidebar-scrim {
+  display: none;
+}
+.settings-page.settings-page {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: var(--space-3);
   background: var(--color-bg);
 }
-.settings-page .settings-top {
-  border-bottom: 0;
+.settings-frame {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--settings-frame-border);
+  border-radius: var(--settings-frame-radius);
+  background: var(--settings-content-bg);
 }
-.settings-page .settings-top h1 {
-  color: var(--color-text-secondary);
-  font-size: var(--text-md);
-  font-weight: var(--weight-medium);
-  letter-spacing: 0;
-}
-/* Sidebar: search, quiet group labels, soft pill selection (reference 1). */
-.settings-sidebar {
+
+/* Sidebar */
+.settings-page.settings-page .settings-sidebar {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
-  width: calc(248 * var(--px));
+  gap: 0;
+  width: var(--settings-sidebar-w);
   flex-shrink: 0;
   min-height: 0;
-  padding: var(--space-1) var(--space-3) var(--space-6) var(--space-4);
+  padding: var(--space-3) var(--space-3) var(--space-4);
+  border-right: 1px solid var(--settings-sidebar-border);
+  background: var(--settings-sidebar-bg);
 }
-.settings-search {
+.settings-sidebar-top {
+  display: flex;
+  align-items: center;
   flex-shrink: 0;
+  min-height: calc(36 * var(--px));
+  margin-bottom: var(--space-3);
 }
-.settings-page .settings-sidebar > nav {
+html[data-titlebar='true'] .settings-sidebar-top {
+  min-height: calc(40 * var(--px));
+  padding-left: calc(var(--traffic-inset) - var(--space-6));
+}
+.settings-back-app {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: calc(32 * var(--px));
+  padding: 0 var(--space-3) 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--settings-nav-text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+.settings-back-app:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+/* The page title only shows on phones, where the sidebar is the first screen. */
+.settings-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.settings-page .ui-search.settings-search {
+  flex-shrink: 0;
+  height: var(--settings-search-h);
+  margin-bottom: var(--space-2);
+  border-color: var(--settings-card-border);
+  border-radius: var(--radius-md);
+  background: var(--settings-search-bg);
+  box-shadow: var(--settings-card-shadow);
+}
+.settings-page.settings-page .settings-sidebar > nav {
   display: flex;
   flex-direction: column;
-  gap: var(--space-5);
+  gap: 0;
   width: auto;
   min-height: 0;
-  padding: 0;
+  margin: 0 calc(-1 * var(--space-1));
+  padding: 0 var(--space-1);
   overflow-y: auto;
   border: 0;
   background: transparent;
@@ -757,139 +824,295 @@ a {
 .settings-nav-group {
   display: grid;
   gap: var(--space-0-5);
+  padding-top: var(--space-6);
 }
-.settings-nav-label {
+.settings-page .settings-nav-label {
   padding: 0 var(--space-3) var(--space-1-5);
-  color: var(--color-text-tertiary);
+  color: var(--settings-group-label);
   font-size: var(--text-sm);
   font-weight: var(--weight-regular);
   letter-spacing: 0;
   text-transform: none;
 }
-.settings-page .settings-sidebar > nav button {
-  min-height: calc(38 * var(--px));
-  border-radius: var(--radius-md);
-  color: var(--color-text-secondary);
+.settings-page.settings-page .settings-sidebar > nav button {
+  min-height: var(--settings-nav-h);
+  gap: var(--space-3);
+  padding: 0 var(--space-3);
+  border-radius: calc(10 * var(--px));
+  color: var(--settings-nav-text);
   font-size: var(--text-md);
+  font-weight: var(--weight-regular);
 }
-.settings-page .settings-sidebar > nav button:hover {
+.settings-page.settings-page .settings-sidebar > nav button > svg {
+  color: inherit;
+  opacity: 1;
+}
+.settings-page.settings-page .settings-sidebar > nav button:hover {
   background: var(--color-hover);
   color: var(--color-text);
 }
-.settings-page .settings-sidebar > nav button:focus-visible {
+.settings-page.settings-page .settings-sidebar > nav button:focus-visible {
   outline-offset: -3px;
 }
-.settings-page .settings-sidebar > nav button.selected {
-  background: var(--color-active);
+/* Active: a filled grey pill and near-black text. No accent colour, no side bar. */
+.settings-page.settings-page .settings-sidebar > nav button.selected {
+  background: var(--settings-nav-active);
   color: var(--color-text);
 }
-.settings-page .settings-sidebar > nav button.selected::before {
+.settings-page.settings-page .settings-sidebar > nav button.selected::before {
+  display: none;
+}
+/* The chevron is for the phone list only. */
+.settings-page .settings-sidebar .ui-list-item-trailing {
   display: none;
 }
 .settings-nav-empty {
   margin: 0;
-  padding: var(--space-2) var(--space-3);
-  color: var(--color-text-tertiary);
+  padding: var(--space-6) var(--space-3) 0;
+  color: var(--settings-group-label);
   font-size: var(--text-sm);
 }
-.settings-page .settings-body {
-  padding: var(--space-2) var(--space-8) var(--space-16) var(--space-6);
+
+/* Content panel */
+.settings-page.settings-page .settings-body {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  max-width: none;
+  padding: 0 clamp(var(--space-6), 5vw, var(--space-16)) var(--space-16);
+  overflow-y: auto;
+  background: var(--settings-content-bg);
 }
-.settings-content {
-  max-width: calc(680 * var(--px));
+.settings-page.settings-page .settings-top {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: auto;
+  min-height: calc(56 * var(--px));
+  margin: 0 calc(-1 * var(--space-4)) 0 0;
+  padding: 0;
+  border: 0;
+  background: linear-gradient(var(--settings-content-bg) 70%, transparent);
+}
+.settings-list-back {
+  display: none;
+}
+.settings-page .settings-content {
+  max-width: var(--settings-content-max);
+  margin: 0;
 }
 .settings-content > h2,
 .settings-content > section > h2,
-.settings-content .management-heading h2 {
-  margin: var(--space-4) 0 var(--space-2);
+.settings-content .management-heading h2,
+.settings-content .about-hero h2 {
+  margin: var(--space-2) 0 var(--space-1-5);
   color: var(--color-text);
-  font-size: var(--text-3xl);
-  font-weight: var(--weight-bold);
+  font-size: calc(27 * var(--px));
+  font-weight: var(--weight-semibold);
   letter-spacing: var(--tracking-display);
   line-height: var(--leading-tight);
 }
 .s-lead,
+.settings-content > p,
 .settings-content .management-heading p,
 .settings-content > section > p {
-  margin: 0 0 var(--space-8);
-  color: var(--color-text-secondary);
+  margin: 0 0 var(--space-2);
+  color: var(--settings-row-desc);
   font-size: var(--text-md);
   line-height: var(--leading-normal);
 }
-.s-group {
-  margin-bottom: var(--space-8);
+.settings-content .management-heading {
+  margin-bottom: var(--space-2);
+}
+.settings-content > .notice {
+  margin-top: var(--space-6);
+}
+
+/* Section label + card of rows */
+.s-group,
+.settings-content .s-group {
+  margin: 0;
+  padding-top: calc(28 * var(--px));
 }
 .s-group > header {
-  padding: 0 var(--space-1) var(--space-3);
+  padding: 0 var(--space-1) var(--space-2-5);
 }
-.s-group > header h3 {
-  color: var(--color-text-secondary);
+.s-group > header h3,
+.settings-content .management .s-group > header h3 {
+  margin: 0;
+  color: var(--settings-group-label);
   font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
+  font-weight: var(--weight-regular);
   letter-spacing: 0;
   text-transform: none;
 }
 .s-group > header p {
-  color: var(--color-text-tertiary);
+  margin: var(--space-1) 0 0;
+  color: var(--settings-row-desc);
   font-size: var(--text-sm);
 }
-/* Cards: white on white in light, a raised surface in dark, hairline inset dividers. */
 .s-card {
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  background: var(--color-surface);
-  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+  border: 1px solid var(--settings-card-border);
+  border-radius: var(--card-radius-lg);
+  background: var(--settings-card-bg);
+  box-shadow: var(--settings-card-shadow);
 }
+/* Dividers are inset by the row padding on both sides, so they never touch the card edge. */
 .s-card > * + * {
   border-top: 0;
-  background-image: linear-gradient(var(--color-border), var(--color-border));
-  background-position: right top;
+  background-image: linear-gradient(var(--settings-divider), var(--settings-divider));
+  background-position: center top;
   background-repeat: no-repeat;
-  background-size: calc(100% - var(--space-5)) 1px;
+  background-size: calc(100% - 2 * var(--row-pad-x)) 1px;
 }
-.s-row {
-  gap: var(--space-5);
+.s-row,
+.settings-content label.s-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
   min-height: calc(64 * var(--px));
-  padding: var(--space-4) var(--space-5);
+  margin: 0;
+  padding: var(--row-pad-y) var(--row-pad-x);
 }
 .s-row-copy {
+  display: grid;
+  flex: 1;
   gap: var(--space-0-5);
+  min-width: 0;
 }
 .s-row-copy > span {
+  overflow: hidden;
   color: var(--color-text);
   font-size: var(--text-md);
   font-weight: var(--weight-medium);
   letter-spacing: -0.005em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
+/* Descriptions wrap instead of truncating, so long hints (privacy, notifications) stay readable. */
 .s-row-copy > small {
-  color: var(--color-text-secondary);
-  font-size: var(--text-sm);
+  color: var(--settings-row-desc);
+  font-size: var(--text-base);
   line-height: var(--leading-snug);
 }
-.s-card > .s-toggle:hover {
+.s-row-control {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: var(--space-2);
+  max-width: 100%;
+}
+.s-row > .s-row-icon {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: calc(36 * var(--px));
+  height: calc(36 * var(--px));
+  border: 1px solid var(--settings-card-border);
+  border-radius: calc(10 * var(--px));
+  background: var(--settings-sidebar-bg);
+  color: var(--color-text);
+}
+.s-row-icon + .s-row-copy {
+  margin-left: calc(-1 * var(--space-1));
+}
+.s-empty {
+  color: var(--settings-row-desc);
+  font-size: var(--text-base);
+}
+.s-card > .s-toggle {
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .s-card > .s-toggle:hover {
+    background-color: var(--color-hover);
+  }
+}
+/* An inline form that opens under the row it belongs to. */
+.s-row-expand,
+.settings-content .s-row-expand.connection-form {
+  margin: 0;
+  padding: var(--space-1) var(--row-pad-x) var(--row-pad-y);
+  border: 0;
+  border-radius: 0;
+  background-color: transparent;
+  box-shadow: none;
+}
+.s-row-expand > .connection-form {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.platform-row[data-selected] {
   background-color: var(--color-hover);
+}
+.usage-row.s-row {
+  border: 0;
+  border-radius: 0;
+  background-color: transparent;
+}
+.usage-row progress {
+  width: calc(160 * var(--px));
+  flex-shrink: 0;
+}
+.s-card > .diagnostic-log {
+  max-height: calc(360 * var(--px));
+  margin: 0;
+  padding: var(--row-pad-y) var(--row-pad-x);
+  overflow: auto;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: var(--text-xs);
+}
+.s-row time {
+  color: var(--settings-row-desc);
+  font-size: var(--text-sm);
 }
 .s-footer {
   display: flex;
   justify-content: flex-start;
+  padding-top: calc(28 * var(--px));
 }
-/* Switch */
+.settings-content .security-note {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-6);
+  color: var(--settings-row-desc);
+  font-size: var(--text-sm);
+}
+/* Switch: the small pill toggle from the reference. */
 input.switch,
 .management-toggle input[type='checkbox'] {
-  width: calc(40 * var(--px));
-  height: calc(24 * var(--px));
+  width: calc(36 * var(--px));
+  height: calc(20 * var(--px));
   background: var(--color-active);
-  box-shadow: inset 0 0 0 1px var(--color-border);
+  box-shadow: inset 0 0 0 1px var(--color-border-strong);
+}
+input.switch::before,
+.management-toggle input[type='checkbox']::before {
+  top: calc(2 * var(--px));
+  left: calc(2 * var(--px));
+  width: calc(16 * var(--px));
+  height: calc(16 * var(--px));
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.2),
+    0 2px 6px rgb(0 0 0 / 0.12);
 }
 input.switch:checked,
 .management-toggle input[type='checkbox']:checked {
   box-shadow: none;
 }
-input.switch::before,
-.management-toggle input[type='checkbox']::before {
-  box-shadow:
-    0 1px 2px rgb(0 0 0 / 0.2),
-    0 2px 6px rgb(0 0 0 / 0.12);
+input.switch:checked::before,
+.management-toggle input[type='checkbox']:checked::before {
+  transform: translateX(calc(16 * var(--px)));
 }
 /* Segmented control: the pill track from the agent panel reference. */
 .segmented {
@@ -1245,7 +1468,6 @@ input[type='range'] {
     align-items: flex-end;
   }
   .composer textarea {
-    order: 0;
     flex: 1;
     min-height: calc(36 * var(--px));
     padding: calc(7 * var(--px)) var(--space-1);
@@ -1259,67 +1481,97 @@ input[type='range'] {
     width: calc(36 * var(--px));
     height: calc(36 * var(--px));
   }
-  /* Settings: search on top, then a sideways row of sections. */
-  .settings-sidebar {
+  /* Settings: the sidebar is the first screen; a section pushes its page with a back button. */
+  .settings-page.settings-page {
+    padding: 0;
+  }
+  .settings-frame {
+    border: 0;
+    border-radius: 0;
+  }
+  .settings-page.settings-page .settings-sidebar {
     width: 100%;
-    gap: var(--space-3);
-    padding: var(--space-1) var(--space-4) var(--space-3);
+    padding: var(--space-2) var(--space-4) calc(var(--space-8) + env(safe-area-inset-bottom));
+    overflow-y: auto;
+    border-right: 0;
   }
-  .settings-page .settings-sidebar > nav {
-    flex-direction: row;
-    gap: var(--space-1-5);
-    padding-inline: var(--space-3) var(--space-5);
-    overflow-x: auto;
-    overflow-y: hidden;
-    scrollbar-width: none;
-    scroll-snap-type: x proximity;
-    mask-image: linear-gradient(
-      to right,
-      transparent 0,
-      #000 0.7rem,
-      #000 calc(100% - 1.2rem),
-      transparent
-    );
-  }
-  .settings-page .settings-sidebar > nav::-webkit-scrollbar {
+  .settings-page[data-view='page'] .settings-sidebar,
+  .settings-page.settings-page[data-view='list'] .settings-body {
     display: none;
+  }
+  .settings-title {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: var(--space-1) var(--space-1) var(--space-4);
+    overflow: visible;
+    clip-path: none;
+    color: var(--color-text);
+    font-size: var(--text-3xl);
+    font-weight: var(--weight-semibold);
+    letter-spacing: var(--tracking-display);
+    white-space: normal;
+  }
+  .settings-page.settings-page .settings-sidebar > nav {
+    overflow: visible;
   }
   .settings-nav-group {
-    display: contents;
+    display: grid;
+    padding-top: var(--space-5);
   }
-  .settings-nav-label {
-    display: none;
+  .settings-page .settings-nav-label {
+    display: block;
   }
-  .settings-page .settings-sidebar > nav button {
-    width: auto;
-    min-height: calc(36 * var(--px));
-    flex-shrink: 0;
-    padding: 0 var(--space-4);
-    border-radius: var(--radius-full);
-    background: var(--color-active);
-    font-size: var(--text-sm);
-    scroll-snap-align: center;
+  .settings-page.settings-page .settings-sidebar > nav button {
+    min-height: calc(48 * var(--px));
   }
-  .settings-page .settings-sidebar > nav button svg {
-    display: none;
+  .settings-page .settings-sidebar .ui-list-item-trailing {
+    display: inline-flex;
   }
-  .settings-page .settings-sidebar > nav button.selected {
-    background: var(--color-text);
-    color: var(--color-bg);
+  .settings-page.settings-page .settings-body {
+    padding: 0 var(--space-4) calc(var(--space-12) + env(safe-area-inset-bottom));
   }
-  .settings-page .settings-body {
-    padding: var(--space-2) var(--space-4) calc(var(--space-12) + env(safe-area-inset-bottom));
+  .settings-page.settings-page .settings-top {
+    justify-content: space-between;
+    min-height: calc(52 * var(--px));
+    margin: 0 calc(-1 * var(--space-2)) 0 calc(-1 * var(--space-1));
+  }
+  .settings-list-back {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-0-5);
+    min-height: calc(40 * var(--px));
+    padding: 0 var(--space-2) 0 0;
+    border-radius: var(--radius-sm);
+    color: var(--color-text);
+    font-size: var(--text-md);
+    font-weight: var(--weight-medium);
   }
   .settings-content > h2,
   .settings-content > section > h2,
-  .settings-content .management-heading h2 {
-    margin-top: var(--space-2);
+  .settings-content .management-heading h2,
+  .settings-content .about-hero h2 {
+    margin-top: 0;
     font-size: var(--text-2xl);
   }
-  .s-lead,
-  .settings-content .management-heading p,
-  .settings-content > section > p {
-    margin-bottom: var(--space-6);
+  /* Rows with an icon stay rows; their controls drop under the text when they do not fit. */
+  .s-row:has(> .s-row-icon) {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .s-row:has(> .s-row-icon) > .s-row-control {
+    width: auto;
+    margin-left: auto;
+  }
+  .s-row-copy {
+    flex: 1 1 calc(160 * var(--px));
+  }
+  .s-row-icon + .s-row-copy {
+    flex-basis: calc(120 * var(--px));
+  }
+  .usage-row progress {
+    width: 100%;
   }
   .workspace-dialog,
   .small-dialog {

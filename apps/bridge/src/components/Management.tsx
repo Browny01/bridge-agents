@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { RefreshCw, Play, Pause, Trash2, Plus, Check, Shield, Terminal, Plug } from 'lucide-react';
-import { Button } from '@bridge/ui';
+import { RefreshCw, Play, Pause, Trash2, Plus, Check, Shield, Plug } from 'lucide-react';
+import { Badge, Button } from '@bridge/ui';
+import { Group } from './settings-ui';
 import { WorkspaceDialog } from './WorkspaceDialog';
 import { McpEditor } from './McpEditor';
 import { RoutineEditor } from './RoutineEditor';
@@ -592,39 +593,55 @@ export function Management({
       )}
       {section === 'usage' &&
         (data.available === false ? (
-          <p>Hermes does not report usage for this account/provider.</p>
+          <Group title="Provider usage">
+            <p className="s-row s-empty">Hermes does not report usage for this account/provider.</p>
+          </Group>
         ) : (
-          <>
-            <h3>{String(data.plan_name ?? 'Provider usage')}</h3>
+          <Group title={String(data.plan_name ?? 'Provider usage')}>
             {([data.plan_bar, data.topup_bar].filter(Boolean) as Row[]).map((r, i) => (
-              <div className="usage-row" key={i}>
-                <span>{String(r.kind)}</span>
-                <strong>
-                  {String(r.remaining_display ?? '')} remaining of {String(r.total_display ?? '')}
-                </strong>
-                <progress max={1} value={Number(r.fill_fraction ?? 0)} />
+              <div className="s-row usage-row" key={i}>
+                <div className="s-row-copy">
+                  <span>{String(r.kind)}</span>
+                  <small>
+                    {String(r.remaining_display ?? '')} remaining of {String(r.total_display ?? '')}
+                  </small>
+                </div>
+                <progress
+                  max={1}
+                  value={Number(r.fill_fraction ?? 0)}
+                  aria-label={`${String(r.kind)} remaining`}
+                />
               </div>
             ))}
-          </>
+          </Group>
         ))}
       {section === 'logs' && (
         <>
-          <p>
-            <Terminal size={15} /> Recent host diagnostics. Credentials are redacted before display.
-          </p>
-          <pre className="diagnostic-log">
-            {(Array.isArray(data.lines)
-              ? data.lines.map(String).join('\n')
-              : String(data.content ?? 'No log entries.')
-            ).replace(
-              /(bearer\s+|(?:api[_-]?key|token|password|secret)\s*[=:]\s*)[^\s,;]+/gi,
-              '$1[redacted]',
-            )}
-          </pre>
-          <p className="field-hint">
-            Connection state: {useBridge.getState().status}. Host logs can include prompts and file
-            paths; review before sharing.
-          </p>
+          <Group
+            title="Host log"
+            description="Recent host diagnostics. Credentials are redacted before display."
+          >
+            <pre className="diagnostic-log">
+              {(Array.isArray(data.lines)
+                ? data.lines.map(String).join('\n')
+                : String(data.content ?? 'No log entries.')
+              ).replace(
+                /(bearer\s+|(?:api[_-]?key|token|password|secret)\s*[=:]\s*)[^\s,;]+/gi,
+                '$1[redacted]',
+              )}
+            </pre>
+          </Group>
+          <Group title="Connection">
+            <div className="s-row">
+              <div className="s-row-copy">
+                <span>Connection state</span>
+                <small>Host logs can include prompts and file paths; review before sharing.</small>
+              </div>
+              <div className="s-row-control">
+                <Badge>{useBridge.getState().status}</Badge>
+              </div>
+            </div>
+          </Group>
         </>
       )}
     </section>

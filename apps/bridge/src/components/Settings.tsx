@@ -1,5 +1,5 @@
 import { useShallow } from 'zustand/react/shallow';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useActivity } from '../lib/activity';
 import { Management } from './Management';
 import { Connections } from './Connections';
@@ -10,7 +10,10 @@ import { isMac } from '../lib/platform';
 import { notifyPermission } from '../lib/notify';
 import {
   Activity,
+  ArrowLeft,
   Brain,
+  ChevronLeft,
+  ChevronRight,
   Clock3,
   Gauge,
   ScrollText,
@@ -30,24 +33,28 @@ import { BridgeMark } from './Brand';
 import { usePeers } from '../lib/peers';
 import { Group, Kbd, Row, Segmented, Slider, Swatch, Toggle } from './settings-ui';
 
-/** Settings navigation. The optional fourth entry holds extra words the sidebar search matches. */
+/**
+ * Settings navigation, grouped like a system settings window. The optional fourth entry holds
+ * extra words the sidebar search matches.
+ */
 const sections: { heading: string; items: [string, string, LucideIcon, string?][] }[] = [
   {
-    heading: 'General',
+    heading: 'Personal',
     items: [
-      ['connections', 'Connections', Server, 'hermes gateway platform host connect'],
+      ['account', 'Bridge Account', ShieldCheck, 'sync sign in login profile devices'],
       [
         'appearance',
         'Appearance',
         Palette,
         'theme dark light system accent colour color font size width bubbles chat notifications motion',
       ],
-      ['account', 'Bridge Account', ShieldCheck, 'sync sign in login profile'],
+      ['shortcuts', 'Shortcuts', Keyboard, 'keyboard keys hotkeys'],
     ],
   },
   {
-    heading: 'Agent',
+    heading: 'Agents',
     items: [
+      ['connections', 'Connections', Server, 'hermes gateway platform host connect'],
       ['capabilities', 'Skills & tools', Sparkles, 'toolsets abilities'],
       ['mcp', 'MCP servers', Plug, 'plugins integrations'],
       ['memory', 'Memory', Brain, 'remember notes'],
@@ -55,12 +62,11 @@ const sections: { heading: string; items: [string, string, LucideIcon, string?][
     ],
   },
   {
-    heading: 'System',
+    heading: 'Workspace',
     items: [
       ['usage', 'Usage', Gauge, 'plan billing credits limits'],
-      ['logs', 'Diagnostics', ScrollText, 'logs debug'],
       ['activity', 'Activity', Activity, 'events alerts'],
-      ['shortcuts', 'Shortcuts', Keyboard, 'keyboard keys hotkeys'],
+      ['logs', 'Diagnostics', ScrollText, 'logs debug'],
       ['about', 'About Bridge', CircleHelp, 'version update privacy'],
     ],
   },
@@ -115,7 +121,7 @@ function Appearance() {
     (s.theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
   return (
     <>
-      <h2>Appearance & behavior</h2>
+      <h2>Appearance</h2>
       <p className="s-lead">Choose how Bridge looks and feels on this device.</p>
       <Group title="Theme">
         <div className="theme-grid">
@@ -323,9 +329,9 @@ function Shortcuts() {
   ];
   return (
     <>
-      <h2>Keyboard shortcuts</h2>
+      <h2>Shortcuts</h2>
       <p className="s-lead">Move around Bridge without leaving the keyboard.</p>
-      <Group>
+      <Group title="Keyboard">
         {rows.map(([label, keys]) => (
           <Row key={label} title={label}>
             <span className="keys">
@@ -340,47 +346,144 @@ function Shortcuts() {
   );
 }
 
+function ActivitySection() {
+  const activity = useActivity((state) => state.items);
+  return (
+    <>
+      <h2>Activity</h2>
+      <p className="s-lead">
+        Recent events from this connection. Approval requests remain in their conversations.
+      </p>
+      <Group title="Recent events">
+        {activity.map((item) => (
+          <Row key={item.id} title={item.title}>
+            <time>{new Date(item.at).toLocaleTimeString()}</time>
+          </Row>
+        ))}
+        {!activity.length && <p className="s-row s-empty">No recent events.</p>}
+      </Group>
+    </>
+  );
+}
+
+function About() {
+  return (
+    <>
+      <div className="about-hero">
+        <BridgeMark />
+        <div>
+          <h2>About Bridge</h2>
+          <p>An independent, open-source workspace for your AI agents.</p>
+        </div>
+      </div>
+      <DesktopUpdate />
+      <Group title="Support">
+        <Row
+          title="Hermes chat & Agent Screen"
+          hint="Management features depend on the connected Hermes version."
+        >
+          <Badge tone="success">Supported</Badge>
+        </Row>
+        <Row title="Voice & native mobile extras" hint="Planned for a later release.">
+          <Badge>Later</Badge>
+        </Row>
+      </Group>
+      <Group title="Privacy">
+        <Row
+          title="No telemetry"
+          hint="Conversations stay on your Hermes gateway. Optional Bridge Accounts can sync your appearance preferences."
+        >
+          <ShieldCheck size={18} aria-hidden="true" />
+        </Row>
+      </Group>
+    </>
+  );
+}
+
+/** Esc closes Settings unless a field, dialog or menu should handle the key itself. */
+function closesOnEscape(e: KeyboardEvent<HTMLElement>) {
+  if (e.key !== 'Escape' || e.defaultPrevented) return false;
+  const target = e.target as HTMLElement;
+  if (target.closest('[role="dialog"], [role="menu"], [role="listbox"]')) return false;
+  if (target.isContentEditable) return false;
+  const field = target.closest('input, textarea, select') as HTMLInputElement | null;
+  // The settings search clears itself first (and prevents default); empty, Esc leaves Settings.
+  return !field || (field.type === 'search' && !field.value);
+}
+
 export function Settings() {
   const s = useBridge(
-    useShallow((state) => {
-      const { conversations, ...rest } = state;
-      void conversations;
-      return rest;
-    }),
+    useShallow((state) => ({
+      settings: state.settings,
+      settingsSection: state.settingsSection,
+      settingsList: state.settingsList,
+      profile: state.profile,
+    })),
   );
   const tab = s.settingsSection ?? 'connections';
-  const setTab = (tab: string) => useBridge.setState({ settingsSection: tab });
-  const activity = useActivity((state) => state.items);
+  const back = useRef<HTMLButtonElement>(null);
   const nav = useRef<HTMLElement>(null);
+  const pushed = useRef(false);
   const [query, setQuery] = useState('');
   const visible = filterSections(query);
+  const setTab = (tab: string) => {
+    pushed.current = true;
+    useBridge.setState({ settingsSection: tab, settingsList: false });
+  };
+  const showList = () => {
+    pushed.current = true;
+    useBridge.setState({ settingsList: true });
+  };
+  const close = () => {
+    useBridge.setState({ settings: false });
+    // Return keyboard users to the conversation instead of <body> (desktop only: no soft keyboard).
+    if (matchMedia('(min-width: 760px)').matches)
+      requestAnimationFrame(() =>
+        document.querySelector<HTMLElement>('.composer textarea, .sidebar-bottom button')?.focus(),
+      );
+  };
   useEffect(() => {
-    // On phones the section list scrolls sideways; keep the active pill in view.
-    nav.current
-      ?.querySelector('[aria-current="page"]')
-      ?.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
-  }, [tab, s.settings]);
+    // Phones swap between the section list and a section page. Move focus with the view, since
+    // the control that was pressed is hidden by the swap (focus() on a hidden element is a no-op,
+    // so on desktop focus stays where it is).
+    if (!pushed.current) return;
+    pushed.current = false;
+    if (s.settingsList) nav.current?.querySelector<HTMLElement>('[aria-current="page"]')?.focus();
+    else back.current?.focus();
+  }, [s.settingsList, tab]);
   if (!s.settings) return null;
   return (
-    <section className="settings-page" aria-label="Settings page">
-      <header className="settings-top" data-tauri-drag-region>
-        <h1>Settings</h1>
-        <IconButton label="Close settings" onClick={() => useBridge.setState({ settings: false })}>
-          <X size={18} />
-        </IconButton>
-      </header>
-      <p className="sr-only">Manage agent connections, appearance, and Bridge information.</p>
-      <div className="settings-layout">
+    <section
+      className="settings-page"
+      aria-label="Settings page"
+      data-view={s.settingsList ? 'list' : 'page'}
+      onKeyDown={(e) => {
+        if (!closesOnEscape(e)) return;
+        e.preventDefault();
+        close();
+      }}
+    >
+      <div className="settings-frame">
         <div className="settings-sidebar">
+          <div className="settings-sidebar-top" data-tauri-drag-region>
+            <button type="button" className="settings-back-app" onClick={close}>
+              <ArrowLeft size={16} aria-hidden="true" />
+              Back to app
+            </button>
+          </div>
+          <h1 className="settings-title">Settings</h1>
           <SearchField
             className="settings-search"
             label="Search settings"
-            placeholder="Search settings…"
+            placeholder="Search settings..."
             value={query}
             onValueChange={setQuery}
             onKeyDown={(e) => {
               const first = visible[0]?.items[0];
-              if (e.key === 'Enter' && first) setTab(first[0]);
+              if (e.key !== 'Enter' || !first) return;
+              // Focus moves to the page's back button on phones; stop this Enter from pressing it.
+              e.preventDefault();
+              setTab(first[0]);
             }}
           />
           <nav aria-label="Settings" ref={nav}>
@@ -392,7 +495,8 @@ export function Settings() {
                     key={key}
                     selected={tab === key}
                     aria-current={tab === key ? 'page' : undefined}
-                    icon={<Icon size={18} />}
+                    icon={<Icon size={18} strokeWidth={1.5} aria-hidden="true" />}
+                    trailing={<ChevronRight size={16} aria-hidden="true" />}
                     onClick={() => setTab(key)}
                   >
                     {label}
@@ -408,6 +512,21 @@ export function Settings() {
           </nav>
         </div>
         <div className="settings-body">
+          <header className="settings-top" data-tauri-drag-region>
+            <button
+              ref={back}
+              type="button"
+              className="settings-list-back"
+              aria-label="All settings"
+              onClick={showList}
+            >
+              <ChevronLeft size={20} aria-hidden="true" />
+              Settings
+            </button>
+            <IconButton label="Close settings" onClick={close}>
+              <X size={18} />
+            </IconButton>
+          </header>
           <div className="settings-content" key={tab}>
             {tab === 'connections' ? (
               <Connections />
@@ -418,50 +537,11 @@ export function Settings() {
             ) : tab === 'shortcuts' ? (
               <Shortcuts />
             ) : tab === 'activity' ? (
-              <section>
-                <h2>Agent activity</h2>
-                <p className="s-lead">
-                  Recent events from this connection. Approval requests remain in their
-                  conversations.
-                </p>
-                {activity.map((item) => (
-                  <div className="management-row" key={item.id}>
-                    <time>{new Date(item.at).toLocaleTimeString()}</time>
-                    <strong>{item.title}</strong>
-                  </div>
-                ))}
-                {!activity.length && <p className="muted">No recent events.</p>}
-              </section>
-            ) : tab !== 'about' ? (
-              <Management key={`${s.profile}:${tab}`} section={tab} />
+              <ActivitySection />
+            ) : tab === 'about' ? (
+              <About />
             ) : (
-              <>
-                <div className="about-hero">
-                  <BridgeMark />
-                  <div>
-                    <h2>Bridge</h2>
-                    <p>An independent, open-source workspace for your AI agents.</p>
-                  </div>
-                </div>
-                <DesktopUpdate />
-                <Group>
-                  <Row
-                    title="Hermes chat & Agent Screen"
-                    hint="Management features depend on the connected Hermes version."
-                  >
-                    <Badge tone="success">Supported</Badge>
-                  </Row>
-                  <Row title="Voice & native mobile extras" hint="Planned for a later release.">
-                    <Badge>Later</Badge>
-                  </Row>
-                  <Row
-                    title="Privacy"
-                    hint="No telemetry. Conversations stay on your Hermes gateway. Optional Bridge Accounts can sync your appearance preferences."
-                  >
-                    <ShieldCheck size={18} />
-                  </Row>
-                </Group>
-              </>
+              <Management key={`${s.profile}:${tab}`} section={tab} />
             )}
           </div>
         </div>

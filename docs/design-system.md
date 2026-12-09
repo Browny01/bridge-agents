@@ -102,19 +102,56 @@ Settings rows built with `settings-ui.tsx` (`Group`, `Row`, `Toggle`, `Segmented
 `.s-group`, `.s-card`, `.s-row` classes; `redesign.css` gives them the same look as `Section`,
 `Card inset` and `Row`, so both can be mixed.
 
+## Settings
+
+Settings is its own full surface, modelled on a system settings window. While it is open the agent
+list is hidden; "Back to app", the close button and Esc (outside a field) return to the chat.
+
+```
+┌ frame: 1px --settings-frame-border, --settings-frame-radius (20) ──────────────────────────┐
+│ sidebar (--settings-sidebar-w 272, --settings-sidebar-bg)  │ content (--settings-content-bg) │
+│ ← Back to app                                               │  Title (27 / semibold)          │
+│ [ Search settings... ]  (--settings-search-h 44)           │  one-line grey lead             │
+│ Personal ← group label (sm, --settings-group-label)        │  Section label (sm, grey)       │
+│ ▢ Bridge Account   ← item 40 high, radius 10               │ ┌ card (--card-radius-lg 16) ┐  │
+│ ▣ Appearance       ← active: --settings-nav-active pill    │ │ Title            [control] │  │
+│ Agents · Workspace                                          │ │ description      ────────── │  │
+└─────────────────────────────────────────────────────────────┴─────────────────────────────────┘
+```
+
+- **Nav** — groups `Personal` (Account, Appearance, Shortcuts), `Agents` (Connections, Skills &
+  tools, MCP servers, Memory, Routines & tasks), `Workspace` (Usage, Activity, Diagnostics, About).
+  Icons are 18px outline at 1.5 stroke. The active item is a filled grey pill with near-black text,
+  never the accent colour. The search filters by label, group and keywords; Enter opens the first
+  match; clearing it (button or Esc) keeps focus in the field.
+- **Page** — `h2` title, optional `.s-lead`, then `Group`s: a section label above one `.s-card`
+  holding `Row`s. Rows pad `--row-pad-y`/`--row-pad-x` (18/20); dividers (`--settings-divider`) are
+  inset by the row padding on both sides so they never touch the card edge. Title `md/medium`,
+  description `base/--settings-row-desc` (wraps rather than truncating), control right-aligned.
+- **Rows with an icon** (`.s-row-icon`, 36px rounded tile) list connections and platforms: name,
+  one-line description, then a status `Badge`/`platform-badge` and a `Connect` button. Forms open
+  inline under their row (`.s-row-expand`) instead of in a separate card.
+- **Toggles** — the small 36×20 pill switch (`input.switch`); on uses the accent.
+- **Phones (< 760px)** — the frame drops its border; the sidebar is the first screen (big "Settings"
+  title, chevrons on items). Choosing a section pushes its page with an "All settings" back button;
+  focus follows the swap. Code that deep-links to a section sets `settingsList: false`.
+- **Dark mode** — the sidebar sits one step lighter than the content (`#161618` on `#111113`),
+  borders are 7–8% white hairlines, and every grey above meets WCAG AA on its own fill.
+
 ## Patterns
 
-- **Grouped settings card** — `Section` label, then a `Card inset` of `Row`s. Dividers are inset to
-  the text column (they start where the row text starts).
-- **Settings sidebar** — `SearchField` on top, sentence-case group labels, `ListItem`s. The search
-  filters the existing sections by label, group and keywords; Enter opens the first match.
+- **Grouped settings card** — see [Settings](#settings): a section label, then a card of `Row`s with
+  inset dividers. `Section` + `Card inset` + `Row` from `@bridge/ui` give the same look elsewhere.
+- **Links** — `--color-link` (`#1a6f96` light, `#5fb6dc` dark) is ≥ 4.5:1 on the page and on both
+  bubble fills; a coloured accent replaces it. `design.spec.ts` checks chat links in both themes.
 - **Message bubbles** — own messages: `--color-bubble-own`, radius `xl` with a small `xs` tail
   corner. Assistant replies are flat by default; with "Message bubbles" on they become soft cards.
 - **Quotes and reply chips** — 2px left bar, secondary text.
 - **Tool activity** — bordered chip with name, status `Badge`, and an expandable detail card.
 - **Decision cards** (approvals, questions) — `surface`, `radius-xl`, `shadow-md`.
 - **Composer** — desktop: a card with the text on top and controls in a row below (attach menu left,
-  mic/send right, round send button). Phones: a single pill.
+  mic/send right, round send button). Phones: a single pill. DOM order is the Tab order: message,
+  then attach/tools, then send; nothing uses a positive `tabindex`.
 - **Overlays** — menus and dialogs on `surface`, `border`, `shadow-lg`; overlay `--color-overlay`
   with a light blur; tooltips invert (text colour background).
 

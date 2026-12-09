@@ -100,6 +100,8 @@ interface BridgeState {
   view: 'chat' | 'computer' | 'agents';
   settings: boolean;
   settingsSection: string;
+  /** Phones show Settings as a section list first; false once a section page is pushed. */
+  settingsList: boolean;
   sidebar: boolean;
   search: string;
   theme: 'dark' | 'light' | 'system';
@@ -287,6 +289,7 @@ export const useBridge = create<BridgeState>((set, get) => ({
   view: 'chat',
   settings: false,
   settingsSection: 'connections',
+  settingsList: true,
   sidebar: matchMedia('(min-width: 760px)').matches,
   search: '',
   theme:

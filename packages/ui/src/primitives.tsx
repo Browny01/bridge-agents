@@ -1,6 +1,7 @@
 import {
   forwardRef,
   useId,
+  useRef,
   type ButtonHTMLAttributes,
   type HTMLAttributes,
   type InputHTMLAttributes,
@@ -246,10 +247,17 @@ export function SearchField({
   /** Accessible name of the input. */
   label: string;
 }) {
+  const input = useRef<HTMLInputElement>(null);
+  /** Clearing never strands focus on <body>: the clear button unmounts, so focus the field. */
+  const clear = () => {
+    onValueChange('');
+    input.current?.focus();
+  };
   return (
     <div className={cn('ui-search', className)}>
       <SearchGlyph />
       <input
+        ref={input}
         type="search"
         aria-label={label}
         value={value}
@@ -258,7 +266,7 @@ export function SearchField({
         onKeyDown={(e) => {
           if (e.key === 'Escape' && value) {
             e.preventDefault();
-            onValueChange('');
+            clear();
             return;
           }
           onKeyDown?.(e);
@@ -269,7 +277,7 @@ export function SearchField({
           type="button"
           className="ui-search-clear"
           aria-label={`Clear ${label.toLowerCase()}`}
-          onClick={() => onValueChange('')}
+          onClick={clear}
         >
           <ClearGlyph />
         </button>

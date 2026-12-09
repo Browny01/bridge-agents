@@ -634,7 +634,16 @@ export function Chat() {
             </h1>
             <p>{connected ? 'Start a conversation.' : 'Connect your agents to get started.'}</p>
             {!connected && (
-              <Button variant="primary" onClick={() => useBridge.setState({ settings: true })}>
+              <Button
+                variant="primary"
+                onClick={() =>
+                  useBridge.setState({
+                    settings: true,
+                    settingsSection: 'connections',
+                    settingsList: false,
+                  })
+                }
+              >
                 Connect your first agent
               </Button>
             )}
@@ -962,40 +971,7 @@ function Composer({ running }: { running: boolean }) {
           </ul>
         )}
         <div className="composer-row">
-          <Dropdown.Root>
-            <Dropdown.Trigger asChild>
-              <button type="button" className="composer-plus" aria-label="Message options">
-                <Plus size={24} strokeWidth={1.5} />
-              </button>
-            </Dropdown.Trigger>
-            <Dropdown.Portal>
-              <Dropdown.Content
-                className="dropdown-content"
-                side="top"
-                align="start"
-                sideOffset={6}
-              >
-                <Dropdown.Item disabled={!canAttach} onSelect={() => input.current?.click()}>
-                  <Paperclip size={16} />
-                  Attach files or images
-                </Dropdown.Item>
-                <Dropdown.Item onSelect={() => setModelOpen(true)}>
-                  <SlidersHorizontal size={16} />
-                  Choose model
-                </Dropdown.Item>
-              </Dropdown.Content>
-            </Dropdown.Portal>
-          </Dropdown.Root>
-          <input
-            ref={input}
-            type="file"
-            multiple
-            className="sr-only"
-            onChange={(e) => {
-              addFiles(Array.from(e.target.files ?? []));
-              e.target.value = '';
-            }}
-          />
+          {/* DOM order is the Tab order: message, then attach/tools, then send. */}
           <textarea
             ref={ref}
             aria-label="Message your agent"
@@ -1042,6 +1018,42 @@ function Composer({ running }: { running: boolean }) {
                 e.preventDefault();
                 void submit();
               }
+            }}
+          />
+          <Dropdown.Root>
+            <Dropdown.Trigger asChild>
+              <button type="button" className="composer-plus" aria-label="Message options">
+                <Plus size={24} strokeWidth={1.5} />
+              </button>
+            </Dropdown.Trigger>
+            <Dropdown.Portal>
+              <Dropdown.Content
+                className="dropdown-content"
+                side="top"
+                align="start"
+                sideOffset={6}
+              >
+                <Dropdown.Item disabled={!canAttach} onSelect={() => input.current?.click()}>
+                  <Paperclip size={16} />
+                  Attach files or images
+                </Dropdown.Item>
+                <Dropdown.Item onSelect={() => setModelOpen(true)}>
+                  <SlidersHorizontal size={16} />
+                  Choose model
+                </Dropdown.Item>
+              </Dropdown.Content>
+            </Dropdown.Portal>
+          </Dropdown.Root>
+          <input
+            ref={input}
+            type="file"
+            multiple
+            className="sr-only"
+            tabIndex={-1}
+            aria-hidden="true"
+            onChange={(e) => {
+              addFiles(Array.from(e.target.files ?? []));
+              e.target.value = '';
             }}
           />
           {running && (

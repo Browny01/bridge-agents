@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
-import { Button } from '@bridge/ui';
+import { Group, Row } from './settings-ui';
+import { Badge, Button } from '@bridge/ui';
 import {
   accountEmailStatus,
   verifyAccountEmail,
@@ -205,9 +206,15 @@ export function AccountSettings() {
   return (
     <>
       <h2>Bridge Account</h2>
-      <p>Use an optional account to sync appearance and chat preferences between devices.</p>
+      <p className="s-lead">
+        Use an optional account to sync appearance and chat preferences between devices.
+      </p>
       {!accountSupported ? (
-        <p>Open the native Bridge app to use an account.</p>
+        <Group title="Account">
+          <Row title="Sign in" hint="Open the native Bridge app to use an account.">
+            <Badge>Desktop app</Badge>
+          </Row>
+        </Group>
       ) : emailMode ? (
         <form className="connection-form" onSubmit={(e) => void submitEmail(e)}>
           <h3>{emailMode === 'verify' ? 'Verify your account email' : 'Reset your password'}</h3>
@@ -292,151 +299,161 @@ export function AccountSettings() {
         </form>
       ) : account.origin ? (
         <>
-          <p>Appearance sync is enabled on {account.origin}.</p>
-          <Button disabled={busy} onClick={() => void createPairing()}>
-            Pair another device
-          </Button>
-          {pairing && (
-            <div className="connection-form">
-              <img
-                src={pairing.image}
-                width={240}
-                height={240}
-                alt="Bridge account pairing QR code"
-              />
-              <p>Single use. Expires at {new Date(pairing.expires).toLocaleTimeString()}.</p>
-              <Button
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(pairing.code);
-                  } catch {
-                    setError(
-                      'Could not copy the pairing code. Upload a photo of the QR code on the other device.',
-                    );
-                  }
-                }}
-              >
-                Copy pairing code
+          <Group title="Sync">
+            <Row title="Appearance sync" hint={`Enabled on ${account.origin}.`}>
+              <Button disabled={busy} onClick={() => void createPairing()}>
+                Pair another device
               </Button>
-            </div>
-          )}
-          <h3>Account security</h3>
-          {verified ? (
-            <p>Email verified</p>
-          ) : (
-            <Button variant="ghost" disabled={busy} onClick={() => openEmail('verify')}>
-              Verify account email
-            </Button>
-          )}
-          <h3>Signed-in devices</h3>
-          <p>Revoke account access for devices you no longer use.</p>
-          <Button variant="ghost" disabled={busy} onClick={() => void manageDevices()}>
-            {devices ? 'Refresh devices' : 'Show devices'}
-          </Button>
-          {devices?.map((device) => (
-            <div className="saved-connection" key={device.id}>
-              <span>
-                <strong>{device.name}</strong>
-                <small>
-                  {device.current
-                    ? 'This device'
-                    : 'Expires ' + new Date(device.expires).toLocaleDateString()}
-                </small>
-              </span>
-              {!device.current && (
+            </Row>
+            {pairing && (
+              <div className="s-row-expand connection-form">
+                <img
+                  src={pairing.image}
+                  width={240}
+                  height={240}
+                  alt="Bridge account pairing QR code"
+                />
+                <p>Single use. Expires at {new Date(pairing.expires).toLocaleTimeString()}.</p>
                 <Button
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() => void manageDevices(device.id)}
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(pairing.code);
+                    } catch {
+                      setError(
+                        'Could not copy the pairing code. Upload a photo of the QR code on the other device.',
+                      );
+                    }
+                  }}
                 >
-                  Revoke access
+                  Copy pairing code
+                </Button>
+              </div>
+            )}
+          </Group>
+          <Group title="Account security">
+            <Row title="Account email" hint={verified ? 'Email verified' : 'Not verified yet.'}>
+              {verified ? (
+                <Badge tone="success">Verified</Badge>
+              ) : (
+                <Button variant="ghost" disabled={busy} onClick={() => openEmail('verify')}>
+                  Verify account email
                 </Button>
               )}
-            </div>
-          ))}
-          <h3>Shared gateways</h3>
-          <p>
-            Share a gateway address with your other devices. Enter its session token separately when
-            adding it there.
-          </p>
-          {account.hosts.map((host) => (
-            <div className="saved-connection" key={host.origin}>
-              <span>
-                <strong>{host.name}</strong>
-                <small>{host.origin}</small>
-              </span>
+            </Row>
+          </Group>
+          <Group title="Signed-in devices">
+            <Row title="Devices" hint="Revoke account access for devices you no longer use.">
+              <Button variant="ghost" disabled={busy} onClick={() => void manageDevices()}>
+                {devices ? 'Refresh devices' : 'Show devices'}
+              </Button>
+            </Row>
+            {devices?.map((device) => (
+              <Row
+                key={device.id}
+                title={device.name}
+                hint={
+                  device.current
+                    ? 'This device'
+                    : 'Expires ' + new Date(device.expires).toLocaleDateString()
+                }
+              >
+                {!device.current && (
+                  <Button
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => void manageDevices(device.id)}
+                  >
+                    Revoke access
+                  </Button>
+                )}
+              </Row>
+            ))}
+          </Group>
+          <Group
+            title="Shared gateways"
+            description="Share a gateway address with your other devices. Enter its session token separately when adding it there."
+          >
+            {account.hosts.map((host) => (
+              <Row key={host.origin} title={host.name} hint={host.origin}>
+                <Button
+                  variant="ghost"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(host.origin);
+                    } catch {
+                      setError('Could not copy the gateway origin.');
+                    }
+                  }}
+                >
+                  Copy address
+                </Button>
+                <Button
+                  variant="ghost"
+                  onClick={() =>
+                    useAccount.setState({
+                      hosts: account.hosts.filter((item) => item.origin !== host.origin),
+                    })
+                  }
+                >
+                  Stop sharing
+                </Button>
+              </Row>
+            ))}
+            {!!shareable.length && account.hosts.length < 8 ? (
+              <div className="s-row-expand connection-form">
+                <label>
+                  Gateway to share
+                  <select value={shareOrigin} onChange={(e) => setShareOrigin(e.target.value)}>
+                    <option value="">Choose a gateway</option>
+                    {shareable.map((c) => (
+                      <option key={c.id} value={c.url}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <Button
+                  disabled={!shareOrigin}
+                  onClick={() => {
+                    const choice = shareable.find((c) => c.url === shareOrigin);
+                    if (!choice) return;
+                    useAccount.setState({
+                      hosts: [
+                        ...account.hosts,
+                        { origin: choice.url, name: choice.name.slice(0, 80) },
+                      ],
+                    });
+                    setShareOrigin('');
+                  }}
+                >
+                  Share gateway address
+                </Button>
+              </div>
+            ) : (
+              !account.hosts.length && <p className="s-row s-empty">No shared gateways yet.</p>
+            )}
+          </Group>
+          <Group title="Session">
+            <Row title="Sign out on this device">
               <Button
-                variant="ghost"
+                disabled={busy}
                 onClick={async () => {
+                  setBusy(true);
                   try {
-                    await navigator.clipboard.writeText(host.origin);
-                  } catch {
-                    setError('Could not copy the gateway origin.');
+                    await leaveAccount();
+                    setPairing(undefined);
+                    setDevices(undefined);
+                  } catch (err) {
+                    setError(String(err));
+                  } finally {
+                    setBusy(false);
                   }
                 }}
               >
-                Copy address
+                Sign out
               </Button>
-              <Button
-                variant="ghost"
-                onClick={() =>
-                  useAccount.setState({
-                    hosts: account.hosts.filter((item) => item.origin !== host.origin),
-                  })
-                }
-              >
-                Stop sharing
-              </Button>
-            </div>
-          ))}
-          {!!shareable.length && account.hosts.length < 8 && (
-            <div className="connection-form">
-              <label>
-                Gateway to share
-                <select value={shareOrigin} onChange={(e) => setShareOrigin(e.target.value)}>
-                  <option value="">Choose a gateway</option>
-                  {shareable.map((c) => (
-                    <option key={c.id} value={c.url}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <Button
-                disabled={!shareOrigin}
-                onClick={() => {
-                  const choice = shareable.find((c) => c.url === shareOrigin);
-                  if (!choice) return;
-                  useAccount.setState({
-                    hosts: [
-                      ...account.hosts,
-                      { origin: choice.url, name: choice.name.slice(0, 80) },
-                    ],
-                  });
-                  setShareOrigin('');
-                }}
-              >
-                Share gateway address
-              </Button>
-            </div>
-          )}
-          <Button
-            disabled={busy}
-            onClick={async () => {
-              setBusy(true);
-              try {
-                await leaveAccount();
-                setPairing(undefined);
-                setDevices(undefined);
-              } catch (err) {
-                setError(String(err));
-              } finally {
-                setBusy(false);
-              }
-            }}
-          >
-            Sign out on this device
-          </Button>
+            </Row>
+          </Group>
         </>
       ) : (
         <form className="connection-form" onSubmit={(e) => void submit(e)}>

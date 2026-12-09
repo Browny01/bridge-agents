@@ -116,7 +116,11 @@ export function NewAgent({ onClose }: { onClose: () => void }) {
                 variant="primary"
                 onClick={() => {
                   onClose();
-                  useBridge.setState({ settings: true, settingsSection: 'connections' });
+                  useBridge.setState({
+                    settings: true,
+                    settingsSection: 'connections',
+                    settingsList: false,
+                  });
                 }}
               >
                 {status === 'connected' ? 'Connect another platform' : 'Connect a platform'}

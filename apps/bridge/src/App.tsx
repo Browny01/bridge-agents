@@ -160,8 +160,15 @@ export default function App() {
   const bot = s.profiles.find((p) => p.id === s.profile);
   const connection = s.connections.find((c) => c.id === s.connectionId);
   const report = (e: unknown) => useBridge.setState({ error: String(e) });
+  // Settings is a full surface with its own sidebar, so the agent list steps aside while it is open.
+  const agentList = s.sidebar && !s.settings;
+  // Opening Settings starts on the section list on phones; desktop shows list and page together.
   const settings = () =>
-    useBridge.setState({ settings: true, ...(innerWidth < 760 ? { sidebar: false } : {}) });
+    useBridge.setState({
+      settings: true,
+      settingsList: true,
+      ...(innerWidth < 760 ? { sidebar: false } : {}),
+    });
 
   useEffect(() => {
     const mq = matchMedia('(prefers-color-scheme: dark)');
@@ -186,7 +193,7 @@ export default function App() {
       }
       if (e.key === ',') {
         e.preventDefault();
-        useBridge.setState({ settings: true });
+        useBridge.setState({ settings: true, settingsList: true });
       }
       if (e.key === 'b') {
         e.preventDefault();
@@ -258,14 +265,14 @@ export default function App() {
         }
       >
         <div
-          className={`app-shell ${s.sidebar ? 'sidebar-open' : 'sidebar-closed'} ${inspector ? 'inspector-open' : ''}`}
+          className={`app-shell ${agentList ? 'sidebar-open' : 'sidebar-closed'} ${inspector ? 'inspector-open' : ''} ${s.settings ? 'settings-open' : ''}`}
         >
           <aside
             className="sidebar"
             aria-label="Agents"
-            data-open={s.sidebar}
-            aria-hidden={!s.sidebar}
-            inert={!s.sidebar}
+            data-open={agentList}
+            aria-hidden={!agentList}
+            inert={!agentList}
           >
             <div className="sidebar-inner">
               <div className="sidebar-toolbar" data-tauri-drag-region>
@@ -361,9 +368,9 @@ export default function App() {
           <button
             className="sidebar-scrim"
             aria-label="Close navigation"
-            data-open={s.sidebar}
-            tabIndex={s.sidebar ? 0 : -1}
-            aria-hidden={!s.sidebar}
+            data-open={agentList}
+            tabIndex={agentList ? 0 : -1}
+            aria-hidden={!agentList}
             onClick={() => useBridge.setState({ sidebar: false })}
           />
           <main className="main-workspace">
@@ -447,7 +454,11 @@ export default function App() {
                 <div className="activity-alert" role="status">
                   <button
                     onClick={() =>
-                      useBridge.setState({ settings: true, settingsSection: 'activity' })
+                      useBridge.setState({
+                        settings: true,
+                        settingsSection: 'activity',
+                        settingsList: false,
+                      })
                     }
                   >
                     {latestActivity.title}
