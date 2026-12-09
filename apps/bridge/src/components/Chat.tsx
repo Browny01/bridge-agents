@@ -604,6 +604,12 @@ export function Chat() {
                   ref={virtualizer.measureElement}
                   className="virtual-message"
                   data-last={item.index === rows.length - 1 || undefined}
+                  data-grouped={
+                    (item.index > 0 &&
+                      rows[item.index - 1].role === rows[item.index].role &&
+                      rows[item.index].role !== 'tool') ||
+                    undefined
+                  }
                   style={{ transform: `translateY(${item.start}px)` }}
                 >
                   <Message message={rows[item.index]} fresh={seen.fresh.has(rows[item.index].id)} />

@@ -26,6 +26,7 @@
   --color-surface-sunken: #0b0b0d;
   --color-hover: #1c1c1f;
   --color-active: #27272b;
+  --color-segment-on: #3a3a3f;
   --color-overlay: rgb(0 0 0 / 0.56);
   --color-border: rgb(255 255 255 / 0.075);
   --color-border-strong: rgb(255 255 255 / 0.13);
@@ -129,6 +130,7 @@
   --color-surface-sunken: #f7f7f8;
   --color-hover: #f1f1f2;
   --color-active: #ebebed;
+  --color-segment-on: #ffffff;
   --color-overlay: rgb(15 15 20 / 0.28);
   --color-border: rgb(10 10 15 / 0.08);
   --color-border-strong: rgb(10 10 15 / 0.14);

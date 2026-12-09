@@ -337,8 +337,8 @@ progress::-moz-progress-bar {
     box-shadow var(--duration-base) var(--ease-standard);
 }
 .ui-search:focus-within {
-  border-color: var(--color-border-strong);
-  box-shadow: var(--focus-ring);
+  border-color: color-mix(in srgb, var(--color-accent) 45%, var(--color-border-strong));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 16%, transparent);
 }
 .ui-search input {
   flex: 1;
@@ -394,13 +394,9 @@ progress::-moz-progress-bar {
 }
 .ui-segmented > button[aria-selected='true'],
 .ui-segmented > button[aria-pressed='true'] {
-  background: var(--color-surface);
+  background: var(--color-segment-on);
   color: var(--color-text);
   box-shadow: var(--shadow-sm);
-}
-:root:not([data-theme='light']) .ui-segmented > button[aria-selected='true'],
-:root:not([data-theme='light']) .ui-segmented > button[aria-pressed='true'] {
-  background: #3a3a3f;
 }
 
 /* ── Kbd ── */
