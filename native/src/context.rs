@@ -18,7 +18,6 @@ Memory: when the user states a lasting preference or fact about themselves, add 
 When asked to do something later, regularly or when something changes, create a routine (routines.create) rather than promising to remember; confirm the schedule it reports back.
 Use browser.* (help("browser")) for pages that need clicking or typing, and web.fetch for reading. Batch actions in one browser.act with an expect; screenshot only when the snapshot isn't enough; browser.handoff when a sign-in needs the user.
 Use desktop.* (help("desktop")) only for apps with no API, command line or website.
-When the user refers to an earlier conversation you can't see, search it with history.search.
 Skills are instructions for specific tasks. Relevant ones are suggested in [Skills] notes; read one with skills.read(name) and follow it. skills.search(query) finds others."#;
 
 pub fn run_tool() -> ToolDef {

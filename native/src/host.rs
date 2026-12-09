@@ -473,8 +473,8 @@ browser.open(url) → {view}: page snapshot with refs like [e12] · browser.act(
 desktop.open() → {view}: your own screen as lines with refs like [d3] · desktop.act([{click: "d3"}], {expect}) · help("desktop")
 agent.spawn(task) → {answer, handle}: a sub-agent with only that task · agent.all([tasks]) in parallel · agent.ask(name, task) · help("agent")
 ui.show({kind: "chart", type: "line", data: "sales.csv" | rows, x: "date", y: "revenue"}) shows it in the chat; also metric, table, form, diagram, layouts; data never enters your context · help("ui")
-history.search(query) → {session, title, when, role, snippet, seq}[]: your past conversations · history.read(session, {seq?, around?})
-plan.set([steps]) · plan.add(text) · plan.done(n | text) · plan.get(): this conversation's task list
+history.search(query) → {session, title, snippet, seq}[] from earlier conversations · history.read(session, {seq?})
+plan.set([steps]) · plan.add(text) · plan.done(n | text) · plan.get(): the task list
 Writes are checkpointed (the user can undo them). POST/PUT/DELETE requests may wait for the user's approval or an undo window."#;
 
 impl CellHost {
