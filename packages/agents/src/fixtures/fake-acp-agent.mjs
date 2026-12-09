@@ -6,6 +6,7 @@
 //   FAKE_ACP_VERSION=2      initialize reports another protocol version.
 import process from 'node:process';
 import { randomUUID } from 'node:crypto';
+import { setTimeout } from 'node:timers';
 
 const sessions = new Map([
   [

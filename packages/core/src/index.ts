@@ -110,6 +110,8 @@ export interface AgentTool {
   undoFiles?: number;
   /** Screenshots this step took (handles the provider can turn into images). */
   images?: string[];
+  /** A delivery status (for example a linked agent that has not checked in), shown even when tool activity is hidden. */
+  notice?: boolean;
 }
 /** One generative UI component (`kind` plus its fields); tables and charts hold a data handle. */
 export type UiNode = { kind: string; [field: string]: unknown };

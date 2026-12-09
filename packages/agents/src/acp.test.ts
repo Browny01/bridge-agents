@@ -168,7 +168,7 @@ describe('ACP provider (recorded Muse Code shapes)', () => {
     const done = collect(provider, session.id);
     await provider.submit(session.id, 'muse-code', 'permission then cancel');
     await expect.poll(() => events.some((e) => e.type === 'approval.request')).toBe(true);
-    await provider.cancel(session.id, 'muse-code');
+    await provider.cancel(session.id);
     const complete = (await done).at(-1)!;
     expect(complete.payload.error).toBeUndefined();
     expect(
@@ -188,7 +188,7 @@ describe('ACP provider (recorded Muse Code shapes)', () => {
     const done = collect(provider, session.id);
     await provider.submit(session.id, 'muse-code', 'slow job');
     await expect.poll(() => events.some((e) => e.type === 'message.delta')).toBe(true);
-    await provider.cancel(session.id, 'muse-code');
+    await provider.cancel(session.id);
     expect((await done).at(-1)?.payload).toEqual({ text: 'Working' });
   });
 
