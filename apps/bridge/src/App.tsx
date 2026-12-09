@@ -22,7 +22,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { Button, IconButton } from '@bridge/ui';
+import { Button, IconButton, SegmentedTabs } from '@bridge/ui';
 import { useBridge } from './lib/store';
 import { BotAvatar, BridgeMark } from './components/Brand';
 const Plugins = lazy(() => import('./components/Plugins').then((m) => ({ default: m.Plugins })));
@@ -515,20 +515,15 @@ export default function App() {
               <IconButton label="Close agent details" onClick={() => setInspector(false)}>
                 <ChevronLeft size={19} />
               </IconButton>
-              <div className="panel-tabs" role="tablist" aria-label="Agent details">
-                {panelTabs.map((t) => (
-                  <button
-                    key={t.id}
-                    role="tab"
-                    id={`panel-tab-${t.id}`}
-                    aria-selected={tab === t.id}
-                    aria-controls={`panel-${t.id}`}
-                    onClick={() => openPanel(t.id)}
-                  >
-                    {t.label}
-                  </button>
-                ))}
-              </div>
+              <SegmentedTabs
+                className="panel-tabs"
+                label="Agent details"
+                items={panelTabs}
+                value={tab}
+                onChange={openPanel}
+                tabId={(id) => `panel-tab-${id}`}
+                panelId={(id) => `panel-${id}`}
+              />
               <IconButton label="Agent connection settings" onClick={settings}>
                 <Settings2 size={18} />
               </IconButton>

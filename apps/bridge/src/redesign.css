@@ -633,6 +633,7 @@ a {
   border-bottom: 0;
 }
 .panel-tabs {
+  display: flex;
   gap: var(--space-0-5);
   padding: calc(3 * var(--px));
   border-radius: var(--radius-full);
@@ -1337,4 +1338,52 @@ input[type='range'] {
   .small-dialog {
     border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
   }
+}
+
+/* ───────────── remaining screens ───────────── */
+/* Sub-headings read as quiet sentence-case labels, like the settings group labels. */
+.settings-content .management h3,
+.bot-section-label {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  letter-spacing: 0;
+  text-transform: none;
+}
+/* Plugin views use the segmented pill track. */
+.plugin-tabs {
+  gap: var(--space-0-5);
+  padding: calc(3 * var(--px));
+  border-radius: var(--radius-full);
+  background: var(--color-active);
+}
+.plugin-tabs button {
+  min-height: calc(30 * var(--px));
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-full);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+.plugin-tabs button:hover {
+  color: var(--color-text);
+}
+.plugin-tabs button[aria-selected='true'] {
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--shadow-sm);
+}
+:root:not([data-theme='light']) .plugin-tabs button[aria-selected='true'] {
+  background: #3a3a3f;
+}
+.plugin-search,
+.plugin-search:focus-within {
+  border-radius: var(--radius-md);
+}
+.plugin-logo {
+  border-radius: var(--radius-sm);
+}
+.group-members button,
+.group-room-list button {
+  border-radius: var(--radius-md);
 }
