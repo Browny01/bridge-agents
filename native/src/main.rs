@@ -25,6 +25,8 @@ USAGE:
   bridge [--home DIR] routines when TEXT    Check a schedule, such as 'every weekday at 9am'
   bridge [--home DIR] browser status|forget AGENT
   bridge [--home DIR] desktop status|forget AGENT
+  bridge [--home DIR] link status|token PLATFORM|revoke PLATFORM
+                                                   Agent Link tokens for grok-bot, openai-dots, muse-app
   bridge [--home DIR] a2a                   A2A addresses of your agents and their token
                                                    The managed browser; forget signs an agent out everywhere
   bridge [--home DIR] skills list           Installed skills
@@ -89,6 +91,9 @@ async fn run(mut args: Vec<String>) -> Result<()> {
         }
         "chat" => chat(config, &args[1..]).await,
         "secret" => bridge_native::secrets::cli(&config.home, &args[1..]),
+        "link" => {
+            bridge_native::agent_link::cli(&config.home, config.agent_link.clone(), &args[1..])
+        }
         "import" => {
             let engine = Engine::open(config)?;
             let dir = args.get(2).map(PathBuf::from);
