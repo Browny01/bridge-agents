@@ -1211,10 +1211,7 @@ impl Engine {
         };
         std::fs::create_dir_all(&agent.workspace).ok();
         let timeout = Duration::from_secs(self.config.limits.cell_timeout_seconds);
-        let tainted = self
-            .journal
-            .has_event(session, "session.tainted", 0)
-            .unwrap_or(false);
+        let tainted = self.journal.has_event(session, "session.tainted", 0)?;
         let paused = Arc::new(AtomicU64::new(0));
         let llm: crate::host::LlmFn = {
             let (engine, agent, sid) = (self.clone(), agent.clone(), session.to_string());

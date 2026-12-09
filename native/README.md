@@ -32,7 +32,7 @@ cargo build --release
 
 **Past conversations.** `history.search(query)` finds what you and the agent said in its earlier conversations (title, date, snippet); `history.read(session, {seq?, around?})` reads a stretch of one. `bridge history "staging server" [--agent ID]` does the same from the terminal, across all agents.
 
-- Search returns the agent’s earlier top-level conversations. Try a short identifier such as `Q7` or a dotted number such as `10.4.7.21`. Incoming A2A conversations and delegated tasks have no access to this history.
+- Search returns the agent’s earlier owner conversations. Try a short identifier such as `Q7` or a dotted number such as `10.4.7.21`. Peer conversations, delegated tasks and routine runs are excluded as readers and sources. Cell output handles work within the conversation that produced them.
 - Only message text is indexed (SQLite FTS5), not code or tool output. Older messages are indexed once when the runtime starts.
 - Text from a conversation that had read web content marks the reader as having read it too, so later sends require approval in that tainted conversation.
 

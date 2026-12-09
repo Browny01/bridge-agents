@@ -220,10 +220,14 @@ impl Engine {
         if let Some(s) = &st.session
             && self.journal.session(s).is_ok()
         {
+            self.journal
+                .kv_set(s, "capsule.origin", &json!("routine"))?;
             return Ok(s.clone());
         }
         self.journal.agent(&r.agent)?;
         let s = self.journal.create_session(&r.agent)?;
+        self.journal
+            .kv_set(&s.id, "capsule.origin", &json!("routine"))?;
         self.journal.set_title(&s.id, &format!("⏰ {}", r.name))?;
         st.session = Some(s.id.clone());
         self.save_state(&r.id, st)?;

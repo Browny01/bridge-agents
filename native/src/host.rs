@@ -216,11 +216,7 @@ impl Gatekeeper {
     }
 
     /// Marks the conversation as having read untrusted content (journaled once).
-    pub fn taint(&self, source: &str) {
-        let _ = self.record_taint(source);
-    }
-
-    fn record_taint(&self, source: &str) -> Result<()> {
+    pub fn taint(&self, source: &str) -> Result<()> {
         if !self.is_tainted() {
             self.journal.append(
                 &self.session,
@@ -351,7 +347,7 @@ impl Gatekeeper {
                     ""
                 };
                 let grant = format!("grant:{trust}{}:{scope}", effect.name());
-                if self.journal.kv_get(&self.session, &grant)?.as_bool() == Some(true) {
+                if self.journal.has_grant(&self.session, &grant)? {
                     return Ok(Decision::Allow);
                 }
                 // "Always" isn't offered when taint forced the question: it couldn't lift taint.
@@ -373,7 +369,7 @@ impl Gatekeeper {
                 match choice.as_str() {
                     "once" => Ok(Decision::Allow),
                     "session" => {
-                        self.journal.kv_set(&self.session, &grant, &json!(true))?;
+                        self.journal.set_grant(&self.session, &grant)?;
                         Ok(Decision::Allow)
                     }
                     "always" => {
@@ -533,8 +529,8 @@ impl CellHost {
         }
     }
 
-    fn taint(&self, source: &str) {
-        self.gk.taint(source);
+    fn taint(&self, source: &str) -> Result<()> {
+        self.gk.taint(source)
     }
 
     fn vault(&self) -> Result<Vault> {
@@ -721,7 +717,7 @@ impl CellHost {
                 json!({ "call": self.fx.call, "method": method, "url": url.as_str(), "status": status }),
             )?;
         }
-        self.taint(url.as_str());
+        self.taint(url.as_str())?;
         Ok(json!({ "status": status, "body": text }))
     }
 
@@ -747,7 +743,7 @@ impl CellHost {
         )?;
         let result = self.fx.mcp.call(&self.fx.home, server, tool, args);
         if !sv.trusted {
-            self.taint(&format!("mcp {server}"));
+            self.taint(&format!("mcp {server}"))?;
         }
         result
     }
@@ -781,7 +777,7 @@ impl CellHost {
             "Open a web page".to_string()
         };
         self.authorize(Effect::Fetch, url.as_str(), &title)?;
-        self.taint(url.as_str());
+        self.taint(url.as_str())?;
         Ok(url.to_string())
     }
 
@@ -1042,12 +1038,8 @@ impl CellHost {
     ) -> Result<Value> {
         let handle = self.journal.put_blob(r.text.as_bytes(), "agent-result")?;
         // A child that read untrusted content passes its taint up with its answer.
-        if self
-            .journal
-            .has_event(&r.session, "session.tainted", 0)
-            .unwrap_or(false)
-        {
-            self.taint(&format!("agent {from}"));
+        if self.journal.has_event(&r.session, "session.tainted", 0)? {
+            self.taint(&format!("agent {from}"))?;
         }
         self.journal.append(
             &self.session,
@@ -1150,7 +1142,8 @@ impl CellHost {
                 .flatten()
                 .filter_map(|h| h.as_str())
             {
-                let body = String::from_utf8_lossy(&self.journal.get_blob(h)?).to_string();
+                let body =
+                    String::from_utf8_lossy(&self.journal.cell_blob(&self.session, h)?).to_string();
                 text.push_str(&format!("\n\nAttached {h}:\n{}", clip_text(&body, 8000)));
             }
             if agent != me.id {
@@ -1452,7 +1445,7 @@ impl CellHost {
                     (engine.relay_ask(&who, &me.name, &task, &self.fx.cancel)?, who.clone())
                 };
                 // Answers from outside this runtime are untrusted, like web pages.
-                self.taint(&format!("agent {from_label}"));
+                self.taint(&format!("agent {from_label}"))?;
                 let r = crate::engine::CapsuleResult {
                     session: self.session.clone(),
                     ok: !text.trim().is_empty(),
@@ -1521,7 +1514,7 @@ impl CellHost {
         match name {
             "desktop.open" | "desktop.snapshot" => {
                 let view = d.snapshot(&hooks)?;
-                observed();
+                observed()?;
                 Ok(json!({ "view": view }))
             }
             "desktop.screenshot" => {
@@ -1537,7 +1530,7 @@ impl CellHost {
                 let marks = o["marks"] != false && region.is_none();
                 let (jpeg, w, h, scale, (ox, oy)) =
                     d.screenshot(region, marks, (1280, 800), &hooks)?;
-                observed();
+                observed()?;
                 let handle = self.journal.put_blob(&jpeg, "screenshot")?;
                 self.images.borrow_mut().push(handle.clone());
                 let note = if region.is_some() {
@@ -1607,12 +1600,12 @@ impl CellHost {
                     }
                 }
                 let r = d.act(&actions, &opts["expect"], &hooks)?;
-                observed();
+                observed()?;
                 Ok(r)
             }
             "desktop.find" => {
                 let r = d.find(arg(0).as_str().context("desktop.find(text)")?, &hooks)?;
-                observed();
+                observed()?;
                 Ok(json!(r))
             }
             "desktop.read" => {
@@ -1625,7 +1618,7 @@ impl CellHost {
                     _ => None,
                 };
                 let r = d.read(region, &hooks)?;
-                observed();
+                observed()?;
                 Ok(json!(r))
             }
             "desktop.windows" => Ok(json!(d.windows())),
@@ -1675,7 +1668,7 @@ impl CellHost {
                     acknowledged.push(check);
                 }
                 let (text, image, ok) = d.native(&tool, &input, &hooks)?;
-                observed();
+                observed()?;
                 if let Some(img) = image {
                     let handle = self.journal.put_blob(&img, "screenshot")?;
                     self.images.borrow_mut().push(handle);
@@ -1760,7 +1753,7 @@ impl CellHost {
             d.wait_quiet(Duration::from_secs(3));
         }
         let view = d.snapshot(hooks)?;
-        self.taint("desktop");
+        self.taint("desktop")?;
         let mut out = json!({ "started": cmd, "window": window, "view": view });
         if let Some(name) = opened {
             out["app"] = json!(name);
@@ -1838,7 +1831,7 @@ impl CellHost {
             vec![]
         };
         let view = d.snapshot(hooks)?;
-        self.taint("desktop");
+        self.taint("desktop")?;
         Ok(json!({ "ok": true, "you_did": did, "view": view }))
     }
 
@@ -1949,7 +1942,7 @@ impl CellHost {
         let mut history: Vec<Value> = Vec::new();
         for step in 0..max {
             let view = d.snapshot(hooks)?;
-            self.taint("desktop");
+            self.taint("desktop")?;
             let (w, h) = d.size();
             let request = json!({
                 "protocol": "bridge.desktop.select/1",
@@ -2496,10 +2489,19 @@ impl CellHost {
             }
             "ui.show" => {
                 let spec = a.first().context("ui.show(spec): a component like {kind: 'chart', ...}")?;
+                let datasets = RefCell::new(Vec::new());
                 let load = |data: &Value| -> Result<(crate::ui::Dataset, String)> {
                     match data {
                         Value::String(h) if h.starts_with("h:") => {
-                            Ok((crate::ui::Dataset::from_blob(&self.journal.get_blob(h)?)?, h.clone()))
+                            let own = self.ui.borrow().iter().any(|u| {
+                                u["datasets"].as_array().is_some_and(|a| a.iter().any(|d| d == h))
+                            });
+                            let bytes = if own {
+                                self.journal.get_blob(h)?
+                            } else {
+                                self.journal.cell_blob(&self.session, h)?
+                            };
+                            Ok((crate::ui::Dataset::from_blob(&bytes)?, h.clone()))
                         }
                         Value::String(p) => {
                             let path = self.gate.read_path(p)?;
@@ -2510,10 +2512,14 @@ impl CellHost {
                         rows => Ok((crate::ui::Dataset::from_value(rows)?, "rows".into())),
                     }
                 };
-                let store = |ds: &crate::ui::Dataset| self.journal.put_blob(ds.to_json().to_string().as_bytes(), "dataset");
+                let store = |ds: &crate::ui::Dataset| {
+                    let handle = self.journal.put_blob(ds.to_json().to_string().as_bytes(), "dataset")?;
+                    datasets.borrow_mut().push(handle.clone());
+                    Ok(handle)
+                };
                 let (spec, receipts) = crate::ui::prepare(spec, &load, &store)?;
                 let id = format!("u{}", &uuid::Uuid::new_v4().simple().to_string()[..6]);
-                self.ui.borrow_mut().push(json!({ "id": id, "spec": spec }));
+                self.ui.borrow_mut().push(json!({ "id": id, "spec": spec, "datasets": datasets.into_inner() }));
                 let mut line = format!("shown in the chat as {id}");
                 for r in receipts {
                     line.push_str(&format!("; {r}"));
@@ -2666,7 +2672,7 @@ impl CellHost {
             "web.fetch" => {
                 let url = self.gate.url(&s(0)?)?;
                 self.authorize(Effect::Fetch, url.as_str(), "Fetch a web page")?;
-                self.taint(url.as_str());
+                self.taint(url.as_str())?;
                 let resp = self.http.get(url.clone()).send()?;
                 let status = resp.status().as_u16();
                 let final_url = resp.url().to_string();
@@ -2693,7 +2699,7 @@ impl CellHost {
                     "https://html.duckduckgo.com/html/",
                     "Search the web",
                 )?;
-                self.taint("web.search");
+                self.taint("web.search")?;
                 let url = reqwest::Url::parse_with_params(
                     "https://html.duckduckgo.com/html/",
                     &[("q", q.as_str())],
@@ -2789,7 +2795,7 @@ impl CellHost {
                 Ok(json!(secrets::placeholder(&name)))
             }
             "expand" => {
-                let bytes = self.journal.get_blob(&s(0)?)?;
+                let bytes = self.journal.cell_blob(&self.session, &s(0)?)?;
                 let text = String::from_utf8_lossy(&bytes).to_string();
                 let from = opt(1, "from").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize;
                 let lines = opt(1, "lines").and_then(|v| v.as_u64()).unwrap_or(200) as usize;
@@ -2829,8 +2835,8 @@ impl CellHost {
                 // Text from a conversation that read untrusted content is untrusted too: taint
                 // first, then return it.
                 for h in &hits {
-                    if self.journal.has_event(&h.session, "session.tainted", 0)? {
-                        self.gk.record_taint(&format!("history {}", h.title))?;
+                    if h.tainted {
+                        self.gk.taint(&format!("history {}", h.title))?;
                     }
                 }
                 Ok(json!(hits.iter().map(|h| json!({
@@ -2854,12 +2860,14 @@ impl CellHost {
                 self.authorize(Effect::Read, &format!("history {title}"), "Read a past conversation")?;
                 let around = opt(1, "around").and_then(|v| v.as_i64()).unwrap_or(6).clamp(1, 20);
                 let seq = opt(1, "seq").and_then(|v| v.as_i64());
-                let lines = self.journal.history_lines(&session, seq, around)?;
-                if self.journal.has_event(&session, "session.tainted", 0)? {
-                    self.gk.record_taint(&format!("history {title}"))?;
+                let lines = self.journal.history_lines(&self.fx.agent, &session, seq, around)?;
+                if lines.iter().any(|(_, _, tainted)| *tainted)
+                    || self.journal.has_event(&session, "session.tainted", 0)?
+                {
+                    self.gk.taint(&format!("history {title}"))?;
                 }
                 let mut out = format!("Conversation \"{title}\" ({session}):");
-                for (seq, line) in lines {
+                for (seq, line, _) in lines {
                     let line = clip_text(&line, 1_500);
                     if out.len() + line.len() + 24 > 12_000 {
                         out.push_str("\n… (more: read again with a later seq)");

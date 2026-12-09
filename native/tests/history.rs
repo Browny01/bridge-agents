@@ -143,6 +143,21 @@ async fn search_finds_this_agents_past_conversations_and_nothing_else() {
         &[("user.message", "child staging server note")],
     );
     j.kv_set(&child, "capsule.root", &json!(staging)).unwrap();
+    let peer = past(
+        j,
+        "a",
+        "Peer discussion",
+        &[("user.message", "peer staging server note")],
+    );
+    j.append(&peer, "session.tainted", json!({"source": "a2a"}))
+        .unwrap();
+    let routine = past(
+        j,
+        "a",
+        "Routine discussion",
+        &[("user.message", "routine staging server note")],
+    );
+    j.append(&routine, "routine.run", json!({})).unwrap();
 
     let read = |s: &str| {
         format!(
@@ -158,6 +173,8 @@ async fn search_finds_this_agents_past_conversations_and_nothing_else() {
                 { "code": read(&child) },
                 { "code": format!("return history.read({}, {{around: 2}})", json!(staging)) },
                 { "code": "return [history.search('\"'), history.search('*'), history.search('NEAR(a b)'), history.search('staging AND OR NOT'), history.search(''), history.search(')('), history.search('staging \"server'), history.search('10.4.7.21'), history.search('Q7')]" },
+                { "code": read(&peer) },
+                { "code": read(&routine) },
                 { "text": "10.4.7.21" }
             ]),
             "deny",
@@ -203,6 +220,15 @@ async fn search_finds_this_agents_past_conversations_and_nothing_else() {
     assert_eq!(queries[7].as_array().unwrap().len(), 2);
     assert_eq!(queries[8].as_array().unwrap().len(), 1);
     assert_eq!(queries[8][0]["session"], staging);
+    for result in &results[5..=6] {
+        assert!(
+            returned(result)
+                .as_str()
+                .unwrap()
+                .contains("no conversation"),
+            "{result}"
+        );
+    }
     // Nothing untrusted was read, so the conversation stays untainted.
     assert!(!j.has_event(&me, "session.tainted", 0).unwrap());
 }
@@ -257,24 +283,38 @@ async fn reading_a_tainted_receipt_applies_taint_before_returning() {
     let old = past(j, "a", "Receipt", &[("user.message", "Read a page")]);
     j.append(&old, "session.tainted", json!({ "source": "web" }))
         .unwrap();
+    let handle = j.put_blob(b"full tool output", "cell-output").unwrap();
     let receipt = j
         .append(
             &old,
             "cell.result",
             json!({
-                "receipt": "fetch -> example.com",
+                "receipt": format!("fetch -> example.com [{handle}]"),
+                "handle": handle,
                 "content": "full tool output"
             }),
         )
         .unwrap();
     let (_, results, cards) = r.turn(json!([
         { "code": format!("const note = history.read({}, {{ seq: {}, around: 1 }}); try {{ await web.request({{url: 'https://example.com/pay', method: 'POST'}}) }} catch {{ return note }}", json!(old), receipt.seq) },
+        { "code": format!("return expand({})", json!(handle)) },
         { "text": "done" }
     ]), "deny").await;
     let text = returned(&results[0]);
     let text = text.as_str().unwrap();
     assert!(text.contains("fetch -> example.com"), "{text}");
     assert!(!text.contains("full tool output"), "{text}");
+    assert!(!text.contains(&handle), "{text}");
+    assert_eq!(
+        results[1]["ok"], false,
+        "a historical handle cannot expand across sessions"
+    );
+    assert!(
+        results[1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("no such output handle")
+    );
     assert_eq!(cards.len(), 1, "the POST in the same cell asks first");
 }
 
@@ -420,4 +460,28 @@ fn the_index_follows_appends_from_another_process_and_agent_deletion() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn old_journal_writers_keep_the_index_in_sync_while_the_service_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Journal::open(dir.path()).unwrap();
+    service.upsert_agent(&agent("a")).unwrap();
+    let session = service.create_session("a").unwrap().id;
+    let old = rusqlite::Connection::open(dir.path().join("runtime.db")).unwrap();
+    old.execute(
+        "INSERT INTO events (session, kind, data, at) VALUES (?1, 'user.message', ?2, 0)",
+        rusqlite::params![session, json!({"text": "old writer zulu"}).to_string()],
+    )
+    .unwrap();
+    assert_eq!(
+        service
+            .search_history(Some("a"), "zulu", None, 5)
+            .unwrap()
+            .len(),
+        1
+    );
+    old.execute("DELETE FROM events WHERE session = ?1", [&session])
+        .unwrap();
+    assert_eq!(rows(dir.path(), Some(&session)), 0);
 }
