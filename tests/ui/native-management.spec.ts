@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { expect, test } from '@playwright/test';
-import { connectNative, openSettings } from './native-fixture';
+import { connectNative, openSettings, settingsSection } from './native-fixture';
 
 test('Native routines preview plain English, pause, resume, run and show history', async ({
   page,
@@ -185,7 +185,7 @@ test('Native skills and MCP settings persist fixture changes', async ({ page }) 
   await skill.uncheck();
   await page.getByRole('button', { name: 'Save enabled capabilities' }).click();
   await expect(page.getByText('Saved.', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'MCP servers', exact: true }).click();
+  await settingsSection(page, 'MCP servers');
   await page.getByRole('button', { name: 'Add MCP server' }).click();
   const add = page.getByRole('dialog', { name: 'Add MCP server' });
   await add.getByLabel('Name', { exact: true }).fill('notes');
@@ -206,7 +206,7 @@ test('Native skills and MCP settings persist fixture changes', async ({ page }) 
   page.once('dialog', (dialog) => void dialog.accept());
   await row.getByRole('button', { name: 'Remove MCP server notes' }).click();
   await expect(row).toHaveCount(0);
-  await page.getByRole('button', { name: 'Skills & tools', exact: true }).click();
+  await settingsSection(page, 'Skills & tools');
   await expect(skill).not.toBeChecked();
 
   expect(native.calls).toEqual(

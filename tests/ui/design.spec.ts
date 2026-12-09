@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { connectNative, openSettings } from './native-fixture';
+import { connectNative, openSettings, settingsSection } from './native-fixture';
 
 async function openConnections(page: Page) {
   await connectNative(page);
@@ -11,6 +11,12 @@ test('settings search filters the section list and opens the first match', async
   await openConnections(page);
   const nav = page.getByRole('navigation', { name: 'Settings', exact: true });
   const search = page.getByRole('searchbox', { name: 'Search settings' });
+  // Phones show the result as its own page; step back to the list to keep searching.
+  const toList = async () => {
+    const back = page.getByRole('button', { name: 'All settings', exact: true });
+    if (await back.isVisible()) await back.click();
+  };
+  await toList();
   await expect(nav.getByRole('button')).toHaveCount(12);
 
   // Keywords match as well as labels: "theme" finds Appearance.
@@ -18,29 +24,77 @@ test('settings search filters the section list and opens the first match', async
   await expect(nav.getByRole('button')).toHaveCount(1);
   await expect(nav.getByRole('button', { name: 'Appearance', exact: true })).toBeVisible();
   await search.press('Enter');
-  await expect(page.getByRole('heading', { name: 'Appearance & behavior' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Appearance', exact: true })).toBeVisible();
+  await toList();
 
-  // Escape clears the query and restores every section.
+  // Escape clears the query, restores every section and keeps focus in the field.
   await search.press('Escape');
   await expect(search).toHaveValue('');
+  await expect(search).toBeFocused();
   await expect(nav.getByRole('button')).toHaveCount(12);
+  await expect(page.getByRole('region', { name: 'Settings page' })).toBeVisible();
   await search.press('Tab');
-  const connections = nav.getByRole('button', { name: 'Connections', exact: true });
-  await expect(connections).toBeFocused();
-  await expect(connections).toHaveCSS('outline-offset', '-3px');
+  const account = nav.getByRole('button', { name: 'Bridge Account', exact: true });
+  await expect(account).toBeFocused();
+  await expect(account).toHaveCSS('outline-offset', '-3px');
 
   await search.fill('no such setting');
   await expect(nav.getByRole('button')).toHaveCount(0);
   await expect(nav.getByRole('status')).toHaveText('No settings match “no such setting”.');
+  // Enter with no match stays put.
   await search.press('Enter');
-  await expect(page.getByRole('heading', { name: 'Appearance & behavior' })).toBeVisible();
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue('no such setting');
+  // The clear button unmounts once the field is empty: focus goes back to the field, not <body>.
   await page.getByRole('button', { name: 'Clear search settings' }).click();
+  await expect(search).toBeFocused();
   await expect(nav.getByRole('button')).toHaveCount(12);
 
-  await search.fill('general');
-  await expect(nav.getByRole('button')).toHaveCount(3);
+  // Group labels match too.
+  await search.fill('workspace');
+  await expect(nav.getByRole('button')).toHaveCount(4);
   await search.press('Enter');
-  await expect(page.getByRole('heading', { name: 'Connections', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Usage', exact: true })).toBeVisible();
+});
+
+test('settings is its own surface: agent list hidden, back to app, Esc closes', async ({
+  page,
+}, info) => {
+  await connectNative(page);
+  const agents = page.getByRole('complementary', { name: 'Agents', exact: true });
+  if (info.project.name === 'desktop') await expect(agents).toBeVisible();
+  await page.keyboard.press('Control+,');
+  const settings = page.getByRole('region', { name: 'Settings page' });
+  await expect(settings).toBeVisible();
+  await expect(agents).toBeHidden();
+  const nav = settings.getByRole('navigation', { name: 'Settings', exact: true });
+  await expect(nav.locator('.settings-nav-label')).toHaveText(['Personal', 'Agents', 'Workspace']);
+
+  // Phones open on the section list and push a page with a back button; desktop shows both.
+  const back = settings.getByRole('button', { name: 'All settings', exact: true });
+  await settingsSection(page, 'Shortcuts');
+  await expect(settings.getByRole('heading', { name: 'Shortcuts', exact: true })).toBeVisible();
+  if (info.project.name === 'mobile') {
+    await expect(nav).toBeHidden();
+    await expect(back).toBeFocused();
+    await back.click();
+    await expect(nav).toBeVisible();
+    await expect(nav.getByRole('button', { name: 'Shortcuts', exact: true })).toBeFocused();
+  } else {
+    await expect(nav).toBeVisible();
+    await expect(back).toBeHidden();
+  }
+
+  await settings.getByRole('button', { name: 'Back to app' }).click();
+  await expect(settings).toBeHidden();
+  if (info.project.name === 'desktop') await expect(agents).toBeVisible();
+
+  // Esc from anywhere but a field closes Settings.
+  await page.keyboard.press('Control+,');
+  await expect(settings).toBeVisible();
+  await settings.getByRole('button', { name: 'Back to app' }).focus();
+  await page.keyboard.press('Escape');
+  await expect(settings).toBeHidden();
 });
 
 test('design tokens follow the selected theme', async ({ page }) => {
@@ -50,7 +104,7 @@ test('design tokens follow the selected theme', async ({ page }) => {
       (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim(),
       name,
     );
-  await page.getByRole('button', { name: 'Appearance', exact: true }).click();
+  await settingsSection(page, 'Appearance');
   await page.getByRole('button', { name: 'Light', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   expect(await token('--color-bg')).toBe('#ffffff');
@@ -155,7 +209,23 @@ test('keyboard focus highlights the composer and consecutive chat messages rende
   const composer = page.locator('.composer');
   const input = page.getByRole('textbox', { name: 'Message your agent' });
   await input.fill('Thanks for checking.');
-  await page.getByRole('button', { name: 'Send message' }).focus();
+  // Tab order follows the composer's reading order: message, attach/tools, send.
+  const order = [
+    input,
+    page.getByRole('button', { name: 'Message options' }),
+    page.getByRole('button', { name: 'Send message' }),
+  ];
+  await input.focus();
+  for (const next of order.slice(1)) {
+    await page.keyboard.press('Tab');
+    await expect(next).toBeFocused();
+  }
+  expect(
+    await composer.evaluate((form) =>
+      [...form.querySelectorAll('[tabindex]')].some((el) => (el as HTMLElement).tabIndex > 0),
+    ),
+  ).toBe(false);
+  await page.keyboard.press('Shift+Tab');
   await page.keyboard.press('Shift+Tab');
   await expect(input).toBeFocused();
   const focused = await composer.evaluate((form) => getComputedStyle(form).boxShadow);
@@ -185,7 +255,7 @@ test('chat, agent details and Settings fit the viewport in both themes', async (
     await page.getByRole('button', { name: theme, exact: true }).click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme.toLowerCase());
     await expectNoOverflow('.settings-body');
-    await page.getByRole('button', { name: 'Connections', exact: true }).click();
+    await settingsSection(page, 'Connections');
     await expect(page.getByRole('heading', { name: 'Connections', exact: true })).toBeVisible();
     await expectNoOverflow('.settings-body');
     await page.getByRole('button', { name: 'Close settings' }).click();
@@ -198,5 +268,48 @@ test('chat, agent details and Settings fit the viewport in both themes', async (
     await expect(inspector).toBeVisible();
     await expectNoOverflow('.bot-inspector');
     await page.getByRole('button', { name: 'Close agent details' }).click();
+  }
+});
+
+test('chat links keep at least 4.5:1 contrast on their bubble in both themes', async ({ page }) => {
+  const native = await connectNative(page);
+  native.event('user.message', { text: 'Read https://example.com/user first.' });
+  native.finish('See [the release notes](https://example.com/notes) for details.');
+  const links = page.locator('.message-content a');
+  await expect(links).toHaveCount(2);
+
+  for (const theme of ['Light', 'Dark']) {
+    await openSettings(page, 'Appearance');
+    await page.getByRole('button', { name: theme, exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme.toLowerCase());
+    await page.getByRole('button', { name: 'Close settings' }).click();
+    for (const link of await links.all()) {
+      const ratio = await link.evaluate((a) => {
+        const rgb = (value: string) =>
+          value
+            .match(/[\d.]+/g)!
+            .slice(0, 4)
+            .map(Number);
+        // The first opaque background behind the link: bubble, transcript or page.
+        let node: Element | null = a;
+        let bg = [255, 255, 255];
+        while (node) {
+          const [r, g, b, alpha = 1] = rgb(getComputedStyle(node).backgroundColor);
+          if (alpha > 0.5) {
+            bg = [r, g, b];
+            break;
+          }
+          node = node.parentElement;
+        }
+        const luminance = ([r, g, b]: number[]) =>
+          [r, g, b]
+            .map((v) => v / 255)
+            .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+            .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+        const [fg, back] = [luminance(rgb(getComputedStyle(a).color)), luminance(bg)];
+        return (Math.max(fg, back) + 0.05) / (Math.min(fg, back) + 0.05);
+      });
+      expect(ratio, `${theme} link contrast`).toBeGreaterThanOrEqual(4.5);
+    }
   }
 });
