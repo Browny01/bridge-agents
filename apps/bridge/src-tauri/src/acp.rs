@@ -109,10 +109,13 @@ pub struct Launch {
 }
 
 fn has_meta(text: &str) -> bool {
+    // Windows short-name components can include a literal tilde, such as RUNNER~1.
+    let allow_tilde = cfg!(windows) && Path::new(text).is_absolute();
     // Windows canonical paths may start with the extended-length path prefix.
     #[cfg(windows)]
     let text = text.strip_prefix(r"\\?\").unwrap_or(text);
-    text.contains(SHELL_META) || text.chars().any(char::is_control)
+    text.chars()
+        .any(|c| c.is_control() || (SHELL_META.contains(&c) && !(c == '~' && allow_tilde)))
 }
 fn executable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
@@ -673,12 +676,22 @@ mod tests {
     #[test]
     fn confirmed_binary_paths_are_checked() {
         let bin = tempfile::tempdir().unwrap();
-        let muse = fake_bin(bin.path(), "muse");
+        let install = bin.path();
+        #[cfg(windows)]
+        let short_name = {
+            let path = install.join("MUSE~1");
+            std::fs::create_dir(&path).unwrap();
+            path
+        };
+        #[cfg(windows)]
+        let install = short_name.as_path();
+        let muse = fake_bin(install, "muse");
         let bash = fake_bin(bin.path(), "bash");
         let agent = &AGENTS[0];
         let canonical = std::fs::canonicalize(&muse).unwrap();
         assert_eq!(
-            resolve_binary(agent, muse.to_str(), None).unwrap(),
+            resolve_binary(agent, muse.to_str(), None)
+                .unwrap_or_else(|err| panic!("{}: {err}", muse.display())),
             canonical
         );
         assert_eq!(
@@ -690,6 +703,7 @@ mod tests {
         for bad in [
             "muse".to_string(),
             "./muse".to_string(),
+            "~/muse".to_string(),
             bash.display().to_string(),
             format!("{}; rm -rf /", muse.display()),
             format!("{} acp", muse.display()),
