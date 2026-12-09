@@ -370,17 +370,18 @@ a {
   background: var(--color-code-bg);
   font-family: var(--font-mono);
 }
-.tool-state {
+.tool-result summary > span.tool-state {
   padding: 0 var(--space-2);
   border-radius: var(--radius-full);
   background: var(--color-success-soft);
-  color: var(--color-success);
-  font-size: var(--text-2xs);
+  /* Override the legacy status label's important text styles. */
+  color: var(--color-success) !important;
+  font-size: var(--text-2xs) !important;
   font-weight: var(--weight-medium);
 }
-.tool-state.running {
+.tool-result summary > span.tool-state.running {
   background: var(--color-active);
-  color: var(--color-text-secondary);
+  color: var(--color-text-secondary) !important;
 }
 .tool-detail-heading {
   color: var(--color-text-tertiary);
@@ -1267,6 +1268,7 @@ input[type='range'] {
   .settings-page .settings-sidebar > nav {
     flex-direction: row;
     gap: var(--space-1-5);
+    padding-inline: var(--space-3) var(--space-5);
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: none;
