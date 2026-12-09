@@ -141,9 +141,9 @@
   --color-accent: var(--accent, #171717);
   --color-accent-fg: var(--accent-text, #ffffff);
   --color-bubble-own: #f1f1f2;
-  --color-success: #15803d;
-  --color-warning: #b45309;
-  --color-danger: #b91c1c;
+  --color-success: #166534;
+  --color-warning: #9a3412;
+  --color-danger: #991b1b;
   --color-info: #1d4ed8;
   --color-mention: #3f7d12;
   --color-code-bg: #f7f7f8;
