@@ -98,6 +98,25 @@ export function describeHttpFailure(
   return `The agent returned HTTP ${status}${detail ? `: ${detail}` : ''}`;
 }
 
+/** Reads an image, PDF or text file into an inline attachment (12 MB at most). */
+export async function inlineAttachment(file: File): Promise<AgentAttachment> {
+  const mime = file.type || 'application/octet-stream';
+  if (file.size > 12 * 1024 * 1024) throw new Error(`${file.name} is larger than 12 MB.`);
+  if (mime.startsWith('image/') || mime === 'application/pdf') {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000)
+      binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return { name: file.name, mime, dataUrl: `data:${mime};base64,${btoa(binary)}` };
+  }
+  if (
+    mime.startsWith('text/') ||
+    /\.(md|txt|json|csv|ya?ml|toml|log|[jt]sx?|py|rs|go)$/i.test(file.name)
+  )
+    return { name: file.name, mime, text: await file.text() };
+  throw new Error(`${file.name}: this platform accepts images, PDFs and text files.`);
+}
+
 /**
  * Base for protocols without server-side Bridge sessions (OpenAI-style chat, A2A).
  * Bridge keeps the transcript, emits the same events the Hermes adapter does, and
@@ -265,21 +284,7 @@ export abstract class LocalProvider implements AgentProvider {
     throw new Error('This agent platform does not request approvals through Bridge.');
   }
   async attach(_id: string, _profile: string, file: File): Promise<AgentAttachment> {
-    const mime = file.type || 'application/octet-stream';
-    if (file.size > 12 * 1024 * 1024) throw new Error(`${file.name} is larger than 12 MB.`);
-    if (mime.startsWith('image/') || mime === 'application/pdf') {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      let binary = '';
-      for (let i = 0; i < bytes.length; i += 0x8000)
-        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-      return { name: file.name, mime, dataUrl: `data:${mime};base64,${btoa(binary)}` };
-    }
-    if (
-      mime.startsWith('text/') ||
-      /\.(md|txt|json|csv|ya?ml|toml|log|[jt]sx?|py|rs|go)$/i.test(file.name)
-    )
-      return { name: file.name, mime, text: await file.text() };
-    throw new Error(`${file.name}: this platform accepts images, PDFs and text files.`);
+    return inlineAttachment(file);
   }
   /** Used by Bridge's multi-agent features: drop transcripts for sessions created for a run. */
   async forget(id: string) {
