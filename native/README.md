@@ -71,7 +71,7 @@ Every action a cell takes is checked against `~/.bridge-native/policy.toml`. Edi
 
 **Your computer and network are opt-in.** Fetching `localhost`, a private or link-local address (including cloud metadata) or a `.local` name asks first, unless a `fetch` rule allows it. That holds when a public page redirects there, when a public name resolves there (checked again at connect time, against DNS rebinding), and for routine page watches, which need a rule because no one is there to ask. Requests that carry secrets don't follow redirects.
 
-**Undo.** Before a cell changes anything, the runtime checkpoints the workspace in a shadow git repository under `~/.bridge-native/snapshots/`. Your own git history isn't touched. Bridge shows **Undo file changes** under any step that changed files. Undo tracks the paths written by `fs.write` and `fs.edit`, so concurrent work on separate paths stays in place. For steps that run shell or Python, Undo uses the workspace diff and can include concurrent edits. If a checkpoint can't be taken, the step says "Undo isn't available for this step" and why.
+**Undo.** Bridge shows **Undo file changes** for checkpointed `fs.write` and `fs.edit` steps. Native stores both versions of each changed file in a shadow Git repository under `~/.bridge-native/snapshots/`. Undo checks all recorded paths before it restores any, and reports a conflict if a later edit changed one. Shell, Python and browser downloads can write outside those tracked paths, so their steps report why Undo is unavailable. Checkpoints from before file versions were recorded also report this limit when selected.
 
 **Prompt injection.** Once a conversation has read web content:
 

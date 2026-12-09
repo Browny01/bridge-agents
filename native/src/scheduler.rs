@@ -314,6 +314,10 @@ impl Engine {
         code: &str,
         input: &Value,
     ) -> Result<(bool, String, Value)> {
+        let _lease = self
+            .journal
+            .try_session_lock(session)?
+            .context("the routine conversation is still working")?;
         // Trusted applies to the user's own script and check, never to agent turns.
         let agent = self.agent(&r.agent)?;
         let (_tx, cancel) = tokio::sync::watch::channel(false);

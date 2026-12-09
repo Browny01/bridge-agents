@@ -2,7 +2,7 @@
 //! (effect class), taint and approvals before it runs.
 
 use crate::approvals::{Approvals, Wait};
-use crate::checkpoint::Checkpoints;
+use crate::checkpoint::{Checkpoints, FileChange};
 use crate::gate::Gate;
 use crate::journal::Journal;
 use crate::mcp::Hub;
@@ -395,13 +395,9 @@ pub struct CellHost {
     pub fx: Effects,
     /// Untrusted content (web pages, search results, responses) has entered this conversation.
     pub gk: Gatekeeper,
-    /// The checkpoint taken before this cell's first change, if any.
-    pub checkpoint: RefCell<Option<String>>,
     /// Why this cell's checkpoint couldn't be taken (Undo isn't offered then).
     pub checkpoint_error: RefCell<Option<String>>,
-    /// Workspace paths this cell wrote with `fs.write`/`fs.edit`, so Undo puts back only those;
-    /// `None` once it ran something that can change any file (`sh`, `py`, a download).
-    pub touched: RefCell<Option<std::collections::BTreeSet<String>>>,
+    pub file_changes: RefCell<std::collections::BTreeMap<String, FileChange>>,
     /// Screenshots to show the model with this cell's result (blob handles).
     pub images: RefCell<Vec<String>>,
     /// Files this cell sent to the user with `fs.share` ({name, mime, size, handle, path}).
@@ -479,10 +475,10 @@ llm(prompt, {maxTokens?}) → string: one model call, for judgement inside routi
 browser.open(url) → {view}: page snapshot with refs like [e12] · browser.act([{click: "e12"}, {type: ["e4", "text"]}], {expect}) → {ok, view: changes} · help("browser") for all actions
 desktop.open() → {view}: your own screen as lines with refs like [d3] · desktop.act([{click: "d3"}], {expect}) · help("desktop")
 agent.spawn(task) → {answer, handle}: a sub-agent with only that task · agent.all([tasks]) in parallel · agent.ask(name, task) · help("agent")
-ui.show({kind: "chart", type: "line", data: "sales.csv" | rows, x: "date", y: "revenue"}) shows it in the chat; also metric, table, form, diagram, layouts; data never enters your context · help("ui")
+ui.show(spec) shows a chart, table, metric, form, diagram or layout in the chat · help("ui") for schemas
 history.search(query) → {session, title, snippet, seq}[] from earlier conversations · history.read(session, {seq?})
 plan.set([steps]) · plan.add(text) · plan.done(n | text) · plan.get(): the task list
-Writes are checkpointed (the user can undo them). POST/PUT/DELETE requests may wait for the user's approval or an undo window."#;
+fs.write and fs.edit support Undo. Sends may wait for approval or an undo window."#;
 
 impl CellHost {
     pub fn new(
@@ -518,9 +514,8 @@ impl CellHost {
             printed: RefCell::new(String::new()),
             fx,
             gk,
-            checkpoint: RefCell::new(None),
             checkpoint_error: RefCell::new(None),
-            touched: RefCell::new(Some(Default::default())),
+            file_changes: RefCell::new(Default::default()),
             images: RefCell::new(Vec::new()),
             files: RefCell::new(Vec::new()),
             ui: RefCell::new(Vec::new()),
@@ -540,48 +535,74 @@ impl CellHost {
         Ok(self.vault.borrow().clone().unwrap_or_default())
     }
 
-    /// Takes the pre-change checkpoint the first time this cell changes anything. A failure
-    /// is kept and shown with the cell's result ("Undo isn't available for this step").
-    fn checkpoint(&self) {
-        *self.touched.borrow_mut() = None;
-        self.take_checkpoint();
+    fn checkpoints(&self) -> Result<Checkpoints> {
+        Checkpoints::new(&self.fx.home, &self.fx.agent, &self.gate.workspace)
     }
 
-    /// `checkpoint` before writing one known file: Undo of this cell then covers only the
-    /// files it wrote this way.
-    fn checkpoint_file(&self, path: &Path) {
-        let ws = self
-            .gate
-            .workspace
-            .canonicalize()
-            .unwrap_or(self.gate.workspace.clone());
-        match path.strip_prefix(&ws) {
-            Ok(rel)
-                if rel
-                    .components()
-                    .all(|c| matches!(c, std::path::Component::Normal(_))) =>
-            {
-                if let Some(t) = self.touched.borrow_mut().as_mut() {
-                    let name = rel.to_string_lossy();
-                    #[cfg(windows)]
-                    let name = name.replace('\\', "/");
-                    t.insert(name.into());
+    fn undo_unavailable(&self, why: impl ToString) {
+        self.checkpoint_error
+            .borrow_mut()
+            .get_or_insert_with(|| why.to_string());
+    }
+
+    fn change_file(
+        &self,
+        raw: &str,
+        path: &Path,
+        change: impl FnOnce() -> Result<Value>,
+    ) -> Result<Value> {
+        let cp = self.checkpoints()?;
+        let _workspace = cp.lock_workspace(true)?;
+        anyhow::ensure!(!*self.fx.cancel.borrow(), "the turn was stopped");
+        anyhow::ensure!(
+            self.gate.write_path(raw)? == path,
+            "file moved while waiting to write"
+        );
+        if self.checkpoint_error.borrow().is_some() {
+            return change();
+        }
+        let snapshot = || {
+            let rel = path.strip_prefix(&cp.work_tree)?;
+            let name = rel.to_str().context("Undo needs a UTF-8 path")?.to_string();
+            let lock = cp.lock_repo()?;
+            let before = cp.version(path, true)?;
+            Ok::<_, anyhow::Error>((name, lock, before))
+        };
+        let (name, _repo, before) = match snapshot() {
+            Ok(snapshot) => snapshot,
+            Err(e) => {
+                self.undo_unavailable(format!("{e:#}"));
+                return change();
+            }
+        };
+        let result = change()?;
+        match cp.version(path, true) {
+            Ok(Some(after)) if before.as_ref() != Some(&after) => {
+                let mut changes = self.file_changes.borrow_mut();
+                if let Some(earlier) = changes.get_mut(&name) {
+                    if before.as_ref() == Some(&earlier.after) {
+                        earlier.after = after;
+                    } else {
+                        self.undo_unavailable(format!(
+                            "{name} changed between writes in this step"
+                        ));
+                    }
+                } else {
+                    changes.insert(
+                        name.clone(),
+                        FileChange {
+                            path: name,
+                            before,
+                            after,
+                        },
+                    );
                 }
             }
-            _ => *self.touched.borrow_mut() = None,
+            Ok(Some(_)) => {}
+            Ok(None) => self.undo_unavailable(format!("{name} disappeared during the write")),
+            Err(e) => self.undo_unavailable(format!("{e:#}")),
         }
-        self.take_checkpoint();
-    }
-
-    fn take_checkpoint(&self) {
-        if self.checkpoint.borrow().is_some() || self.checkpoint_error.borrow().is_some() {
-            return;
-        }
-        let cp = Checkpoints::new(&self.fx.home, &self.fx.agent, &self.gate.workspace);
-        match cp.take(&format!("before {}", self.fx.call)) {
-            Ok(id) => *self.checkpoint.borrow_mut() = Some(id),
-            Err(e) => *self.checkpoint_error.borrow_mut() = Some(format!("{e:#}")),
-        }
+        Ok(result)
     }
 
     fn authorize(&self, effect: Effect, target: &str, title: &str) -> Result<Decision> {
@@ -914,12 +935,14 @@ impl CellHost {
                         }
                     }
                 }
-                self.checkpoint(); // downloads land in the workspace
                 let gk = self.gk.clone();
                 let expect = opts["expect"].clone();
                 let r = self.block(b.act(tab(1), &actions, &expect, &gk))?;
+                if !r.downloads.is_empty() {
+                    self.undo_unavailable("browser downloads can continue after the step");
+                }
                 if r.navigated {
-                    self.taint(&r.url);
+                    self.taint(&r.url)?;
                 }
                 Ok(r.json())
             }
@@ -2400,49 +2423,49 @@ impl CellHost {
                 Ok(json!(picked.join("\n")))
             }
             "fs.write" => {
-                let path = self.gate.write_path(&s(0)?)?;
-                self.authorize(Effect::Write, &path.to_string_lossy(), "Write a file")?;
-                self.checkpoint_file(&path);
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
+                let raw = s(0)?;
                 let text = s(1)?;
-                std::fs::write(&path, &text)?;
-                Ok(json!(format!(
-                    "wrote {} ({} bytes)",
-                    path.display(),
-                    text.len()
-                )))
+                let path = self.gate.write_path(&raw)?;
+                self.authorize(Effect::Write, &path.to_string_lossy(), "Write a file")?;
+                self.change_file(&raw, &path, || {
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    crate::checkpoint::write_file(&path, text.as_bytes())?;
+                    Ok(json!(format!("wrote {} ({} bytes)", path.display(), text.len())))
+                })
             }
             "fs.edit" => {
-                let path = self.gate.write_path(&s(0)?)?;
+                let raw = s(0)?;
+                let path = self.gate.write_path(&raw)?;
                 self.authorize(Effect::Write, &path.to_string_lossy(), "Edit a file")?;
-                self.checkpoint_file(&path);
                 let (old, new) = (s(1)?, s(2)?);
                 let all = opt(3, "all").and_then(|v| v.as_bool()).unwrap_or(false);
-                let text = std::fs::read_to_string(&path)
-                    .with_context(|| format!("read {}", path.display()))?;
-                let count = text.matches(&old).count();
-                if count == 0 {
-                    bail!("text to replace was not found in {}", path.display());
-                }
-                if count > 1 && !all {
-                    bail!(
-                        "text to replace occurs {count} times in {}; pass more context or {{all: true}}",
-                        path.display()
-                    );
-                }
-                let updated = if all {
-                    text.replace(&old, &new)
-                } else {
-                    text.replacen(&old, &new, 1)
-                };
-                std::fs::write(&path, updated)?;
-                Ok(json!(format!(
-                    "edited {} ({count} replacement{})",
-                    path.display(),
-                    if count == 1 { "" } else { "s" }
-                )))
+                self.change_file(&raw, &path, || {
+                    let text = std::fs::read_to_string(&path)
+                        .with_context(|| format!("read {}", path.display()))?;
+                    let count = text.matches(&old).count();
+                    if count == 0 {
+                        bail!("text to replace was not found in {}", path.display());
+                    }
+                    if count > 1 && !all {
+                        bail!(
+                            "text to replace occurs {count} times in {}; pass more context or {{all: true}}",
+                            path.display()
+                        );
+                    }
+                    let updated = if all {
+                        text.replace(&old, &new)
+                    } else {
+                        text.replacen(&old, &new, 1)
+                    };
+                    crate::checkpoint::write_file(&path, updated.as_bytes())?;
+                    Ok(json!(format!(
+                        "edited {} ({count} replacement{})",
+                        path.display(),
+                        if count == 1 { "" } else { "s" }
+                    )))
+                })
             }
             "fs.share" => {
                 // Sends a file to the user with this reply (Bridge shows it; A2A returns it).
@@ -2629,8 +2652,10 @@ impl CellHost {
                     }
                 }
                 self.authorize(Effect::Exec, &cmd, "Run a shell command")?;
-                self.checkpoint();
                 let c = self.sandboxed("bash", &["-c", &cmd], &env)?;
+                let _workspace = self.checkpoints()?.lock_command()?;
+                anyhow::ensure!(!*self.fx.cancel.borrow(), "the turn was stopped");
+                self.undo_unavailable("shell commands can change files outside the step's tracked writes");
                 run_process(c, &cwd, timeout)
             }
             "py" => {
@@ -2653,7 +2678,6 @@ impl CellHost {
                     format!("python (with {}) -c {code}", deps.join(", "))
                 };
                 self.authorize(Effect::Exec, &target, "Run Python")?;
-                self.checkpoint();
                 let c = if deps.is_empty() || which("uv").is_none() {
                     if !deps.is_empty() {
                         bail!("installing Python packages needs uv (https://docs.astral.sh/uv/); without deps, py() uses python3");
@@ -2668,6 +2692,9 @@ impl CellHost {
                     args.extend(["python", "-c", &code]);
                     self.sandboxed("uv", &args, &[])?
                 };
+                let _workspace = self.checkpoints()?.lock_command()?;
+                anyhow::ensure!(!*self.fx.cancel.borrow(), "the turn was stopped");
+                self.undo_unavailable("Python can change files outside the step's tracked writes");
                 run_process(c, &self.gate.workspace, 300)
             }
             "web.fetch" => {

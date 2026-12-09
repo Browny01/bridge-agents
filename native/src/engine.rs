@@ -215,11 +215,10 @@ fn takes_effort(p: &crate::config::ProviderConfig) -> bool {
 pub struct CellOutput {
     pub result: cells::CellResult,
     pub printed: String,
-    pub checkpoint: Option<String>,
     /// Why the checkpoint couldn't be taken (the step then has no Undo).
     pub checkpoint_error: Option<String>,
-    /// The workspace paths the cell wrote with `fs.*`; `None` when it may have changed any file.
-    pub touched: Option<Vec<String>>,
+    pub file_changes: Vec<crate::checkpoint::FileChange>,
+    pub workspace: PathBuf,
     /// Images to show the model with the result (blob handles).
     pub images: Vec<String>,
     /// Files sent to the user with `fs.share`.
@@ -663,12 +662,6 @@ impl Engine {
         let mut running = self.running.lock().unwrap();
         let s = self.journal.session(session)?;
         let lease = self.claim_idle(session, &running)?;
-        if command.is_some() {
-            anyhow::ensure!(
-                self.journal.allows_history_lookup(session)?,
-                "plan commands require an owner conversation"
-            );
-        }
         let active = crate::plan::active_in(&self.journal, session)?;
         let (active, switch) = match command {
             Some(PlanTransition::Enter) => {
@@ -714,6 +707,10 @@ impl Engine {
         let mut files = Vec::new();
         if !attachments.is_empty() {
             let agent = self.journal.agent(&s.agent)?;
+            let workspace = Path::new(&agent.workspace);
+            std::fs::create_dir_all(workspace)?;
+            let cp = Checkpoints::new(&self.config.home, &agent.id, workspace)?;
+            let _workspace = cp.lock_workspace(false)?;
             for a in attachments.iter().take(20) {
                 let handle = a["handle"]
                     .as_str()
@@ -725,7 +722,7 @@ impl Engine {
                     .filter(|m| !m.is_empty() && *m != "application/octet-stream")
                     .unwrap_or(crate::files::mime_for(&name))
                     .to_string();
-                let path = crate::files::save_upload(Path::new(&agent.workspace), &name, &bytes)?;
+                let path = crate::files::save_upload(&cp.work_tree, &name, &bytes)?;
                 let mut f = json!({ "name": name, "mime": mime, "size": bytes.len(), "handle": handle, "path": path });
                 if mime.starts_with("image/")
                     && let Ok(view) = crate::files::view_image(&bytes)
@@ -1230,14 +1227,15 @@ impl Engine {
     ) -> Result<CellOutput> {
         let journal = self.journal.clone();
         let sid = session.to_string();
+        std::fs::create_dir_all(&agent.workspace)?;
+        let workspace = std::fs::canonicalize(&agent.workspace)?;
         let gate = {
-            let mut g = Gate::new(PathBuf::from(&agent.workspace), &self.config.home);
+            let mut g = Gate::new(workspace.clone(), &self.config.home);
             if let Some(home) = dirs::home_dir() {
                 g.read_roots.push(home);
             }
             g
         };
-        std::fs::create_dir_all(&agent.workspace).ok();
         let timeout = Duration::from_secs(self.config.limits.cell_timeout_seconds);
         let tainted = self.journal.has_event(session, "session.tainted", 0)?;
         let paused = Arc::new(AtomicU64::new(0));
@@ -1275,17 +1273,18 @@ impl Engine {
             let f: cells::Host = Rc::new(move |n: &str, a: &str| h.call(n, a));
             let result = cells::run(&code, f, timeout, paused);
             let printed = host.printed.borrow().clone();
-            let checkpoint = host.checkpoint.borrow().clone().filter(|c| !c.is_empty());
             CellOutput {
                 result,
                 printed,
-                checkpoint,
                 checkpoint_error: host.checkpoint_error.borrow().clone(),
-                touched: host
-                    .touched
+                file_changes: host
+                    .file_changes
                     .borrow()
-                    .as_ref()
-                    .map(|t| t.iter().cloned().collect()),
+                    .values()
+                    .filter(|c| c.before.as_ref() != Some(&c.after))
+                    .cloned()
+                    .collect(),
+                workspace,
                 images: host.images.borrow().clone(),
                 files: host.files.borrow().clone(),
                 ui: host.ui.borrow().clone(),
@@ -1653,9 +1652,9 @@ impl Engine {
         let CellOutput {
             result,
             printed,
-            checkpoint,
             checkpoint_error,
-            touched,
+            file_changes,
+            workspace,
             images,
             files,
             ui,
@@ -1694,32 +1693,24 @@ impl Engine {
         if !ui.is_empty() {
             data["ui"] = json!(ui);
         }
-        // Offer undo only when the cell actually changed files. Undo puts back only this cell's
-        // paths: the ones it wrote with fs.*, or (after sh/py) everything that changed meanwhile.
-        let mut undo_error = checkpoint_error;
-        if let Some(id) = checkpoint {
-            let cp = Checkpoints::new(
-                &self.config.home,
-                &agent.id,
-                std::path::Path::new(&agent.workspace),
-            );
-            match cp.changed_within(&id, touched.as_deref()) {
-                Ok(changed) if !changed.is_empty() => {
-                    data["checkpoint"] = json!(id);
-                    data["changed"] = json!(changed.iter().take(20).collect::<Vec<_>>());
-                    data["changedCount"] = json!(changed.len());
-                    data["paths"] = json!(changed);
-                }
-                Ok(_) => {}
-                Err(e) => undo_error = Some(format!("{e:#}")),
-            }
-        }
-        if let Some(e) = undo_error {
+        if let Some(e) = checkpoint_error {
             let note = format!("Undo isn't available for this step: {e}");
-            if let Some(c) = data["content"].as_str() {
-                data["content"] = json!(format!("{c}\n[note] {note}"));
+            if let Some(receipt) = data["receipt"].as_str() {
+                data["receipt"] = json!(format!("{receipt} · {note}"));
             }
             data["undoError"] = json!(note);
+        } else if let Some(first) = file_changes.first() {
+            data["checkpoint"] = json!(first.checkpoint());
+            data["changed"] = json!(
+                file_changes
+                    .iter()
+                    .take(20)
+                    .map(|c| &c.path)
+                    .collect::<Vec<_>>()
+            );
+            data["changedCount"] = json!(file_changes.len());
+            data["undoFiles"] = json!(file_changes);
+            data["undoWorkspace"] = json!(workspace.to_string_lossy());
         }
         data
     }
@@ -1807,44 +1798,50 @@ impl Engine {
     /// Puts back the files the given cell changed, as they were before it ran.
     pub fn restore(&self, session: &str, call: &str) -> Result<Value> {
         let running = self.running.lock().unwrap();
-        if running.contains_key(session) {
-            return Err(anyhow!("stop the agent before undoing its changes"));
-        }
         let s = self.journal.session(session)?;
+        let _lease = self
+            .claim_idle(session, &running)?
+            .context("stop the agent before undoing its changes")?;
+        drop(running);
         let agent = self.journal.agent(&s.agent)?;
         let events = self.journal.session_events(session)?;
-        let cell = events
+        let mut cells = events
             .iter()
-            .find(|e| e.kind == "cell.result" && e.data["call"] == call)
-            .filter(|e| e.data["checkpoint"].is_string())
-            .ok_or_else(|| anyhow!("that step has no checkpoint to restore"))?;
+            .filter(|e| e.kind == "cell.result" && e.data["call"] == call);
+        let cell = cells.next().context("no such step to undo")?;
+        anyhow::ensure!(
+            cells.next().is_none(),
+            "Undo is unavailable for a duplicate step ID"
+        );
         let id = cell.data["checkpoint"]
             .as_str()
-            .unwrap_or_default()
-            .to_string();
+            .context("that step has no checkpoint to restore")?;
+        anyhow::ensure!(
+            cell.data["undoFiles"].is_array(),
+            "Undo is unavailable for an older checkpoint without file versions"
+        );
+        let changes: Vec<crate::checkpoint::FileChange> =
+            serde_json::from_value(cell.data["undoFiles"].clone())?;
+        let first = changes
+            .first()
+            .context("that step has no file changes to undo")?;
         let cp = Checkpoints::new(
             &self.config.home,
             &agent.id,
             std::path::Path::new(&agent.workspace),
-        );
-        // Only the paths this step changed go back, so a sibling sub-agent's work and other
-        // conversations' files stay. (Steps from before paths were recorded restore it all.)
-        let before = match cell.data["paths"].as_array() {
-            Some(paths) => {
-                let paths: Vec<String> = paths
-                    .iter()
-                    .filter_map(|p| p.as_str().map(String::from))
-                    .collect();
-                cp.restore_paths(&id, &paths)?
-            }
-            None => cp.restore(&id)?,
-        };
-        self.journal.append(
-            session,
-            "checkpoint.restored",
-            json!({ "call": call, "checkpoint": id, "undo": before }),
         )?;
-        Ok(json!({ "restored": id, "undo": before }))
+        anyhow::ensure!(
+            cell.data["undoWorkspace"] == cp.work_tree.to_string_lossy().as_ref(),
+            "the agent's workspace moved since this step"
+        );
+        cp.restore(&changes, || {
+            self.journal.append(
+                session,
+                "checkpoint.restored",
+                json!({ "call": call, "checkpoint": id, "undo": first.after_id() }),
+            )?;
+            Ok(json!({ "restored": id, "undo": first.after_id() }))
+        })
     }
 
     /// Stores the full output as a blob and builds what the model sees plus its receipt.

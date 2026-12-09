@@ -388,7 +388,19 @@ pub fn messages_for(events: &[Event], fold_seq: i64, model: Option<&str>) -> Vec
             "plan.approved" => approved = Some(&e.data),
             "user.message" => {
                 flush(&mut out, &mut pending, &toolsets);
-                let mut text = e.data["text"].as_str().unwrap_or("").to_string();
+                let mut text = if let Some(f) = e.data.get("form") {
+                    format!(
+                        "[Form {} sent from ui {}] {}",
+                        f["title"]
+                            .as_str()
+                            .map(|t| format!("\"{t}\""))
+                            .unwrap_or_default(),
+                        f["ui"].as_str().unwrap_or(""),
+                        f["values"]
+                    )
+                } else {
+                    e.data["text"].as_str().unwrap_or("").to_string()
+                };
                 // Plan mode rides on the message, so the cached prefix never changes.
                 if e.data["mode"] == "plan" {
                     text = format!("{}\n\n{text}", crate::plan::MODE_NOTE);
@@ -408,17 +420,6 @@ pub fn messages_for(events: &[Event], fold_seq: i64, model: Option<&str>) -> Vec
                 if let Some(n) = notes.get(&e.seq) {
                     text.push_str("\n\n");
                     text.push_str(n);
-                }
-                if let Some(f) = e.data.get("form") {
-                    text = format!(
-                        "{text}\n[Form {} sent from ui {}] {}",
-                        f["title"]
-                            .as_str()
-                            .map(|t| format!("\"{t}\""))
-                            .unwrap_or_default(),
-                        f["ui"].as_str().unwrap_or(""),
-                        f["values"]
-                    );
                 }
                 let mut images = Vec::new();
                 for a in e.data["attachments"].as_array().into_iter().flatten() {

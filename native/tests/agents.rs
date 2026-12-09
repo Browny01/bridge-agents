@@ -740,7 +740,7 @@ async fn agents_made_in_bridge_can_be_deleted_with_their_conversations() {
 #[tokio::test(flavor = "multi_thread")]
 async fn parallel_children_both_get_undo_and_undo_keeps_the_siblings_work() {
     let r = rig("[limits]\nturn_tokens = 400000\n", "");
-    // A workspace with many files makes each checkpoint's `git add -A` slow enough to overlap.
+    // Unrelated workspace files must survive concurrent writes and Undo.
     let ws = r.home.parent().unwrap().join("ws");
     std::fs::create_dir_all(ws.join("bulk")).unwrap();
     for i in 0..1500 {
@@ -871,7 +871,7 @@ async fn a_checkpoint_failure_is_visible_on_the_cell_result() {
     let cell = &cells[0];
     assert_eq!(cell["ok"], true, "{cell}");
     assert!(cell["checkpoint"].is_null(), "{cell}");
-    for field in ["undoError", "content"] {
+    for field in ["undoError", "receipt"] {
         assert!(
             cell[field]
                 .as_str()
