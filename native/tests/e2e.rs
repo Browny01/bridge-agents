@@ -604,3 +604,97 @@ unsafe fn libc_kill(pid: i32) {
         libc_kill_raw(pid, 9);
     }
 }
+
+/// Slash commands over the wire, as Bridge sends them: `runtime.describe` lists the commands
+/// the runtime reads, `/compact` runs as its own job with a terminal event and a reply, and
+/// other "/…" text is an ordinary message.
+#[tokio::test]
+async fn slash_commands_over_the_wire() {
+    let dir = tempfile::tempdir().unwrap();
+    let (home, ws, port) = (dir.path().join("home"), dir.path().join("ws"), free_port());
+    setup(
+        &home,
+        &ws,
+        port,
+        json!([{"text": "One."}, {"text": "Two."}, {"text": "A hosts file."}]),
+    );
+    let mut server = start(&home);
+    let mut sock = connect(&home, port).await;
+    let mut events = vec![];
+    let described = call(&mut sock, 1, "runtime.describe", json!({}), &mut events).await;
+    assert_eq!(described["commands"][0][0], "compact", "{described}");
+    let session = call(
+        &mut sock,
+        2,
+        "sessions.create",
+        json!({"agent": "default"}),
+        &mut events,
+    )
+    .await;
+    let sid = session["id"].as_str().unwrap().to_string();
+    call(&mut sock, 3, "events.subscribe", json!({}), &mut events).await;
+    let upload = call(
+        &mut sock,
+        4,
+        "blobs.write",
+        json!({"data": "YWJj", "name": "note.txt"}),
+        &mut events,
+    )
+    .await;
+    let mut id = 10;
+    let path = "/etc/hosts  what is it?  \n";
+    let attached = "/compact  keep the attachment  ";
+    for text in ["first", "second", "/compact", path, "/compactly", attached] {
+        events.clear();
+        id += 1;
+        let mut params = json!({"session": sid, "text": text});
+        if text == attached {
+            params["attachments"] = json!([{"name": "note.txt", "handle": upload["handle"]}]);
+        }
+        let r = call(&mut sock, id, "turn.submit", params, &mut events).await;
+        assert_eq!(r["ok"], true, "{r}");
+        let done = wait_event(&mut sock, &mut events, |e| {
+            matches!(e["kind"].as_str(), Some("turn.done" | "turn.error"))
+        })
+        .await;
+        assert_eq!(done["kind"], "turn.done", "{done}");
+    }
+    let got = call(
+        &mut sock,
+        99,
+        "sessions.get",
+        json!({"id": sid}),
+        &mut events,
+    )
+    .await;
+    let evs = got["events"].as_array().unwrap();
+    let omitted: Vec<&Value> = evs
+        .iter()
+        .filter(|e| e["kind"] == "context.omitted")
+        .collect();
+    assert_eq!(omitted.len(), 1);
+    assert_eq!(omitted[0]["data"]["manual"], true);
+    let replies: Vec<&str> = evs
+        .iter()
+        .filter(|e| e["kind"] == "assistant.message")
+        .filter_map(|e| e["data"]["text"].as_str())
+        .collect();
+    assert_eq!(
+        replies[2].split(':').next(),
+        Some("Compacted 2 earlier turns")
+    );
+    // The path message went to the model as an ordinary message and got a reply.
+    assert_eq!(replies.len(), 6, "{replies:?}");
+    for text in [path, "/compactly", attached] {
+        let message = evs
+            .iter()
+            .find(|e| e["kind"] == "user.message" && e["data"]["text"] == text)
+            .unwrap();
+        assert!(message["data"]["command"].is_null());
+        if text == attached {
+            assert_eq!(message["data"]["attachments"][0]["name"], "note.txt");
+        }
+    }
+    server.kill().unwrap();
+    let _ = server.wait();
+}

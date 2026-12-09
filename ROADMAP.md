@@ -24,7 +24,9 @@ Last updated 2026-12-08, during days 13 and 14 of 14.
   - About 1,240 fixed tokens per model call; Hermes uses about 12,000.
   - Long outputs are stored and replaced by short receipts.
   - Old steps are folded only when that saves money.
-  - A working-set cap applies: past it, the oldest turns are left out and the agent keeps a one-line list of what you asked in them. Long conversations no longer grow until the model's window overflows.
+  - A working-set cap applies: past it, the oldest turns are left out. A model-written summary of them (on the cheapest model, within budget) and a list of what you asked lead the next prompt. Long conversations no longer grow until the model's window overflows.
+  - `/compact [what to keep]` does the same on demand, from Bridge or `bridge chat`.
+- ✅ **Project instructions.** The workspace root's `AGENTS.md`, `CLAUDE.md` or `.cursorrules` is followed once you approve that version (approval card or `bridge project trust`); a changed file asks again.
 - ✅ **Steering and cancel.** A message sent mid-task steers the running task. Stop cancels it.
 - ✅ **Models:**
   - OpenAI (Chat Completions and Responses)
@@ -121,7 +123,7 @@ Last updated 2026-12-08, during days 13 and 14 of 14.
 
 | #   | Feature                                                                                                                                                                                                                                                                                     | Plan day |
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| 1   | 🚧 **Arena:** harness and 20 everyday tasks built ([packages/arena](packages/arena)) and dry-run with mock models. Not yet run against real models, so [benchmarks.md](docs/native/benchmarks.md) has no real numbers                                                                       | 13       |
+| 1   | 🚧 **Arena:** harness and 24 everyday tasks built, including multi-turn ones ([packages/arena](packages/arena)), and dry-run with mock models. Not yet run against real models, so [benchmarks.md](docs/native/benchmarks.md) has no real numbers                                           | 13       |
 | 2   | 🚧 **1.0 release:**<br>• ✅ crash-resume fuzzing and reconnect reconciliation<br>• ✅ permission gate review ([findings](docs/native/permission-gate-review.md))<br>• ✅ reproducible Linux and macOS binary workflow (not yet published)<br>• ⬜ a Bridge release with the Native platform | 14       |
 
 ## After 1.0
@@ -131,7 +133,8 @@ These deepen the version-1 features. Each is measured before and after with the 
 - Full replay of browser and desktop routines, including teach-by-takeover (takeovers are already recorded as steps).
 - Live viewing and accessibility trees on macOS without Cua Driver; Windows desktops.
 - Value-level taint tracking (so private data can't leave in a web address after a page is read), DNS-rebinding protection for the managed browser, and a Windows sandbox.
-- A model-written summary of turns the working-set cap leaves out, and a marker in Bridge where the agent's view starts.
+- A marker in Bridge where the agent's view starts (summaries of left-out turns shipped).
+- The rest of the [upgrade plan](docs/native/upgrade-plan.md): plan mode, search across past conversations, hooks, background processes, fork and rewind.
 - A personal replay suite for the learner.
 - MCP and ACP server endpoints; Claude Code, Codex and Gemini CLI as contractors.
 - Push notifications with approve and deny buttons on iPhone.

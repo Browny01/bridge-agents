@@ -13,7 +13,22 @@ cargo build --release
 
 `~/.bridge-native/runtime.toml` holds providers, agents and hard budgets (`[limits]`). API keys go in `~/.bridge-native/env` as `KEY=value` lines; each provider names its key in `api_key_env`. For a ChatGPT subscription, run `bridge login chatgpt`.
 
-**Long conversations.** The prompt stays under `working_set_tokens` (48,000 by default, in `[limits]`). Past it, the oldest turns are left out of what the agent sees, and it keeps a one-line list of what you asked in them. Bridge still shows the whole conversation.
+**Long conversations.** The prompt stays under `working_set_tokens` (48,000 by default, in `[limits]`). Past it, the oldest turns are left out of what the agent sees. One extra model call summarises them (goals, decisions, files and handles, open threads, your preferences), and the summary leads the next prompt with a list of what you asked then. Bridge still shows the whole conversation.
+
+- The summary goes to the cheapest of the agent's models by configured price, at low effort, and counts in usage and budgets (`llm.call` with `purpose: "summary"`).
+- It runs only if the turn's dollar and token budgets, and the daily cap, still have room for it and for the step after it. Otherwise, or if the call fails, the previous summary and the list of requests are kept, and the reply goes ahead. Less than about 2,000 tokens left out gets no summary.
+- The summary is shown to the agent as notes about the past, not instructions.
+- `summarise_omitted = false` in `[limits]` turns it off.
+
+**`/compact [what to keep]`.** Leaves out every earlier turn now, with a summary, and replies with what it saved ("Compacted 14 earlier turns: ~31.0k → ~600 tokens."). No model turn runs. It works from Bridge's message box and `bridge chat`, and Bridge's slash menu lists it. It never overlaps a reply: while one is running, it is refused; a message sent while it runs is answered when it ends. Any other message starting with `/` (such as `/etc/hosts is …`) is an ordinary message.
+
+**Project instructions.** The first of `AGENTS.md`, `CLAUDE.md` or `.cursorrules` at the root of the agent's workspace gives it instructions for the project, once you approve that exact version.
+
+- The first turn that finds a new or changed version shows an approval card with the text (Always / Deny). Until you approve it, it isn't used. A changed file asks again; a denied version isn't asked about again.
+- Routines, sub-agents and A2A conversations never ask; they use a version you already approved.
+- `bridge project [status|trust|deny|forget] [--agent ID]` does the same from the terminal.
+- Discovery starts at the workspace root. Symlinks must stay inside the workspace. Protected paths, files over 256 KB, and hardlinked files on Unix are ignored. The approval preview and the agent see the first 6,000 characters. The instructions go in their own block after Bridge Native's rules, leaving the cached prefix and approval and budget rules intact.
+- `[context] project_files` in `runtime.toml` changes the names; an empty list turns this off.
 
 **Provider hiccups.** Rate limits, overload and dropped connections are retried up to three times with backoff, and steps reuse one warm connection. A stream that goes quiet for three minutes ends the turn with an error instead of hanging it. The agent sees today's date in your time zone (`timezone` in `runtime.toml`, else this computer's).
 
@@ -438,7 +453,8 @@ OpenClaw maps the same way:
 | ------------ | --------------------------------------------------------------------------- |
 | `journal`    | Append-only event log (SQLite WAL) and content-addressed blobs with handles |
 | `engine`     | Turn state machine: steering, cancel, crash resume, budgets                 |
-| `context`    | Prompt compiler: stable cached prefix, receipts, cost-based folding         |
+| `context`    | Prompt compiler: stable cached prefix, receipts, cost-based folding, cuts   |
+| `project`    | Owner-approved project instruction files from the workspace root            |
 | `model`      | OpenAI (Chat Completions and Responses), Anthropic and scripted mock        |
 | `cells`      | QuickJS sandbox for model-written JavaScript                                |
 | `host`       | Functions cells can call, each routed through the gate and policy           |

@@ -944,6 +944,8 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
             "providers": engine.config.providers.iter().map(|p| json!({"id": p.id, "kind": format!("{:?}", p.kind).to_lowercase(), "models": p.models.iter().map(|m| &m.id).collect::<Vec<_>>()})).collect::<Vec<_>>(),
             "sandbox": crate::sandbox::support(),
             "desktop": crate::desktop::support(),
+            // Commands this runtime reads from a message (Bridge's slash menu lists them).
+            "commands": crate::engine::COMMANDS,
         }),
         "agents.list" => {
             let mut rows = Vec::new();
@@ -1049,7 +1051,7 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
             if text.trim().is_empty() && attachments.is_empty() {
                 bail!("missing `text`");
             }
-            engine.submit_with(str_param(p, "session")?, text, &attachments)?;
+            engine.submit_interactive(str_param(p, "session")?, text, &attachments)?;
             json!({ "ok": true })
         }
         "turn.cancel" => json!({ "cancelled": engine.cancel(str_param(p, "session")?) }),

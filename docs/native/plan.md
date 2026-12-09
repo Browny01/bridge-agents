@@ -87,7 +87,7 @@ These deepen version-1 features. Each one is measured with [Bridge Arena](benchm
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Muscle memory | Full trajectory compilation for browser and desktop UI with assertions and self-healing; teach by takeover                                            |
 | Safety        | Value-level taint tracking in cells (GET addresses carrying private data); DNS-rebinding guard in the managed browser; Windows sandbox; AgentDojo run |
-| Context       | Model-written summary of omitted turns; Bridge marker for where the agent's view starts; cached per-event sizes in the fold planner                   |
+| Context       | ✅ Model-written summary of omitted turns and `/compact`; Bridge marker for where the agent's view starts; cached per-event sizes in the fold planner |
 | Memory        | Local embeddings for recall, if the Arena shows lexical recall missing notes that matter                                                              |
 | Learner       | Personal replay suite, canary rollout, auto-rollback, harness change proposals as branches                                                            |
 | Governor      | Per-user contextual bandit and consult-at-checkpoints                                                                                                 |

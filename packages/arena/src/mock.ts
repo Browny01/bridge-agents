@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { SocketFactory, WireSocket } from '@bridge/core';
 import { SseParser, type AgentHttp, type AgentHttpRequest } from '@bridge/agents';
-import { folderIn } from './runner';
+import { folderIn, messagesOf } from './runner';
 import { tasks } from './tasks';
 
 /** Decides which answers a mock gets wrong (task id, attempt): for testing the scoring. */
@@ -23,15 +23,39 @@ export interface Solved {
   tokens: number;
 }
 
-/** Answers a prompt with its task's reference solution, applying its file changes. */
-export function solve(prompt: string, fail: FailWhen = () => false): Solved {
-  const dir = folderIn(prompt);
+/**
+ * Answers a message with its task's reference solution. `earlier` holds the conversation's earlier
+ * user messages, so a later turn that doesn't name the folder still finds its task. Middle turns
+ * get `replies[i]`; the file changes are applied on the last turn.
+ */
+export function solve(
+  prompt: string,
+  fail: FailWhen = () => false,
+  earlier: string[] = [],
+): Solved {
+  const dir = folderIn(prompt) ?? [...earlier].reverse().map(folderIn).find(Boolean);
   const m = dir ? /([a-z0-9-]+)-(\d+)$/.exec(path.basename(dir)) : null;
   const t = m && tasks.find((x) => x.id === m[1]);
   const tokens = Math.ceil(prompt.length / 4) + 1_240;
   if (!dir || !m || !t) return { reply: 'I could not find the task.', changed: [], tokens };
+  const messages = messagesOf(t, dir);
+  const start = messages.findIndex(
+    (msg, i) =>
+      msg.fresh &&
+      messages[i + earlier.length]?.text === prompt &&
+      (earlier.length === 0 || !messages[i + earlier.length]?.fresh) &&
+      earlier.every(
+        (text, j) => messages[i + j]?.text === text && (j === 0 || !messages[i + j]?.fresh),
+      ),
+  );
+  const turn = start < 0 ? -1 : start + earlier.length;
+  if (turn < 0) return { reply: 'I could not find the task.', changed: [], tokens };
   if (fail(t.id, Number(m[2]))) return { reply: 'I am not sure.', changed: [], tokens };
   const ref = t.reference(t.fixtures);
+  if (turn < messages.length - 1) {
+    const reply = ref.replies?.[turn] ?? 'OK.';
+    return { reply, changed: [], tokens: tokens + Math.ceil(reply.length / 4) };
+  }
   const changed: string[] = [];
   for (const [name, content] of Object.entries(ref.files ?? {})) {
     const file = path.join(dir, name);
@@ -76,6 +100,7 @@ function rpcSocket(
 export function mockNative(fail?: FailWhen): SocketFactory {
   let seq = 0;
   const spent = new Map<string, { tokens: number; calls: number }>();
+  const said = new Map<string, string[]>();
   return async () =>
     rpcSocket((method, p, push) => {
       const event = (session: string, kind: string, data: object, durable = true) =>
@@ -96,9 +121,16 @@ export function mockNative(fail?: FailWhen): SocketFactory {
           const session = String(p.session);
           const text = String(p.text ?? '');
           setTimeout(() => {
-            const s = solve(text, fail);
-            spent.set(session, { tokens: s.tokens, calls: s.changed.length ? 2 : 1 });
-            event(session, 'user.message', { text });
+            const earlier = said.get(session) ?? [];
+            const s = solve(text, fail, earlier);
+            said.set(session, [...earlier, text]);
+            const u = spent.get(session) ?? { tokens: 0, calls: 0 };
+            spent.set(session, {
+              tokens: u.tokens + s.tokens,
+              calls: u.calls + (s.changed.length ? 2 : 1),
+            });
+            const command = /^\/compact(?:\s|$)/.test(text) ? { command: 'compact' } : {};
+            event(session, 'user.message', { text, ...command });
             event(session, 'turn.state', { state: 'thinking' }, false);
             if (s.changed.length) {
               const call = { id: 'c1', name: 'run', args: JSON.stringify({ code: 'fs.write(…)' }) };
@@ -110,7 +142,9 @@ export function mockNative(fail?: FailWhen): SocketFactory {
                 content: '',
               });
             }
-            event(session, 'assistant.message', { text: s.reply, calls: [] });
+            if (command.command && s.reply.startsWith('Compacted '))
+              event(session, 'context.omitted', { manual: true });
+            event(session, 'assistant.message', { text: s.reply, calls: [], ...command });
             event(session, 'turn.done', {});
           }, 0);
           return { result: { ok: true } };
@@ -132,6 +166,7 @@ export function mockNative(fail?: FailWhen): SocketFactory {
 
 /** A fake Hermes gateway (canonical session authority, no Agent Screen). */
 export function mockHermes(fail?: FailWhen): SocketFactory {
+  const said = new Map<string, string[]>();
   return async () => {
     const { socket, push } = rpcSocket((method, p, push) => {
       const event = (session: string, type: string, payload: object) =>
@@ -151,7 +186,10 @@ export function mockHermes(fail?: FailWhen): SocketFactory {
         case 'prompt.submit': {
           const session = String(p.session_id);
           setTimeout(() => {
-            const s = solve(String(p.text ?? ''), fail);
+            const text = String(p.text ?? '');
+            const earlier = said.get(session) ?? [];
+            const s = solve(text, fail, earlier);
+            said.set(session, [...earlier, text]);
             event(session, 'message.start', {});
             if (s.changed.length) {
               event(session, 'tool.start', { tool_id: 't1', name: 'write_file' });
@@ -176,15 +214,22 @@ export function mockHermes(fail?: FailWhen): SocketFactory {
 
 /** A fake OpenClaw gateway: the OpenAI-compatible HTTP surface with streamed replies and usage. */
 export function mockOpenClaw(fail?: FailWhen): AgentHttp {
+  // OpenClaw keeps each conversation itself, keyed by a header; requests carry only the new message.
+  const said = new Map<string, string[]>();
   const reply = (request: AgentHttpRequest) => {
     if (request.path.endsWith('/models'))
       return { status: 200, body: JSON.stringify({ data: [{ id: 'openclaw/arena' }] }) };
     const body = JSON.parse(request.body ?? '{}') as {
       messages?: { role: string; content: unknown }[];
     };
-    const last = body.messages?.filter((m) => m.role === 'user').at(-1)?.content;
-    const text = typeof last === 'string' ? last : JSON.stringify(last ?? '');
-    const s = solve(text, fail);
+    const sent = (body.messages ?? [])
+      .filter((m) => m.role === 'user')
+      .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '')));
+    const key = request.headers?.['x-openclaw-session-key'] ?? '';
+    const earlier = [...(said.get(key) ?? []), ...sent.slice(0, -1)];
+    const text = sent.at(-1) ?? '';
+    said.set(key, [...earlier, text]);
+    const s = solve(text, fail, earlier);
     const prompt = Math.ceil(text.length / 4);
     const sse = [
       { choices: [{ delta: { content: s.reply } }] },

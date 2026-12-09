@@ -27,6 +27,7 @@ pub mod mcp_auth;
 pub mod memory;
 pub mod model;
 pub mod policy;
+pub mod project;
 pub mod rfb;
 pub mod routines;
 pub mod sandbox;

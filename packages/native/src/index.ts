@@ -354,9 +354,25 @@ export class BridgeNativeProvider implements AgentProvider {
       }
       if (section === 'schedule.preview')
         return this.rpc.call<Record<string, unknown>>('routines.preview', params);
+      // Bridge's slash menu: `[name, description]` pairs for the commands this runtime handles.
+      // An older runtime lists none.
+      if (section === 'commands') {
+        const d = await this.rpc.call<{ commands?: unknown }>('runtime.describe');
+        const pairs = Array.isArray(d.commands)
+          ? d.commands.filter(
+              (c): c is [string, string] =>
+                Array.isArray(c) && typeof c[0] === 'string' && typeof c[1] === 'string',
+            )
+          : [];
+        return { pairs };
+      }
       throw new Error('Bridge Native manages this from runtime files for now (see ROADMAP.md).');
     },
     write: async (action, profile, params) => {
+      // Every message starting with "/" comes here first. The runtime reads its own commands
+      // from the message, and anything else (a path such as /etc/hosts) is ordinary text, so
+      // Bridge sends the message exactly as typed: no `message` field keeps the original text.
+      if (action === 'command') return { type: 'send' };
       if (action === 'capabilities.save') {
         if (Array.isArray(params.disabled_skills))
           await this.rpc.call('skills.configure', { disabled: params.disabled_skills });
