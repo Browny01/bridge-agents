@@ -31,7 +31,7 @@
   --color-border-strong: rgb(255 255 255 / 0.13);
   --color-text: #f4f4f5;
   --color-text-secondary: #a1a1aa;
-  --color-text-tertiary: #8b8b94;
+  --color-text-tertiary: #92929b;
   --color-text-inverse: #0a0a0b;
   --color-accent: var(--accent, #eeeeee);
   --color-accent-fg: var(--accent-text, #111111);
@@ -134,7 +134,7 @@
   --color-border-strong: rgb(10 10 15 / 0.14);
   --color-text: #0a0a0b;
   --color-text-secondary: #5f5f67;
-  --color-text-tertiary: #6f6f77;
+  --color-text-tertiary: #68686f;
   --color-text-inverse: #ffffff;
   --color-accent: var(--accent, #171717);
   --color-accent-fg: var(--accent-text, #ffffff);
