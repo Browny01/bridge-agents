@@ -24,41 +24,62 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import { Button, IconButton } from '@bridge/ui';
+import { Badge, Button, IconButton, ListItem, SearchField } from '@bridge/ui';
 import { useBridge } from '../lib/store';
 import { BridgeMark } from './Brand';
 import { usePeers } from '../lib/peers';
 import { Group, Kbd, Row, Segmented, Slider, Swatch, Toggle } from './settings-ui';
 
-const sections: { heading: string; items: [string, string, LucideIcon][] }[] = [
+/** Settings navigation. The optional fourth entry holds extra words the sidebar search matches. */
+const sections: { heading: string; items: [string, string, LucideIcon, string?][] }[] = [
   {
     heading: 'General',
     items: [
-      ['connections', 'Connections', Server],
-      ['appearance', 'Appearance', Palette],
-      ['account', 'Bridge Account', ShieldCheck],
+      ['connections', 'Connections', Server, 'hermes gateway platform host connect'],
+      [
+        'appearance',
+        'Appearance',
+        Palette,
+        'theme dark light system accent colour color font size width bubbles chat notifications motion',
+      ],
+      ['account', 'Bridge Account', ShieldCheck, 'sync sign in login profile'],
     ],
   },
   {
     heading: 'Agent',
     items: [
-      ['capabilities', 'Skills & tools', Sparkles],
-      ['mcp', 'MCP servers', Plug],
-      ['memory', 'Memory', Brain],
-      ['tasks', 'Routines & tasks', Clock3],
+      ['capabilities', 'Skills & tools', Sparkles, 'toolsets abilities'],
+      ['mcp', 'MCP servers', Plug, 'plugins integrations'],
+      ['memory', 'Memory', Brain, 'remember notes'],
+      ['tasks', 'Routines & tasks', Clock3, 'schedule cron jobs'],
     ],
   },
   {
     heading: 'System',
     items: [
-      ['usage', 'Usage', Gauge],
-      ['logs', 'Diagnostics', ScrollText],
-      ['activity', 'Activity', Activity],
-      ['shortcuts', 'Shortcuts', Keyboard],
-      ['about', 'About Bridge', CircleHelp],
+      ['usage', 'Usage', Gauge, 'plan billing credits limits'],
+      ['logs', 'Diagnostics', ScrollText, 'logs debug'],
+      ['activity', 'Activity', Activity, 'events alerts'],
+      ['shortcuts', 'Shortcuts', Keyboard, 'keyboard keys hotkeys'],
+      ['about', 'About Bridge', CircleHelp, 'version update privacy'],
     ],
   },
 ];
+
+/** Sections whose label, group or keywords contain every word of the query. */
+function filterSections(query: string) {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return sections;
+  return sections
+    .map((group) => ({
+      ...group,
+      items: group.items.filter(([, label, , keywords = '']) => {
+        const haystack = `${group.heading} ${label} ${keywords}`.toLowerCase();
+        return words.every((word) => haystack.includes(word));
+      }),
+    }))
+    .filter((group) => group.items.length);
+}
 
 function ThemeCard({
   theme,
@@ -331,6 +352,8 @@ export function Settings() {
   const setTab = (tab: string) => useBridge.setState({ settingsSection: tab });
   const activity = useActivity((state) => state.items);
   const nav = useRef<HTMLElement>(null);
+  const [query, setQuery] = useState('');
+  const visible = filterSections(query);
   useEffect(() => {
     // On phones the section list scrolls sideways; keep the active pill in view.
     nav.current
@@ -348,24 +371,42 @@ export function Settings() {
       </header>
       <p className="sr-only">Manage agent connections, appearance, and Bridge information.</p>
       <div className="settings-layout">
-        <nav aria-label="Settings" ref={nav}>
-          {sections.map((group) => (
-            <div className="settings-nav-group" key={group.heading}>
-              <span className="settings-nav-label">{group.heading}</span>
-              {group.items.map(([key, label, Icon]) => (
-                <button
-                  key={key}
-                  className={tab === key ? 'selected' : ''}
-                  aria-current={tab === key ? 'page' : undefined}
-                  onClick={() => setTab(key)}
-                >
-                  <Icon size={18} />
-                  {label}
-                </button>
-              ))}
-            </div>
-          ))}
-        </nav>
+        <div className="settings-sidebar">
+          <SearchField
+            className="settings-search"
+            label="Search settings"
+            placeholder="Search settings…"
+            value={query}
+            onValueChange={setQuery}
+            onKeyDown={(e) => {
+              const first = visible[0]?.items[0];
+              if (e.key === 'Enter' && first) setTab(first[0]);
+            }}
+          />
+          <nav aria-label="Settings" ref={nav}>
+            {visible.map((group) => (
+              <div className="settings-nav-group" key={group.heading}>
+                <span className="settings-nav-label">{group.heading}</span>
+                {group.items.map(([key, label, Icon]) => (
+                  <ListItem
+                    key={key}
+                    selected={tab === key}
+                    aria-current={tab === key ? 'page' : undefined}
+                    icon={<Icon size={18} />}
+                    onClick={() => setTab(key)}
+                  >
+                    {label}
+                  </ListItem>
+                ))}
+              </div>
+            ))}
+            {!visible.length && (
+              <p className="settings-nav-empty" role="status">
+                No settings match “{query.trim()}”.
+              </p>
+            )}
+          </nav>
+        </div>
         <div className="settings-body">
           <div className="settings-content" key={tab}>
             {tab === 'connections' ? (
@@ -408,10 +449,10 @@ export function Settings() {
                     title="Hermes chat & Agent Screen"
                     hint="Management features depend on the connected Hermes version."
                   >
-                    <span className="pill">Supported</span>
+                    <Badge tone="success">Supported</Badge>
                   </Row>
                   <Row title="Voice & native mobile extras" hint="Planned for a later release.">
-                    <span className="pill pill-muted">Later</span>
+                    <Badge>Later</Badge>
                   </Row>
                   <Row
                     title="Privacy"
