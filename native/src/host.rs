@@ -540,48 +540,74 @@ impl CellHost {
         Ok(self.vault.borrow().clone().unwrap_or_default())
     }
 
-    /// Takes the pre-change checkpoint the first time this cell changes anything. A failure
-    /// is kept and shown with the cell's result ("Undo isn't available for this step").
-    fn checkpoint(&self) {
-        *self.touched.borrow_mut() = None;
-        self.take_checkpoint();
+    fn checkpoints(&self) -> Result<Checkpoints> {
+        Checkpoints::new(&self.fx.home, &self.fx.agent, &self.gate.workspace)
     }
 
-    /// `checkpoint` before writing one known file: Undo of this cell then covers only the
-    /// files it wrote this way.
-    fn checkpoint_file(&self, path: &Path) {
-        let ws = self
-            .gate
-            .workspace
-            .canonicalize()
-            .unwrap_or(self.gate.workspace.clone());
-        match path.strip_prefix(&ws) {
-            Ok(rel)
-                if rel
-                    .components()
-                    .all(|c| matches!(c, std::path::Component::Normal(_))) =>
-            {
-                if let Some(t) = self.touched.borrow_mut().as_mut() {
-                    let name = rel.to_string_lossy();
-                    #[cfg(windows)]
-                    let name = name.replace('\\', "/");
-                    t.insert(name.into());
+    fn undo_unavailable(&self, why: impl ToString) {
+        self.checkpoint_error
+            .borrow_mut()
+            .get_or_insert_with(|| why.to_string());
+    }
+
+    fn change_file(
+        &self,
+        raw: &str,
+        path: &Path,
+        change: impl FnOnce() -> Result<Value>,
+    ) -> Result<Value> {
+        let cp = self.checkpoints()?;
+        let _workspace = cp.lock_workspace(true)?;
+        anyhow::ensure!(!*self.fx.cancel.borrow(), "the turn was stopped");
+        anyhow::ensure!(
+            self.gate.write_path(raw)? == path,
+            "file moved while waiting to write"
+        );
+        if self.checkpoint_error.borrow().is_some() {
+            return change();
+        }
+        let snapshot = || {
+            let rel = path.strip_prefix(&cp.work_tree)?;
+            let name = rel.to_str().context("Undo needs a UTF-8 path")?.to_string();
+            let lock = cp.lock_repo()?;
+            let before = cp.version(path, true)?;
+            Ok::<_, anyhow::Error>((name, lock, before))
+        };
+        let (name, _repo, before) = match snapshot() {
+            Ok(snapshot) => snapshot,
+            Err(e) => {
+                self.undo_unavailable(format!("{e:#}"));
+                return change();
+            }
+        };
+        let result = change()?;
+        match cp.version(path, true) {
+            Ok(Some(after)) if before.as_ref() != Some(&after) => {
+                let mut changes = self.file_changes.borrow_mut();
+                if let Some(earlier) = changes.get_mut(&name) {
+                    if before.as_ref() == Some(&earlier.after) {
+                        earlier.after = after;
+                    } else {
+                        self.undo_unavailable(format!(
+                            "{name} changed between writes in this step"
+                        ));
+                    }
+                } else {
+                    changes.insert(
+                        name.clone(),
+                        FileChange {
+                            path: name,
+                            before,
+                            after,
+                        },
+                    );
                 }
             }
-            _ => *self.touched.borrow_mut() = None,
+            Ok(Some(_)) => {}
+            Ok(None) => self.undo_unavailable(format!("{name} disappeared during the write")),
+            Err(e) => self.undo_unavailable(format!("{e:#}")),
         }
-        self.take_checkpoint();
-    }
-
-    fn take_checkpoint(&self) {
-        if self.checkpoint.borrow().is_some() || self.checkpoint_error.borrow().is_some() {
-            return;
-        }
-        let cp = Checkpoints::new(&self.fx.home, &self.fx.agent, &self.gate.workspace);
-        match cp.take(&format!("before {}", self.fx.call)) {
-            Ok(id) => *self.checkpoint.borrow_mut() = Some(id),
-            Err(e) => *self.checkpoint_error.borrow_mut() = Some(format!("{e:#}")),
-        }
+        Ok(result)
     }
 
     fn authorize(&self, effect: Effect, target: &str, title: &str) -> Result<Decision> {
@@ -2350,6 +2376,7 @@ impl CellHost {
     }
 
     fn dispatch(&self, name: &str, a: &[Value]) -> Result<Value> {
+        anyhow::ensure!(!*self.fx.cancel.borrow(), "the turn was stopped");
         let s = |i: usize| -> Result<String> {
             a.get(i)
                 .and_then(|v| v.as_str())
@@ -2628,8 +2655,10 @@ impl CellHost {
                     }
                 }
                 self.authorize(Effect::Exec, &cmd, "Run a shell command")?;
-                self.checkpoint();
                 let c = self.sandboxed("bash", &["-c", &cmd], &env)?;
+                let _workspace = self.checkpoints()?.lock_command()?;
+                anyhow::ensure!(!*self.fx.cancel.borrow(), "the turn was stopped");
+                self.undo_unavailable("shell commands can change files outside the step's tracked writes");
                 run_process(c, &cwd, timeout)
             }
             "py" => {
@@ -2667,6 +2696,9 @@ impl CellHost {
                     args.extend(["python", "-c", &code]);
                     self.sandboxed("uv", &args, &[])?
                 };
+                let _workspace = self.checkpoints()?.lock_command()?;
+                anyhow::ensure!(!*self.fx.cancel.borrow(), "the turn was stopped");
+                self.undo_unavailable("Python can change files outside the step's tracked writes");
                 run_process(c, &self.gate.workspace, 300)
             }
             "web.fetch" => {

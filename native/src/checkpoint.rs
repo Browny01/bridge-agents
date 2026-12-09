@@ -12,9 +12,31 @@
 
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+pub(crate) struct FileLock(pub(crate) File);
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        // A forked child can briefly retain the descriptor until it execs.
+        let _ = self.0.unlock();
+    }
+}
+
+pub(crate) fn lock_file(path: &Path) -> Result<FileLock> {
+    fs::create_dir_all(path.parent().context("lock file has no parent directory")?)?;
+    Ok(FileLock(
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?,
+    ))
+}
 
 /// One lock per shadow repository, shared by every `Checkpoints` value in this process.
 fn repo_lock(git_dir: &Path) -> Arc<Mutex<()>> {

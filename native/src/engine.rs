@@ -6,7 +6,7 @@
 
 use crate::approvals::Approvals;
 use crate::cells;
-use crate::checkpoint::Checkpoints;
+use crate::checkpoint::{Checkpoints, FileLock};
 use crate::config::{AgentSeed, Config};
 use crate::context::{self, FoldPrices};
 use crate::gate::Gate;
@@ -40,10 +40,15 @@ pub struct Engine {
     /// Bridge clients that can reach agents on other platforms (Hermes, OpenClaw, …).
     pub relay: Mutex<Relay>,
     pub routines_running: Mutex<std::collections::HashSet<String>>,
-    running: Mutex<HashMap<String, watch::Sender<bool>>>,
+    running: Mutex<HashMap<String, Running>>,
     /// Worst-case dollars of model calls in flight, counted against the daily cap
     /// by every other check until they settle.
     reserved: Mutex<f64>,
+}
+
+struct Running {
+    cancel: watch::Sender<bool>,
+    lease: FileLock,
 }
 
 /// What a started job does: a model turn, or `/compact`.
@@ -656,6 +661,14 @@ impl Engine {
         command: Option<PlanTransition>,
     ) -> Result<()> {
         let mut running = self.running.lock().unwrap();
+        let s = self.journal.session(session)?;
+        let lease = self.claim_idle(session, &running)?;
+        if command.is_some() {
+            anyhow::ensure!(
+                self.journal.allows_history_lookup(session)?,
+                "plan commands require an owner conversation"
+            );
+        }
         let active = crate::plan::active_in(&self.journal, session)?;
         let (active, switch) = match command {
             Some(PlanTransition::Enter) => {
@@ -698,7 +711,6 @@ impl Engine {
             }
             None => (active, None),
         };
-        let s = self.journal.session(session)?;
         let mut files = Vec::new();
         if !attachments.is_empty() {
             let agent = self.journal.agent(&s.agent)?;
@@ -746,7 +758,7 @@ impl Engine {
                 .collect();
             self.journal.set_title(session, &title)?;
         }
-        self.start_turn(session, &mut running);
+        self.start_turn(session, &mut running, lease);
         Ok(())
     }
 
@@ -759,6 +771,9 @@ impl Engine {
         form: Option<&str>,
         values: &Value,
     ) -> Result<Value> {
+        let mut running = self.running.lock().unwrap();
+        self.journal.session(session)?;
+        let lease = self.claim_idle(session, &running)?;
         let events = self.journal.session_events(session)?;
         let spec = events
             .iter()
@@ -784,7 +799,6 @@ impl Engine {
         }
         let typed = crate::ui::form_values(f, values)?;
         let text = crate::ui::form_summary(f, &typed);
-        let mut running = self.running.lock().unwrap();
         let mut message = json!({ "text": text, "form": { "ui": ui, "id": fid, "title": f["title"], "values": typed } });
         if crate::plan::active_in(&self.journal, session)? {
             message["mode"] = json!("plan");
@@ -795,34 +809,48 @@ impl Engine {
             json!({ "ui": ui, "form": fid, "values": typed }),
         )?;
         self.journal.append(session, "user.message", message)?;
-        self.start_turn(session, &mut running);
+        self.start_turn(session, &mut running, lease);
         Ok(typed)
     }
 
     pub fn cancel(&self, session: &str) -> bool {
         match self.running.lock().unwrap().get(session) {
-            Some(tx) => {
-                let _ = tx.send(true);
+            Some(run) => {
+                let _ = run.cancel.send(true);
                 true
             }
             None => false,
         }
     }
 
-    fn start(self: &Arc<Self>, session: &str) {
-        self.start_turn(session, &mut self.running.lock().unwrap());
+    fn claim_idle(
+        &self,
+        session: &str,
+        running: &HashMap<String, Running>,
+    ) -> Result<Option<FileLock>> {
+        if running.contains_key(session) {
+            return Ok(None);
+        }
+        self.journal
+            .try_session_lock(session)?
+            .map(Some)
+            .context("this conversation is still working in another Bridge process")
     }
 
     fn start_turn(
         self: &Arc<Self>,
         session: &str,
-        running: &mut HashMap<String, watch::Sender<bool>>,
+        running: &mut HashMap<String, Running>,
+        lease: Option<FileLock>,
     ) {
         // A running turn picks the new message up as a steer.
         running.entry(session.to_string()).or_insert_with(|| {
-            let (tx, rx) = watch::channel(false);
+            let (cancel, rx) = watch::channel(false);
             self.spawn_job(session, rx, Job::Turn);
-            tx
+            Running {
+                cancel,
+                lease: lease.expect("a new turn owns the session lock"),
+            }
         });
     }
 
@@ -867,10 +895,9 @@ impl Engine {
     pub fn compact(self: &Arc<Self>, session: &str, text: &str, focus: String) -> Result<()> {
         self.journal.session(session)?;
         let mut running = self.running.lock().unwrap();
-        anyhow::ensure!(
-            !running.contains_key(session),
+        let lease = self.claim_idle(session, &running)?.context(
             "this conversation is still working on the last message; wait or stop it, then send /compact again",
-        );
+        )?;
         let command = self
             .journal
             .append(
@@ -879,8 +906,8 @@ impl Engine {
                 json!({ "text": text, "command": "compact" }),
             )?
             .seq;
-        let (tx, rx) = watch::channel(false);
-        running.insert(session.to_string(), tx);
+        let (cancel, rx) = watch::channel(false);
+        running.insert(session.to_string(), Running { cancel, lease });
         self.spawn_job(session, rx, Job::Compact { focus, command });
         Ok(())
     }
@@ -905,7 +932,7 @@ impl Engine {
             // Reserve the next running slot before an observer can submit another command.
             let mut running = engine.running.lock().unwrap();
             let terminal = engine.journal.append(&session, kind, data);
-            running.remove(&session);
+            let mut run = running.remove(&session);
             if (compact.is_some() || kind == "turn.done")
                 && let Ok(terminal) = terminal
                 && let Ok(events) = engine.journal.session_events(&session)
@@ -929,9 +956,10 @@ impl Engine {
                         && e.seq > answered
                         && e.seq < terminal.seq
                 }) {
-                    engine.start_turn(&session, &mut running);
+                    engine.start_turn(&session, &mut running, run.take().map(|r| r.lease));
                 }
             }
+            drop(run);
         });
     }
 
@@ -1863,6 +1891,9 @@ impl Engine {
     pub fn resume_interrupted(self: &Arc<Self>) -> Result<usize> {
         let mut resumed = 0;
         for s in self.journal.all_sessions()? {
+            let Some(lease) = self.journal.try_session_lock(&s.id)? else {
+                continue;
+            };
             let events = self.journal.session_events(&s.id)?;
             for id in crate::approvals::dangling(&events) {
                 self.journal.append(
@@ -1920,7 +1951,7 @@ impl Engine {
                 if current.iter().any(|e| {
                     e.seq > command.seq && e.kind == "user.message" && !context::is_command(e)
                 }) {
-                    self.start(&s.id);
+                    self.start_turn(&s.id, &mut self.running.lock().unwrap(), Some(lease));
                     resumed += 1;
                 }
                 continue;
@@ -1981,7 +2012,7 @@ impl Engine {
                     self.journal.append(&s.id, "cell.result", data)?;
                 }
             }
-            self.start(&s.id);
+            self.start_turn(&s.id, &mut self.running.lock().unwrap(), Some(lease));
             resumed += 1;
         }
         Ok(resumed)
@@ -1995,6 +2026,9 @@ impl Engine {
     ) -> Result<CapsuleResult> {
         let s = self.journal.create_session(&c.agent)?;
         let j = &self.journal;
+        let lease = j
+            .try_session_lock(&s.id)?
+            .context("new child session is busy")?;
         let short: String = c.title.chars().take(60).collect();
         j.set_title(&s.id, &format!("↳ {short}"))?;
         j.kv_set(&s.id, "capsule.root", &json!(c.root))?;
@@ -2016,23 +2050,28 @@ impl Engine {
         }
         j.append(&s.id, "user.message", json!({ "text": c.task }))?;
         let (tx, rx) = watch::channel(false);
-        self.running
-            .lock()
-            .unwrap()
-            .insert(s.id.clone(), tx.clone());
+        self.running.lock().unwrap().insert(
+            s.id.clone(),
+            Running {
+                cancel: tx.clone(),
+                lease,
+            },
+        );
         // The parent's stop button stops its children too.
         let mut parent = cancel;
         let forward = tokio::spawn(async move {
-            while parent.changed().await.is_ok() {
+            loop {
                 if *parent.borrow() {
                     let _ = tx.send(true);
+                    break;
+                }
+                if parent.changed().await.is_err() {
                     break;
                 }
             }
         });
         let outcome = self.turn(&s.id, rx).await;
         forward.abort();
-        self.running.lock().unwrap().remove(&s.id);
         let (kind, data, error) = match &outcome {
             Ok(Outcome::Done) => ("turn.done", json!({}), None),
             Ok(Outcome::Cancelled) => ("turn.cancelled", json!({}), Some("stopped".to_string())),
@@ -2042,7 +2081,12 @@ impl Engine {
                 Some(format!("{e:#}")),
             ),
         };
-        j.append(&s.id, kind, data)?;
+        {
+            let mut running = self.running.lock().unwrap();
+            let terminal = j.append(&s.id, kind, data);
+            drop(running.remove(&s.id));
+            terminal?;
+        }
         let events = j.session_events(&s.id)?;
         let (mut usd, mut tokens) = (0.0, 0u64);
         let mut text = String::new();

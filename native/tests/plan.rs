@@ -371,6 +371,35 @@ async fn plan_mode_survives_steers_stop_and_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_second_process_cannot_resume_or_approve_a_live_plan() {
+    let r = rig();
+    r.script(json!([{ "text": "looking", "delay_ms": 3000 }]));
+    let s = r.engine.journal.create_session("a").unwrap().id;
+    let mut rx = r.engine.journal.subscribe();
+    r.engine
+        .submit_interactive(&s, "/plan cleanup", &[])
+        .unwrap();
+    r.engine
+        .journal
+        .append(
+            &s,
+            "plan.updated",
+            json!({"v": 1, "steps": [{"text": "clean up"}], "estimate": 1}),
+        )
+        .unwrap();
+
+    let second = Engine::open(Config::load(&r.home).unwrap()).unwrap();
+    assert_eq!(second.resume_interrupted().unwrap(), 0);
+    let err = second.submit_interactive(&s, "/approve", &[]).unwrap_err();
+    assert!(err.to_string().contains("another Bridge process"), "{err}");
+    assert!(plan::active_in(&second.journal, &s).unwrap());
+    r.engine.cancel(&s);
+    assert_eq!(Rig::wait(&mut rx, &s).await, "turn.cancelled");
+    assert!(!r.engine.is_running(&s));
+    assert!(!r.events(&s).iter().any(|e| e.kind == "plan.approved"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn provider_native_calls_and_routine_triggers_are_refused_in_plan_mode() {
     let r = rig();
     // A routine of this agent exists; a plan turn may not trigger it.

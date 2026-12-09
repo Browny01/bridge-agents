@@ -332,10 +332,19 @@ pub fn omission_note(data: &serde_json::Value) -> String {
     }
     if data["plan"].is_object() {
         s.push_str("\nThe task list then: ");
-        s.push_str(&crate::plan::checklist(&data["plan"]));
+        s.push_str(&prompt_checklist(&data["plan"]));
     }
     s.push_str("\nFiles and memory keep what was saved. Ask the user if you need more from then.]");
     s
+}
+
+fn prompt_checklist(plan: &serde_json::Value) -> String {
+    let mut list = crate::plan::checklist(plan);
+    if list.len() > 1_000 {
+        list.truncate(list.floor_char_boundary(900));
+        list.push_str("\n… Use plan.get() for the full checklist.");
+    }
+    list
 }
 
 /// Rebuilds the message list from durable events.
@@ -387,7 +396,7 @@ pub fn messages_for(events: &[Event], fold_seq: i64, model: Option<&str>) -> Vec
                     text = format!(
                         "[The user approved plan v{}: carry it out now; changes are allowed again. Check steps off with plan.done.]\n{}\n\n{text}",
                         a["v"],
-                        crate::plan::checklist(a)
+                        prompt_checklist(a)
                     );
                 }
                 // What was left out leads the first message that stayed.
@@ -402,7 +411,7 @@ pub fn messages_for(events: &[Event], fold_seq: i64, model: Option<&str>) -> Vec
                 }
                 if let Some(f) = e.data.get("form") {
                     text = format!(
-                        "[Form {} sent from ui {}] {}",
+                        "{text}\n[Form {} sent from ui {}] {}",
                         f["title"]
                             .as_str()
                             .map(|t| format!("\"{t}\""))

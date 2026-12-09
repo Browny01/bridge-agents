@@ -362,6 +362,20 @@ impl Journal {
         )?)
     }
 
+    pub(crate) fn try_session_lock(
+        &self,
+        session: &str,
+    ) -> Result<Option<crate::checkpoint::FileLock>> {
+        let id = hex::encode(Sha256::digest(session.as_bytes()));
+        let dir = self.blobs.with_file_name("session-locks");
+        let lock = crate::checkpoint::lock_file(&dir.join(id))?;
+        match lock.0.try_lock() {
+            Ok(()) => Ok(Some(lock)),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+        }
+    }
+
     pub(crate) fn has_grant(&self, session: &str, scope: &str) -> Result<bool> {
         Ok(self.db().query_row(
             "SELECT EXISTS(SELECT 1 FROM session_grants WHERE session = ?1 AND scope = ?2)",
