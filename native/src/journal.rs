@@ -114,7 +114,61 @@ CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE VIRTUAL TABLE IF NOT EXISTS history_fts USING fts5(
+  text, session UNINDEXED, role UNINDEXED, tokenize = 'porter unicode61'
+);
 "#;
+
+/// `meta` key: events up to this seq are in `history_fts` (the backfill's watermark).
+const HISTORY_MARK: &str = "history_indexed";
+/// Events indexed per backfill transaction.
+const HISTORY_BATCH: i64 = 500;
+
+/// The searchable text of an event: what the user and the agent said (no code, no tool output,
+/// no runtime commands). `(role, text)`.
+fn history_text(kind: &str, data: &Value) -> Option<(&'static str, String)> {
+    if data.get("command").is_some_and(|c| !c.is_null()) {
+        return None;
+    }
+    let role = match kind {
+        "user.message" => "user",
+        "assistant.message" => "agent",
+        _ => return None,
+    };
+    let text = data["text"].as_str().unwrap_or("").trim();
+    (!text.is_empty()).then(|| (role, text.to_string()))
+}
+
+/// Indexes one event (replacing any row it already has, so indexing is idempotent).
+fn index_history(
+    tx: &rusqlite::Transaction<'_>,
+    seq: i64,
+    session: &str,
+    kind: &str,
+    data: &Value,
+) -> rusqlite::Result<()> {
+    if let Some((role, text)) = history_text(kind, data) {
+        tx.execute("DELETE FROM history_fts WHERE rowid = ?1", [seq])?;
+        tx.execute(
+            "INSERT INTO history_fts (rowid, text, session, role) VALUES (?1, ?2, ?3, ?4)",
+            params![seq, text, session, role],
+        )?;
+    }
+    Ok(())
+}
+
+/// One search hit in past conversations.
+#[derive(Serialize, Clone, Debug)]
+pub struct HistoryHit {
+    pub session: String,
+    pub title: String,
+    pub agent: String,
+    /// When it was said (ms since the epoch).
+    pub when: i64,
+    pub role: String,
+    pub snippet: String,
+    pub seq: i64,
+}
 
 /// One routine run, for history in Bridge.
 #[derive(Serialize, Clone, Debug)]
@@ -148,11 +202,114 @@ impl Journal {
             [],
         );
         let (tx, _) = broadcast::channel(4096);
-        Ok(Journal {
+        let journal = Journal {
             conn: Mutex::new(conn),
             blobs,
             tx,
-        })
+        };
+        // Messages written before the search index existed (resumes where it stopped).
+        journal.backfill_history(HISTORY_BATCH)?;
+        Ok(journal)
+    }
+
+    /// Indexes past messages for `history.search`, `batch` events per transaction. Each batch
+    /// commits its rows with the watermark, so an interrupted backfill resumes where it
+    /// stopped; rows are replaced by seq, so running it again changes nothing. New messages
+    /// are indexed by `append` itself (from this process or a CLI with the journal open).
+    pub fn backfill_history(&self, batch: i64) -> Result<usize> {
+        let mut done = 0;
+        loop {
+            let mut db = self.db();
+            let tx = db.transaction()?;
+            let mark: i64 = tx
+                .query_row(
+                    "SELECT CAST(value AS INTEGER) FROM meta WHERE key = ?1",
+                    [HISTORY_MARK],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(0);
+            let rows: Vec<(i64, String, String, String)> = {
+                let mut stmt = tx.prepare(
+                    "SELECT seq, session, kind, data FROM events WHERE seq > ?1 ORDER BY seq LIMIT ?2",
+                )?;
+                stmt.query_map(params![mark, batch.max(1)], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?
+                .collect::<std::result::Result<_, _>>()?
+            };
+            let Some(last) = rows.last().map(|r| r.0) else {
+                // Caught up: from here on `append` keeps the watermark moving.
+                tx.execute(
+                    "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, ?2)",
+                    params![HISTORY_MARK, mark.to_string()],
+                )?;
+                tx.commit()?;
+                return Ok(done);
+            };
+            for (seq, session, kind, data) in &rows {
+                let data: Value = serde_json::from_str(data).unwrap_or(Value::Null);
+                index_history(&tx, *seq, session, kind, &data)?;
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+                params![HISTORY_MARK, last.to_string()],
+            )?;
+            tx.commit()?;
+            done += rows.len();
+        }
+    }
+
+    /// Searches what was said in past conversations: `agent`'s own top-level conversations
+    /// (never sub-agent sessions, never another agent's), or every agent's for the owner
+    /// (`None`, the CLI). Ownership is part of the query, so no other text is ever read.
+    /// Queries are free text (FTS syntax is quoted away); ranked by BM25, newest first on ties.
+    pub fn search_history(
+        &self,
+        agent: Option<&str>,
+        query: &str,
+        exclude: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<HistoryHit>> {
+        let Some(q) = crate::memory::fts_query(query) else {
+            return Ok(vec![]);
+        };
+        let db = self.db();
+        let mut stmt = db.prepare(
+            "SELECT h.session, s.title, s.agent, e.at, h.role,
+                    snippet(history_fts, 0, '«', '»', '…', 16), h.rowid
+             FROM history_fts h
+             JOIN sessions s ON s.id = h.session
+             JOIN events e ON e.seq = h.rowid
+             WHERE history_fts MATCH ?1
+               AND (?2 IS NULL OR s.agent = ?2)
+               AND s.id != COALESCE(?3, '')
+               AND NOT EXISTS (SELECT 1 FROM kv WHERE kv.session = s.id AND kv.key = 'capsule.root')
+             ORDER BY bm25(history_fts), h.rowid DESC
+             LIMIT ?4",
+        )?;
+        let rows = stmt.query_map(params![q, agent, exclude, limit as i64], |r| {
+            Ok(HistoryHit {
+                session: r.get(0)?,
+                title: r.get(1)?,
+                agent: r.get(2)?,
+                when: r.get(3)?,
+                role: r.get(4)?,
+                snippet: r.get(5)?,
+                seq: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Whether `session` is one of `agent`'s own top-level conversations (not a sub-agent's).
+    pub fn owns_conversation(&self, agent: &str, session: &str) -> Result<bool> {
+        Ok(self.db().query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions s WHERE s.id = ?1 AND s.agent = ?2
+               AND NOT EXISTS (SELECT 1 FROM kv WHERE kv.session = s.id AND kv.key = 'capsule.root'))",
+            params![session, agent],
+            |r| r.get(0),
+        )?)
     }
 
     fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -174,6 +331,14 @@ impl Journal {
             params![session, kind, data.to_string(), at],
         )?;
         let seq = tx.last_insert_rowid();
+        // The search index changes with the event, in the same transaction. The watermark
+        // moves only when everything before this event was already indexed.
+        index_history(&tx, seq, session, kind, &data)?;
+        tx.execute(
+            "UPDATE meta SET value = ?1 WHERE key = ?2 AND CAST(value AS INTEGER) =
+               (SELECT COALESCE(MAX(seq), 0) FROM events WHERE seq < ?1)",
+            params![seq.to_string(), HISTORY_MARK],
+        )?;
         tx.execute(
             "UPDATE sessions SET updated = ?2 WHERE id = ?1",
             params![session, at],
@@ -426,6 +591,10 @@ impl Journal {
     pub fn delete_agent(&self, id: &str) -> Result<usize> {
         let mut db = self.db();
         let tx = db.transaction()?;
+        tx.execute(
+            "DELETE FROM history_fts WHERE session IN (SELECT id FROM sessions WHERE agent = ?1)",
+            [id],
+        )?;
         tx.execute(
             "DELETE FROM events WHERE session IN (SELECT id FROM sessions WHERE agent = ?1)",
             [id],

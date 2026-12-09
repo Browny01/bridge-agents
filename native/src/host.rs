@@ -473,6 +473,7 @@ browser.open(url) → {view}: page snapshot with refs like [e12] · browser.act(
 desktop.open() → {view}: your own screen as lines with refs like [d3] · desktop.act([{click: "d3"}], {expect}) · help("desktop")
 agent.spawn(task) → {answer, handle}: a sub-agent with only that task · agent.all([tasks]) in parallel · agent.ask(name, task) · help("agent")
 ui.show({kind: "chart", type: "line", data: "sales.csv" | rows, x: "date", y: "revenue"}) shows it in the chat; also metric, table, form, diagram, layouts; data never enters your context · help("ui")
+history.search(query) → {session, title, when, role, snippet, seq}[]: your past conversations · history.read(session, {seq?, around?})
 plan.set([steps]) · plan.add(text) · plan.done(n | text) · plan.get(): this conversation's task list
 Writes are checkpointed (the user can undo them). POST/PUT/DELETE requests may wait for the user's approval or an undo window."#;
 
@@ -2792,6 +2793,82 @@ impl CellHost {
                 Ok(Value::Null)
             }
             "load" => self.journal.kv_get(&self.session, &s(0)?),
+            "history.search" => {
+                let query = s(0)?;
+                let limit = opt(1, "limit").and_then(|v| v.as_u64()).unwrap_or(8).clamp(1, 20);
+                self.authorize(Effect::Read, &format!("history {query}"), "Search past conversations")?;
+                // Only this agent's own top-level conversations, filtered in the query itself.
+                let hits = self.journal.search_history(
+                    Some(&self.fx.agent),
+                    &query,
+                    Some(&self.session),
+                    limit as usize,
+                )?;
+                // Text from a conversation that read untrusted content is untrusted too: taint
+                // first, then return it.
+                for h in &hits {
+                    if self.journal.has_event(&h.session, "session.tainted", 0)? {
+                        self.taint(&format!("history {}", h.title));
+                    }
+                }
+                Ok(json!(hits.iter().map(|h| json!({
+                    "session": h.session,
+                    "title": h.title,
+                    "when": crate::context::civil_date(h.when),
+                    "role": h.role,
+                    "snippet": h.snippet,
+                    "seq": h.seq,
+                })).collect::<Vec<_>>()))
+            }
+            "history.read" => {
+                let session = s(0)?;
+                if !self.journal.owns_conversation(&self.fx.agent, &session)? {
+                    bail!("no conversation {session} of yours; history.search finds them");
+                }
+                let title = self.journal.session(&session)?.title;
+                self.authorize(Effect::Read, &format!("history {title}"), "Read a past conversation")?;
+                if self.journal.has_event(&session, "session.tainted", 0)? {
+                    self.taint(&format!("history {title}"));
+                }
+                let around = opt(1, "around").and_then(|v| v.as_u64()).unwrap_or(6).clamp(1, 20) as usize;
+                let lines: Vec<(i64, String)> = self
+                    .journal
+                    .session_events(&session)?
+                    .into_iter()
+                    .filter(|e| !crate::context::is_command(e))
+                    .filter_map(|e| {
+                        let text = match e.kind.as_str() {
+                            "user.message" => format!("user: {}", e.data["text"].as_str().unwrap_or("")),
+                            "assistant.message" => {
+                                let t = e.data["text"].as_str().unwrap_or("").trim().to_string();
+                                if t.is_empty() {
+                                    return None;
+                                }
+                                format!("agent: {t}")
+                            }
+                            "cell.result" => format!("  {}", e.data["receipt"].as_str().unwrap_or("")),
+                            _ => return None,
+                        };
+                        Some((e.seq, format!("[{}] {}", e.seq, clip_text(&text, 1_500))))
+                    })
+                    .collect();
+                let mid = match opt(1, "seq").and_then(|v| v.as_i64()) {
+                    Some(seq) => lines.partition_point(|(s, _)| *s < seq),
+                    None => lines.len().saturating_sub(around),
+                };
+                let from = mid.saturating_sub(around);
+                let to = (mid + around + 1).min(lines.len());
+                let mut out = format!("Conversation \"{title}\" ({session}):");
+                for (_, l) in &lines[from.min(to)..to] {
+                    if out.len() > 12_000 {
+                        out.push_str("\n… (more: read again with a later seq)");
+                        break;
+                    }
+                    out.push('\n');
+                    out.push_str(l);
+                }
+                Ok(json!(out))
+            }
             "plan.set" | "plan.add" | "plan.done" | "plan.get" => {
                 // The task list is this conversation's own state, like store(): no gate.
                 let prev = self
