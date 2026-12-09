@@ -633,18 +633,25 @@ async fn slash_commands_over_the_wire() {
     .await;
     let sid = session["id"].as_str().unwrap().to_string();
     call(&mut sock, 3, "events.subscribe", json!({}), &mut events).await;
+    let upload = call(
+        &mut sock,
+        4,
+        "blobs.write",
+        json!({"data": "YWJj", "name": "note.txt"}),
+        &mut events,
+    )
+    .await;
     let mut id = 10;
-    for text in ["first", "second", "/compact", "/etc/hosts: what is it?"] {
+    let path = "/etc/hosts  what is it?  \n";
+    let attached = "/compact  keep the attachment  ";
+    for text in ["first", "second", "/compact", path, "/compactly", attached] {
         events.clear();
         id += 1;
-        let r = call(
-            &mut sock,
-            id,
-            "turn.submit",
-            json!({"session": sid, "text": text}),
-            &mut events,
-        )
-        .await;
+        let mut params = json!({"session": sid, "text": text});
+        if text == attached {
+            params["attachments"] = json!([{"name": "note.txt", "handle": upload["handle"]}]);
+        }
+        let r = call(&mut sock, id, "turn.submit", params, &mut events).await;
         assert_eq!(r["ok"], true, "{r}");
         let done = wait_event(&mut sock, &mut events, |e| {
             matches!(e["kind"].as_str(), Some("turn.done" | "turn.error"))
@@ -677,7 +684,17 @@ async fn slash_commands_over_the_wire() {
         Some("Compacted 2 earlier turns")
     );
     // The path message went to the model as an ordinary message and got a reply.
-    assert_eq!(replies.len(), 4, "{replies:?}");
+    assert_eq!(replies.len(), 6, "{replies:?}");
+    for text in [path, "/compactly", attached] {
+        let message = evs
+            .iter()
+            .find(|e| e["kind"] == "user.message" && e["data"]["text"] == text)
+            .unwrap();
+        assert!(message["data"]["command"].is_null());
+        if text == attached {
+            assert_eq!(message["data"]["attachments"][0]["name"], "note.txt");
+        }
+    }
     server.kill().unwrap();
     let _ = server.wait();
 }

@@ -41,7 +41,7 @@ pub struct Engine {
     pub relay: Mutex<Relay>,
     pub routines_running: Mutex<std::collections::HashSet<String>>,
     running: Mutex<HashMap<String, watch::Sender<bool>>>,
-    /// Worst-case dollars of side calls (summaries) in flight, counted against the daily cap
+    /// Worst-case dollars of model calls in flight, counted against the daily cap
     /// by every other check until they settle.
     reserved: Mutex<f64>,
 }
@@ -49,7 +49,7 @@ pub struct Engine {
 /// What a started job does: a model turn, or `/compact`.
 enum Job {
     Turn,
-    Compact(String),
+    Compact { focus: String, command: i64 },
 }
 
 /// How a summary attempt ended.
@@ -130,8 +130,8 @@ const SUMMARY_FLOOR_TOKENS: u64 = 2_000;
 /// Transcript tokens sent to the summariser (the newest part when longer).
 const SUMMARY_INPUT_TOKENS: u64 = 24_000;
 const SUMMARY_MAX_OUTPUT: u32 = 800;
-/// Characters of a summary kept in the prompt.
-const SUMMARY_MAX_CHARS: usize = 3_000;
+/// UTF-8 bytes of a summary kept in the prompt.
+const SUMMARY_MAX_BYTES: usize = 3_000;
 
 /// An agent a connected Bridge can reach on another platform.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -437,13 +437,9 @@ impl Engine {
             Trust::Declined => return Ok(None),
             Trust::Unknown => {}
         }
-        let asked_key = format!("project.asked:{}", found.hash);
-        if !self.owner_present(session)?
-            || self.journal.kv_get(session, &asked_key)?.as_bool() == Some(true)
-        {
+        if !self.owner_present(session)? {
             return Ok(None);
         }
-        self.journal.kv_set(session, &asked_key, &json!(true))?;
         let minutes = crate::policy::Policy::load(&self.config.home)
             .map(|p| p.defaults.approval_minutes)
             .unwrap_or(30);
@@ -455,7 +451,7 @@ impl Engine {
         );
         let choice = tokio::task::spawn_blocking(move || {
             let paused = AtomicU64::new(0);
-            let preview: String = f.text.chars().take(1_500).collect();
+            let preview = project::preview(&f);
             engine.approvals.wait(crate::approvals::Wait {
                 journal: &engine.journal,
                 session: &sid,
@@ -484,7 +480,7 @@ impl Engine {
                 project::decide(&self.journal, &found, "declined")?;
                 Ok(None)
             }
-            _ => Ok(None), // expired or cancelled: not used, not asked again here
+            _ => Ok(None), // expired or cancelled: no decision about this revision
         }
     }
 
@@ -659,6 +655,7 @@ impl Engine {
         if !files.is_empty() {
             data["attachments"] = json!(files);
         }
+        let mut running = self.running.lock().unwrap();
         self.journal.append(session, "user.message", data)?;
         if s.title.is_empty() {
             let named = match files.first() {
@@ -674,7 +671,7 @@ impl Engine {
                 .collect();
             self.journal.set_title(session, &title)?;
         }
-        self.start(session);
+        self.start_turn(session, &mut running);
         Ok(())
     }
 
@@ -712,6 +709,7 @@ impl Engine {
         }
         let typed = crate::ui::form_values(f, values)?;
         let text = crate::ui::form_summary(f, &typed);
+        let mut running = self.running.lock().unwrap();
         self.journal.append(
             session,
             "ui.submitted",
@@ -722,7 +720,7 @@ impl Engine {
             "user.message",
             json!({ "text": text, "form": { "ui": ui, "id": fid, "title": f["title"], "values": typed } }),
         )?;
-        self.start(session);
+        self.start_turn(session, &mut running);
         Ok(typed)
     }
 
@@ -736,22 +734,21 @@ impl Engine {
         }
     }
 
-    /// Takes the session's running slot, or None when a turn already holds it.
-    fn claim(&self, session: &str) -> Option<watch::Receiver<bool>> {
-        let mut running = self.running.lock().unwrap();
-        if running.contains_key(session) {
-            return None;
-        }
-        let (tx, rx) = watch::channel(false);
-        running.insert(session.to_string(), tx);
-        Some(rx)
+    fn start(self: &Arc<Self>, session: &str) {
+        self.start_turn(session, &mut self.running.lock().unwrap());
     }
 
-    fn start(self: &Arc<Self>, session: &str) {
+    fn start_turn(
+        self: &Arc<Self>,
+        session: &str,
+        running: &mut HashMap<String, watch::Sender<bool>>,
+    ) {
         // A running turn picks the new message up as a steer.
-        if let Some(rx) = self.claim(session) {
+        running.entry(session.to_string()).or_insert_with(|| {
+            let (tx, rx) = watch::channel(false);
             self.spawn_job(session, rx, Job::Turn);
-        }
+            tx
+        });
     }
 
     /// A message from someone at Bridge or the CLI (not A2A, routines or sub-agents): runtime
@@ -773,18 +770,22 @@ impl Engine {
     /// turn when it finishes.
     pub fn compact(self: &Arc<Self>, session: &str, text: &str, focus: String) -> Result<()> {
         self.journal.session(session)?;
-        let rx = self.claim(session).context(
+        let mut running = self.running.lock().unwrap();
+        anyhow::ensure!(
+            !running.contains_key(session),
             "this conversation is still working on the last message; wait or stop it, then send /compact again",
-        )?;
-        if let Err(e) = self.journal.append(
-            session,
-            "user.message",
-            json!({ "text": text, "command": "compact" }),
-        ) {
-            self.running.lock().unwrap().remove(session);
-            return Err(e);
-        }
-        self.spawn_job(session, rx, Job::Compact(focus));
+        );
+        let command = self
+            .journal
+            .append(
+                session,
+                "user.message",
+                json!({ "text": text, "command": "compact" }),
+            )?
+            .seq;
+        let (tx, rx) = watch::channel(false);
+        running.insert(session.to_string(), tx);
+        self.spawn_job(session, rx, Job::Compact { focus, command });
         Ok(())
     }
 
@@ -792,54 +793,47 @@ impl Engine {
         let engine = self.clone();
         let session = session.to_string();
         tokio::spawn(async move {
+            let mut compact = None;
             let outcome = match job {
                 Job::Turn => engine.turn(&session, rx).await,
-                Job::Compact(focus) => engine.compact_now(&session, &focus, rx).await,
+                Job::Compact { focus, command } => {
+                    compact = Some(command);
+                    engine.compact_now(&session, command, &focus, rx).await
+                }
             };
             let (kind, data) = match outcome {
                 Ok(Outcome::Done) => ("turn.done", json!({})),
                 Ok(Outcome::Cancelled) => ("turn.cancelled", json!({})),
                 Err(e) => ("turn.error", json!({ "message": format!("{e:#}") })),
             };
+            // Reserve the next running slot before an observer can submit another command.
+            let mut running = engine.running.lock().unwrap();
+            let terminal = engine.journal.append(&session, kind, data);
+            running.remove(&session);
+            if (compact.is_some() || kind == "turn.done")
+                && let Ok(terminal) = terminal
+                && let Ok(events) = engine.journal.session_events(&session)
             {
-                // A caller reacting to the terminal event must see the turn as finished.
-                let mut running = engine.running.lock().unwrap();
-                let _ = engine.journal.append(&session, kind, data);
-                running.remove(&session);
-            }
-            // A message that raced with the end of the turn (or arrived during /compact,
-            // which reads no messages) starts a new one.
-            if let Ok(events) = engine.journal.session_events(&session) {
-                let last_end = events
-                    .iter()
-                    .rev()
-                    .find(|e| TURN_END.contains(&e.kind.as_str()))
-                    .map(|e| e.seq)
-                    .unwrap_or(0);
-                let answered = events
-                    .iter()
-                    .rev()
-                    .find(|e| {
-                        e.seq < last_end
-                            && if context::is_command(e) {
-                                // /compact answers nothing; only messages before it are done.
-                                e.kind == "user.message"
-                            } else {
+                let answered = compact
+                    .or_else(|| {
+                        events
+                            .iter()
+                            .rev()
+                            .find(|e| {
                                 e.kind == "assistant.message"
+                                    && !context::is_command(e)
                                     && !e.data["calls"].as_array().is_some_and(|c| !c.is_empty())
-                            }
+                            })
+                            .map(|e| e.seq)
                     })
-                    .map(|e| e.seq)
                     .unwrap_or(0);
-                if kind == "turn.done"
-                    && events.iter().any(|e| {
-                        e.kind == "user.message"
-                            && !context::is_command(e)
-                            && e.seq > answered
-                            && e.seq < last_end
-                    })
-                {
-                    engine.start(&session);
+                if events.iter().any(|e| {
+                    e.kind == "user.message"
+                        && !context::is_command(e)
+                        && e.seq > answered
+                        && e.seq < terminal.seq
+                }) {
+                    engine.start_turn(&session, &mut running);
                 }
             }
         });
@@ -946,9 +940,27 @@ impl Engine {
                 && let Some(mut cut) = context::plan_omit(&events, fold_seq, cap)
             {
                 if self.config.limits.summarise_omitted {
-                    let system_tokens = system.iter().map(|t| context::tokens(t)).sum::<u64>();
+                    let mut projected = events
+                        [events.partition_point(|e| e.seq < cut["before"].as_i64().unwrap())..]
+                        .to_vec();
+                    let mut projected_cut = cut.clone();
+                    if projected_cut["summary"].as_str().map_or(0, str::len) < SUMMARY_MAX_BYTES {
+                        projected_cut["summary"] = json!("x".repeat(SUMMARY_MAX_BYTES));
+                    }
+                    projected.push(Event {
+                        seq: events.last().unwrap().seq + 1,
+                        session: session.into(),
+                        kind: "context.omitted".into(),
+                        data: projected_cut,
+                        at: 0,
+                    });
+                    let mut retained =
+                        context::messages_for(&projected, fold_seq, Some(&route.model));
+                    self.attach_images(&mut retained, provider_vision(&model_cfg));
                     let next_step = model::Usage {
-                        input: system_tokens + cap / 2 + 1_000,
+                        input: system.iter().map(|t| context::tokens(t)).sum::<u64>()
+                            + context::episode_tokens(&retained)
+                            + 150,
                         output: model_cfg.max_output as u64,
                         ..Default::default()
                     };
@@ -1007,15 +1019,9 @@ impl Engine {
                     "stopped: the next step could take this turn past its ${cap:.2} limit (limits.turn_usd); ${spent_usd:.4} spent so far"
                 ));
             }
-            if let Some(cap) = limits.daily_usd {
-                let today = crate::journal::now() / 86_400_000 * 86_400_000;
-                let spent = self.journal.spent_since(today)? + self.reserved();
-                if spent + worst > cap {
-                    return Err(anyhow!(
-                        "stopped: daily budget reached (${spent:.4} of ${cap:.2} spent today, limits.daily_usd)"
-                    ));
-                }
-            }
+            let reservation = self
+                .reserve_daily(limits.daily_usd, worst, 0.0)?
+                .context("stopped: daily budget reached (limits.daily_usd)")?;
             let journal = self.journal.clone();
             let sid = session.to_string();
             let mut on_text =
@@ -1041,6 +1047,7 @@ impl Engine {
                 "assistant.message",
                 json!({ "text": resp.text, "calls": resp.calls, "replay": resp.replay, "usage": resp.usage, "cost": cost, "estimate": prompt_estimate, "model": route.model, "effort": effort, "stop": resp.stop }),
             )?;
+            drop(reservation);
             if resp.calls.is_empty() {
                 if self.journal.has_event(session, "user.message", reply.seq)? {
                     continue;
@@ -1169,17 +1176,14 @@ impl Engine {
     ) -> Result<String> {
         let (provider, model_cfg) = self.config.resolve(&agent.model)?;
         let max_tokens = max_tokens.clamp(16, model_cfg.max_output);
-        if let Some(cap) = self.config.limits.daily_usd {
-            let today = crate::journal::now() / 86_400_000 * 86_400_000;
-            let worst = model_cfg.cost(&model::Usage {
-                input: context::tokens(prompt) + 60,
-                output: max_tokens as u64,
-                ..Default::default()
-            });
-            if self.journal.spent_since(today)? + self.reserved() + worst > cap {
-                return Err(anyhow!("daily budget reached (limits.daily_usd)"));
-            }
-        }
+        let worst = model_cfg.cost(&model::Usage {
+            input: context::tokens(prompt) + 60,
+            output: max_tokens as u64,
+            ..Default::default()
+        });
+        let _reservation = self
+            .reserve_daily(self.config.limits.daily_usd, worst, 0.0)?
+            .context("daily budget reached (limits.daily_usd)")?;
         let system = vec![
             "You answer one request made by a script. Reply with only the answer, no preamble."
                 .to_string(),
@@ -1234,7 +1238,10 @@ impl Engine {
         };
         let resp = model::complete(&provider, req, &mut |_: &str| {}).await?;
         let cost = model_cfg.cost(&resp.usage);
-        let mut data = json!({ "usage": resp.usage, "cost": cost, "model": model_ref });
+        let estimate =
+            context::tokens(prompt) + system.iter().map(|s| context::tokens(s)).sum::<u64>() + 20;
+        let mut data =
+            json!({ "usage": resp.usage, "cost": cost, "model": model_ref, "estimate": estimate });
         if let Some(p) = purpose {
             data["purpose"] = json!(p);
         }
@@ -1242,8 +1249,24 @@ impl Engine {
         Ok(resp.text)
     }
 
-    fn reserved(&self) -> f64 {
-        *self.reserved.lock().unwrap()
+    fn reserve_daily(
+        &self,
+        cap: Option<f64>,
+        worst: f64,
+        after: f64,
+    ) -> Result<Option<Reservation<'_>>> {
+        let mut reserved = self.reserved.lock().unwrap();
+        if let Some(cap) = cap {
+            let today = crate::journal::now() / 86_400_000 * 86_400_000;
+            if self.journal.spent_since(today)? + *reserved + worst + after > cap {
+                return Ok(None);
+            }
+        }
+        *reserved += worst;
+        Ok(Some(Reservation {
+            total: &self.reserved,
+            amount: worst,
+        }))
     }
 
     /// The cheapest of the agent's routes for a call of this size, by configured prices (the
@@ -1258,7 +1281,10 @@ impl Engine {
             let Ok((provider, cfg)) = self.config.resolve(model_ref) else {
                 continue;
             };
-            let cost = cfg.cost(usage);
+            let cost = cfg.cost(&model::Usage {
+                output: usage.output.min(cfg.max_output as u64),
+                ..usage.clone()
+            });
             if best.as_ref().is_none_or(|b| cost < b.2) {
                 let effort = takes_effort(&provider).then(|| "low".to_string());
                 best = Some((model_ref.clone(), effort, cost));
@@ -1335,24 +1361,15 @@ impl Engine {
                 "not enough of limits.turn_usd left".into(),
             ));
         }
-        // Reserve the worst case against the daily cap until the call settles.
-        let reservation = {
-            let mut r = self.reserved.lock().unwrap();
-            if let Some(cap) = limits.daily_usd {
-                let today = crate::journal::now() / 86_400_000 * 86_400_000;
-                if self.journal.spent_since(today)? + *r + worst + reserve.0 > cap {
-                    return Ok(Summary::Skipped(
-                        "not enough of limits.daily_usd left".into(),
-                    ));
-                }
-            }
-            *r += worst;
-            Reservation {
-                total: &self.reserved,
-                amount: worst,
-            }
+        let Some(_reservation) = self.reserve_daily(limits.daily_usd, worst, reserve.0)? else {
+            return Ok(Summary::Skipped(
+                "not enough of limits.daily_usd left".into(),
+            ));
         };
         let mut cancel = cancel.clone();
+        if *cancel.borrow_and_update() {
+            return Ok(Summary::Cancelled);
+        }
         let cache_key = format!("bridge-native-summary-{session}");
         let call = self.side_call(
             session,
@@ -1368,10 +1385,10 @@ impl Engine {
             r = call => r,
             _ = cancel.changed() => return Ok(Summary::Cancelled),
         };
-        drop(reservation);
         Ok(match result {
             Ok(text) if !text.trim().is_empty() => {
-                Summary::Done(text.trim().chars().take(SUMMARY_MAX_CHARS).collect())
+                let text = text.trim();
+                Summary::Done(text[..text.floor_char_boundary(SUMMARY_MAX_BYTES)].to_string())
             }
             Ok(_) => Summary::Skipped("the summary came back empty".into()),
             Err(e) => Summary::Skipped(format!("the summary call failed: {e:#}")),
@@ -1383,33 +1400,24 @@ impl Engine {
     async fn compact_now(
         self: &Arc<Self>,
         session: &str,
+        command: i64,
         focus: &str,
         cancel: watch::Receiver<bool>,
     ) -> Result<Outcome> {
+        if *cancel.borrow() {
+            return Ok(Outcome::Cancelled);
+        }
         let s = self.journal.session(session)?;
         let agent = self.agent(&s.agent)?;
         let events = self.journal.session_events(session)?;
-        let command = events
-            .iter()
-            .rev()
-            .find(|e| e.kind == "user.message" && context::is_command(e))
-            .map(|e| e.seq)
-            .context("no /compact message")?;
-        let say = |text: String| -> Result<Outcome> {
-            self.journal
-                .ephemeral(session, "assistant.delta", json!({ "text": text }));
-            self.journal.append(
-                session,
-                "assistant.message",
-                json!({ "text": text, "calls": [], "command": "compact" }),
-            )?;
-            Ok(Outcome::Done)
-        };
         let Some(mut cut) = context::plan_cut(&events, command) else {
-            return say("Nothing to compact yet.".into());
+            self.compact_reply(session, "Nothing to compact yet.".into())?;
+            return Ok(Outcome::Done);
         };
-        let before_tokens = context::episode_tokens(&context::messages(&events, s.fold_seq));
-        let mut note = String::new();
+        let before_tokens = context::episode_tokens(&context::messages(
+            &events[..events.partition_point(|e| e.seq < command)],
+            s.fold_seq,
+        ));
         if self.config.limits.summarise_omitted {
             let (top, _) = self.config.resolve(&agent.model)?;
             let mut policy = crate::governor::Policy::from_meta(&agent.meta);
@@ -1439,18 +1447,40 @@ impl Engine {
             {
                 Summary::Cancelled => return Ok(Outcome::Cancelled),
                 Summary::Done(text) => cut["summary"] = json!(text),
-                Summary::Skipped(why) => {
-                    note = format!(" No new summary ({why}); kept the list of your requests.");
-                    cut["summary_skipped"] = json!(why);
-                }
+                Summary::Skipped(why) => cut["summary_skipped"] = json!(why),
             }
+        }
+        if *cancel.borrow() {
+            return Ok(Outcome::Cancelled);
         }
         cut["manual"] = json!(true);
         let after_tokens = context::tokens(&context::omission_note(&cut));
         cut["tokens_before"] = json!(before_tokens);
         cut["tokens_after"] = json!(after_tokens);
-        let turns = cut["turns"].as_u64().unwrap_or(0);
+        let reply = Self::compact_receipt(&cut);
         self.journal.append(session, "context.omitted", cut)?;
+        self.compact_reply(session, reply)?;
+        Ok(Outcome::Done)
+    }
+
+    fn compact_reply(&self, session: &str, text: String) -> Result<()> {
+        self.journal
+            .ephemeral(session, "assistant.delta", json!({ "text": text }));
+        self.journal.append(
+            session,
+            "assistant.message",
+            json!({ "text": text, "calls": [], "command": "compact" }),
+        )?;
+        Ok(())
+    }
+
+    fn compact_receipt(cut: &Value) -> String {
+        let turns = cut["turns"].as_u64().unwrap_or(0);
+        let note = cut["summary_skipped"]
+            .as_str()
+            .map_or_else(String::new, |why| {
+                format!(" No new summary ({why}); kept the list of your requests.")
+            });
         let k = |t: u64| {
             if t >= 1_000 {
                 format!("{:.1}k", t as f64 / 1_000.0)
@@ -1458,12 +1488,12 @@ impl Engine {
                 t.to_string()
             }
         };
-        say(format!(
+        format!(
             "Compacted {turns} earlier turn{}: ~{} → ~{} tokens.{note}",
             if turns == 1 { "" } else { "s" },
-            k(before_tokens),
-            k(after_tokens)
-        ))
+            k(cut["tokens_before"].as_u64().unwrap_or(0)),
+            k(cut["tokens_after"].as_u64().unwrap_or(0))
+        )
     }
 
     async fn run_call(
@@ -1724,19 +1754,47 @@ impl Engine {
             }) else {
                 continue;
             };
-            if TURN_END.contains(&last.kind.as_str()) {
+            let ended = TURN_END.contains(&last.kind.as_str());
+            let current = crate::governor::current_turn(
+                &events[..events.partition_point(|e| !ended || e.seq < last.seq)],
+            );
+            if let Some(command) = current
+                .iter()
+                .find(|e| e.kind == "user.message" && context::is_command(e))
+            {
+                if !ended {
+                    let written = current.iter().any(|e| {
+                        e.seq > command.seq
+                            && e.kind == "assistant.message"
+                            && context::is_command(e)
+                    });
+                    let cut = current.iter().find(|e| {
+                        e.kind == "context.omitted"
+                            && e.data["manual"] == true
+                            && e.data["before"] == command.seq
+                    });
+                    if !written && let Some(cut) = cut {
+                        self.compact_reply(&s.id, Self::compact_receipt(&cut.data))?;
+                    }
+                    if written || cut.is_some() {
+                        self.journal.append(&s.id, "turn.done", json!({}))?;
+                    } else {
+                        self.journal.append(
+                            &s.id,
+                            "turn.error",
+                            json!({ "message": "the runtime restarted during /compact; send it again" }),
+                        )?;
+                    }
+                }
+                if current.iter().any(|e| {
+                    e.seq > command.seq && e.kind == "user.message" && !context::is_command(e)
+                }) {
+                    self.start(&s.id);
+                    resumed += 1;
+                }
                 continue;
             }
-            // An interrupted /compact isn't a model turn: close it and ask for it again.
-            if crate::governor::current_turn(&events)
-                .iter()
-                .any(|e| e.kind == "user.message" && context::is_command(e))
-            {
-                self.journal.append(
-                    &s.id,
-                    "turn.error",
-                    json!({ "message": "the runtime restarted during /compact; send it again" }),
-                )?;
+            if ended {
                 continue;
             }
             if last.kind == "assistant.message" {

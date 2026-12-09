@@ -27,7 +27,7 @@ cargo build --release
 - The first turn that finds a new or changed version shows an approval card with the text (Always / Deny). Until you approve it, it isn't used. A changed file asks again; a denied version isn't asked about again.
 - Routines, sub-agents and A2A conversations never ask; they use a version you already approved.
 - `bridge project [status|trust|deny|forget] [--agent ID]` does the same from the terminal.
-- Only the workspace root is read (nested files are not, yet). Symlinks must stay inside the workspace, protected paths are refused, and files over 256 KB are ignored. The agent sees the first 6,000 characters, in their own block after Bridge Native's own rules, so they can't change the approval prompts or budgets, and the cached part of the prompt stays the same.
+- Discovery starts at the workspace root. Symlinks must stay inside the workspace. Protected paths, files over 256 KB, and hardlinked files on Unix are ignored. The approval preview and the agent see the first 6,000 characters. The instructions go in their own block after Bridge Native's rules, leaving the cached prefix and approval and budget rules intact.
 - `[context] project_files` in `runtime.toml` changes the names; an empty list turns this off.
 
 **Provider hiccups.** Rate limits, overload and dropped connections are retried up to three times with backoff, and steps reuse one warm connection. A stream that goes quiet for three minutes ends the turn with an error instead of hanging it. The agent sees today's date in your time zone (`timezone` in `runtime.toml`, else this computer's).

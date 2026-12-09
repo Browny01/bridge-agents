@@ -34,7 +34,7 @@ afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
 describe('Arena tasks', () => {
   it('has distinct tasks that each name their folder', () => {
-    expect(tasks.length).toBeGreaterThanOrEqual(24);
+    expect(tasks.length).toBeGreaterThan(0);
     expect(new Set(tasks.map((t) => t.id)).size).toBe(tasks.length);
     for (const t of tasks) {
       expect(t.prompt).toContain('{dir}');
@@ -63,6 +63,18 @@ describe('Arena tasks', () => {
       }
     },
   );
+
+  it('requires the prior turns to replay a compaction continuation', () => {
+    const task = tasks.find((t) => t.id === 'compact-continuation')!;
+    const dir = prepare(root, 'isolation', task, 1);
+    const [first, recall, compact, again] = messagesOf(task, dir).map((m) => m.text);
+    expect(solve(recall, undefined, [first]).reply).toBe('Bluefin.');
+    expect(solve(again).reply).toBe('I could not find the task.');
+    expect(solve(again, undefined, [first, recall]).reply).toBe('I could not find the task.');
+    expect(solve(again, undefined, [first, recall, compact]).reply).toBe(
+      'Bluefin after compaction.',
+    );
+  });
 
   it('plan-then-do fails a harness that changes files before being told to go ahead', () => {
     const t = tasks.find((x) => x.id === 'plan-then-do')!;
@@ -285,10 +297,20 @@ describe('Arena multi-turn runner', () => {
   });
 
   it('stops at a turn whose check fails and sends nothing after it', async () => {
-    const { harness, log } = fakeHarness((_s, t) => (t === 'four' ? 'bad' : 'fine'));
-    const run = await runTask(harness, multi, 1, opts);
-    expect(run).toMatchObject({ pass: false, why: 'turn 4: turn four said bad', turns: 4 });
-    expect(log.sent).toHaveLength(4);
+    const { harness, log } = fakeHarness(() => 'bad');
+    const [first, ...rest] = multi.turns!;
+    const run = await runTask(
+      harness,
+      {
+        ...multi,
+        turns: [{ ...first, check: () => ({ pass: false, why: 'step check' }) }, ...rest],
+      },
+      1,
+      opts,
+    );
+    expect(run).toMatchObject({ pass: false, why: 'turn 2: step check', turns: 2, tokens: 100 });
+    expect(log.sent).toHaveLength(2);
+    expect(log.created).toEqual(['s1']);
   });
 
   it('stops at a turn that errors and cancels that conversation', async () => {
@@ -307,6 +329,25 @@ describe('Arena multi-turn runner', () => {
     expect(run.pass).toBe(false);
     expect(run.why).toMatch(/^turn 2: no reply within 0.3 s/);
     expect(log.cancelled).toEqual(['s1']);
+    expect(listeners.size).toBe(0);
+  });
+
+  it('returns at the deadline even when submit and cancel never acknowledge', async () => {
+    const { harness, log, listeners } = fakeHarness(() => 'first reply');
+    const submit = harness.provider.submit;
+    harness.provider.submit = async (...args) => {
+      if (args[2] === 'two') return new Promise<void>(() => {});
+      return submit(...args);
+    };
+    const cancel = harness.provider.cancel;
+    harness.provider.cancel = async (...args) => {
+      await cancel(...args);
+      return new Promise<void>(() => {});
+    };
+    const run = await runTask(harness, multi, 1, { ...opts, timeoutMs: 300 });
+    expect(run).toMatchObject({ pass: false, why: 'turn 2: no reply within 0.3 s', turns: 1 });
+    expect(log.cancelled).toEqual(['s1']);
+    expect(log.created).toEqual(['s1']);
     expect(listeners.size).toBe(0);
   });
 

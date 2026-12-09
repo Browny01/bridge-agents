@@ -127,7 +127,10 @@ fn is_summary(req: &Value) -> bool {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn left_out_turns_are_summarised_and_the_summary_rides_along() {
-    let r = rig("working_set_tokens = 4000", "");
+    let r = rig(
+        "working_set_tokens = 4000",
+        "[[providers.models]]\nid = \"scripted\"\ninput = 1.0\noutput = 1.0",
+    );
     r.set_script(&script(json!({ "text": "SUMMARY: codename Bluefin" })));
     let s = r.engine.journal.create_session("a").unwrap().id;
     r.send(&s, "The codename is Bluefin.").await;
@@ -174,6 +177,14 @@ async fn left_out_turns_are_summarised_and_the_summary_rides_along() {
         .filter(|e| e.kind == "llm.call" && e.data["purpose"] == "summary")
         .collect();
     assert_eq!(calls.len(), cuts.len());
+    let events = r.events(&s);
+    let call = &calls[0];
+    let end = events.iter().position(|e| e.seq == call.seq).unwrap() + 1;
+    let (usd, tokens) =
+        bridge_native::engine::turn_spend(bridge_native::governor::current_turn(&events[..end]));
+    assert_eq!(usd, call.data["cost"].as_f64().unwrap());
+    assert!(usd > 0.0);
+    assert!(tokens >= call.data["estimate"].as_u64().unwrap() && tokens > 2_000);
     let steps = r
         .events(&s)
         .iter()
@@ -329,6 +340,58 @@ async fn compact_leaves_out_earlier_turns_on_demand() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn repeated_compact_without_a_new_model_turn_is_a_no_op() {
+    let r = rig("", "");
+    r.set_script(&script(json!({ "text": "SUMMARY: keep me" })));
+    let s = r.engine.journal.create_session("a").unwrap().id;
+    assert_eq!(r.send(&s, "hello").await, "turn.done");
+    assert_eq!(r.send(&s, "/compact").await, "turn.done");
+    r.requests();
+    assert_eq!(r.send(&s, "/compact").await, "turn.done");
+    assert_eq!(
+        r.engine.journal.last_reply(&s).unwrap().unwrap(),
+        "Nothing to compact yet."
+    );
+    assert_eq!(r.cuts(&s).len(), 1);
+    assert!(r.requests().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn daily_budget_accounts_for_a_model_call_already_in_flight() {
+    let r = rig(
+        "daily_usd = 0.002",
+        "[[providers.models]]\nid = \"scripted\"\ninput = 1.0\noutput = 1.0\nmax_output = 100",
+    );
+    r.set_script(&json!([{ "text": "slow reply", "delay_ms": 5000 }]));
+    let s = r.engine.journal.create_session("a").unwrap().id;
+    let other = r.engine.journal.create_session("a").unwrap().id;
+    let mut rx = r.engine.journal.subscribe();
+    r.engine.submit(&s, "first").unwrap();
+    // The mock streams its text before waiting, after the engine reserves the call.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let e = rx.recv().await.unwrap();
+            if e.session == s && e.kind == "assistant.delta" {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(r.send(&other, "second").await, "turn.error");
+    assert!(
+        r.events(&other).last().unwrap().data["message"]
+            .as_str()
+            .unwrap()
+            .contains("limits.daily_usd")
+    );
+    assert!(r.engine.cancel(&s));
+    assert_eq!(r.wait(&mut rx, &s).await, "turn.cancelled");
+    r.set_script(&json!([{ "text": "retry works" }]));
+    assert_eq!(r.send(&other, "retry").await, "turn.done");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn compact_with_nothing_to_compact_says_so() {
     let r = rig("", "");
     let s = r.engine.journal.create_session("a").unwrap().id;
@@ -377,6 +440,52 @@ async fn compact_waits_for_no_one_and_steers_run_after_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn compact_cancellation_and_restart_both_deliver_queued_messages() {
+    let r = rig("", "");
+    r.set_script(&json!({
+        "default": [{ "text": "first reply" }, { "text": "queued reply" }],
+        SUMMARY_REQUEST: [{ "text": "slow summary", "delay_ms": 5000 }],
+    }));
+    let s = r.engine.journal.create_session("a").unwrap().id;
+    assert_eq!(r.send(&s, "first").await, "turn.done");
+    let mut rx = r.engine.journal.subscribe();
+    r.engine.submit_interactive(&s, "/compact", &[]).unwrap();
+    r.engine.submit_interactive(&s, "queued", &[]).unwrap();
+    assert!(r.engine.cancel(&s));
+    assert_eq!(r.wait(&mut rx, &s).await, "turn.cancelled");
+    assert_eq!(r.wait(&mut rx, &s).await, "turn.done");
+    assert!(r.cuts(&s).is_empty());
+    assert_eq!(
+        r.engine.journal.last_reply(&s).unwrap().unwrap(),
+        "queued reply"
+    );
+
+    let restarted = r.engine.journal.create_session("a").unwrap().id;
+    for (kind, data) in [
+        (
+            "user.message",
+            json!({ "text": "/compact", "command": "compact" }),
+        ),
+        ("user.message", json!({ "text": "queued at restart" })),
+        (
+            "assistant.message",
+            json!({ "text": "Nothing to compact yet.", "command": "compact" }),
+        ),
+    ] {
+        r.engine.journal.append(&restarted, kind, data).unwrap();
+    }
+    assert_eq!(r.engine.resume_interrupted().unwrap(), 1);
+    assert_eq!(r.wait(&mut rx, &restarted).await, "turn.done");
+    assert_eq!(r.wait(&mut rx, &restarted).await, "turn.done");
+    assert!(r.events(&restarted).iter().all(|e| e.kind != "turn.error"));
+    assert!(
+        r.requests()
+            .iter()
+            .any(|q| q["messages"].to_string().contains("queued at restart"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn compact_can_be_cancelled_and_survives_a_restart() {
     let r = rig("", "");
     let mut slow = script(json!({ "text": "SUMMARY: s", "delay_ms": 5_000 }));
@@ -409,4 +518,30 @@ async fn compact_can_be_cancelled_and_survives_a_restart() {
     assert!(last.data["message"].as_str().unwrap().contains("/compact"));
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(r.requests().is_empty(), "no model call");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_recovers_a_compaction_committed_before_its_receipt() {
+    let r = rig("", "");
+    let s = r.engine.journal.create_session("a").unwrap().id;
+    let command = r
+        .engine
+        .journal
+        .append(
+            &s,
+            "user.message",
+            json!({ "text": "/compact", "command": "compact" }),
+        )
+        .unwrap();
+    r.engine.journal.append(
+        &s, "context.omitted",
+        json!({ "manual": true, "before": command.seq, "turns": 2, "tokens_before": 3500, "tokens_after": 500 }),
+    ).unwrap();
+    assert_eq!(r.engine.resume_interrupted().unwrap(), 0);
+    assert_eq!(r.events(&s).last().unwrap().kind, "turn.done");
+    assert_eq!(
+        r.engine.journal.last_reply(&s).unwrap().unwrap(),
+        "Compacted 2 earlier turns: ~3.5k → ~500 tokens."
+    );
+    assert!(r.requests().is_empty());
 }

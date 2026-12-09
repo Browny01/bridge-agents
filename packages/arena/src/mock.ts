@@ -38,13 +38,21 @@ export function solve(
   const t = m && tasks.find((x) => x.id === m[1]);
   const tokens = Math.ceil(prompt.length / 4) + 1_240;
   if (!dir || !m || !t) return { reply: 'I could not find the task.', changed: [], tokens };
-  const texts = messagesOf(t, dir).map((x) => x.text);
-  // The latest message of this task that this one is (earlier ones may repeat a template).
-  const turn = texts.lastIndexOf(prompt);
+  const messages = messagesOf(t, dir);
+  const start = messages.findIndex(
+    (msg, i) =>
+      msg.fresh &&
+      messages[i + earlier.length]?.text === prompt &&
+      (earlier.length === 0 || !messages[i + earlier.length]?.fresh) &&
+      earlier.every(
+        (text, j) => messages[i + j]?.text === text && (j === 0 || !messages[i + j]?.fresh),
+      ),
+  );
+  const turn = start < 0 ? -1 : start + earlier.length;
   if (turn < 0) return { reply: 'I could not find the task.', changed: [], tokens };
   if (fail(t.id, Number(m[2]))) return { reply: 'I am not sure.', changed: [], tokens };
   const ref = t.reference(t.fixtures);
-  if (turn < texts.length - 1) {
+  if (turn < messages.length - 1) {
     const reply = ref.replies?.[turn] ?? 'OK.';
     return { reply, changed: [], tokens: tokens + Math.ceil(reply.length / 4) };
   }
@@ -121,7 +129,8 @@ export function mockNative(fail?: FailWhen): SocketFactory {
               tokens: u.tokens + s.tokens,
               calls: u.calls + (s.changed.length ? 2 : 1),
             });
-            event(session, 'user.message', { text });
+            const command = /^\/compact(?:\s|$)/.test(text) ? { command: 'compact' } : {};
+            event(session, 'user.message', { text, ...command });
             event(session, 'turn.state', { state: 'thinking' }, false);
             if (s.changed.length) {
               const call = { id: 'c1', name: 'run', args: JSON.stringify({ code: 'fs.write(…)' }) };
@@ -133,7 +142,9 @@ export function mockNative(fail?: FailWhen): SocketFactory {
                 content: '',
               });
             }
-            event(session, 'assistant.message', { text: s.reply, calls: [] });
+            if (command.command && s.reply.startsWith('Compacted '))
+              event(session, 'context.omitted', { manual: true });
+            event(session, 'assistant.message', { text: s.reply, calls: [], ...command });
             event(session, 'turn.done', {});
           }, 0);
           return { result: { ok: true } };

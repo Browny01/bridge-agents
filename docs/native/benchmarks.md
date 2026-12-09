@@ -105,7 +105,7 @@ Recorded per run: pass or fail with the reason, final reply, tool steps, wall ti
 
 ### Results
 
-**Not yet run against real models.** The table below is replaced by the live run. Until then, only the dry run has been run: fake Bridge Native, Hermes and OpenClaw servers answer with the reference solutions through the real adapters (24 tasks × 3 harnesses × k = 3 = 216 runs, all passing; the run fails if any doesn't). That checks the adapters, runner, checks and report end to end. It says nothing about the harnesses themselves.
+The dry run replays reference answers through the Bridge Native, Hermes and OpenClaw adapters. It also includes `compact-continuation`, a mock-only task that sends `/compact` mid-conversation and checks the next reply. That makes 25 tasks × 3 harnesses × 3 attempts = 225 runs. The opt-in run fails if any task attempt fails. Runtime tests cover summary retention and project instruction re-approval.
 
 <!-- arena:results:start -->
 
@@ -146,7 +146,7 @@ npm test -- packages/arena/src/run.test.ts
 | `BRIDGE_ARENA_MODEL`                     | required for `live`      | The model every harness uses                        |
 | `BRIDGE_ARENA_HARNESSES`                 | `native,hermes,openclaw` | Which harnesses to run                              |
 | `BRIDGE_ARENA_K`                         | `3`                      | Attempts per task                                   |
-| `BRIDGE_ARENA_TASKS`                     | all 24                   | Comma-separated task ids                            |
+| `BRIDGE_ARENA_TASKS`                     | all eligible tasks       | Comma-separated task ids                            |
 | `BRIDGE_ARENA_TIMEOUT_S`                 | `300`                    | Limit per task                                      |
 | `BRIDGE_ARENA_NATIVE_URL`                | `ws://127.0.0.1:9150`    | Bridge Native runtime                               |
 | `BRIDGE_ARENA_NATIVE_HOME`               | `~/.bridge-native`       | Where its `token` is read from                      |

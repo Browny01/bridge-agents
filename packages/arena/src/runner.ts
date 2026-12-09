@@ -115,7 +115,12 @@ export async function runTask(
   const dir = prepare(h.workdir, options.runId, task, attempt);
   const messages = messagesOf(task, dir);
   const started = Date.now();
-  const deadline = started + options.timeoutMs;
+  const timedOut = Symbol('task timed out');
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<typeof timedOut>((resolve) => {
+    timer = setTimeout(() => resolve(timedOut), options.timeoutMs);
+  });
+  const timeout = `no reply within ${options.timeoutMs / 1000} s`;
   const tokensBefore = h.tokens?.();
   const sessions: string[] = [];
   let current = '';
@@ -124,7 +129,6 @@ export async function runTask(
   let reply = '';
   let error: string | undefined;
   let verdict: Verdict | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
   let settle: ((r: { text: string; error?: string }) => void) | undefined;
   const stop = h.provider.subscribe((e: AgentEvent) => {
     if (!current || e.sessionId !== current) return;
@@ -140,26 +144,34 @@ export async function runTask(
   const base = { harness: h.name, task: task.id, attempt };
   try {
     for (const [i, m] of messages.entries()) {
+      const label = messages.length > 1 ? `turn ${i + 1}: ` : '';
       if (m.fresh || !current) {
-        current = (await h.provider.create(h.profile, h.model, h.modelProvider)).id;
+        current = '';
+        const session = await Promise.race([
+          h.provider.create(h.profile, h.model, h.modelProvider),
+          deadline,
+        ]);
+        if (session === timedOut) {
+          error = label + timeout;
+          break;
+        }
+        current = session.id;
         sessions.push(current);
       }
       const done = new Promise<{ text: string; error?: string }>((resolve) => {
         settle = resolve;
-        timer = setTimeout(
-          () => resolve({ text: '', error: `no reply within ${options.timeoutMs / 1000} s` }),
-          Math.max(0, deadline - Date.now()),
-        );
       });
-      await h.provider.submit(current, h.profile, m.text);
-      const r = await done;
-      clearTimeout(timer);
+      const result = await Promise.race([
+        Promise.all([h.provider.submit(current, h.profile, m.text), done]).then(
+          ([, reply]) => reply,
+        ),
+        deadline,
+      ]);
       settle = undefined;
-      reply = r.text;
-      const label = messages.length > 1 ? `turn ${i + 1}: ` : '';
-      if (r.error) {
-        error = `${label}${r.error}`;
-        await h.provider.cancel(current, h.profile).catch(() => {});
+      reply = result === timedOut ? '' : result.text;
+      if (result === timedOut || result.error) {
+        error = label + (result === timedOut ? timeout : result.error);
+        await Promise.race([h.provider.cancel(current, h.profile).catch(() => {}), deadline]);
         break;
       }
       turns++;
@@ -174,9 +186,11 @@ export async function runTask(
     }
     const ms = Date.now() - started;
     // Each conversation's usage once (it already covers all of its turns).
-    const usages = await Promise.all(
-      sessions.map((s) => h.provider.usage?.(s).catch(() => undefined)),
-    );
+    const usageResult = await Promise.race([
+      Promise.all(sessions.map((s) => h.provider.usage?.(s).catch(() => undefined))),
+      deadline,
+    ]);
+    const usages = usageResult === timedOut ? [] : usageResult;
     const reported = usages.every((u) => u?.conversation) && usages.length > 0;
     const metered = tokensBefore !== undefined ? (h.tokens?.() ?? 0) - tokensBefore : undefined;
     const final = error
@@ -200,7 +214,8 @@ export async function runTask(
       ...(error ? { error } : {}),
     };
   } catch (e) {
-    if (current) await h.provider.cancel(current, h.profile).catch(() => {});
+    if (current)
+      await Promise.race([h.provider.cancel(current, h.profile).catch(() => {}), deadline]);
     return {
       ...base,
       pass: false,

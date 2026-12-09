@@ -149,7 +149,7 @@ fn turn_starts(events: &[Event]) -> Vec<usize> {
     for (i, e) in events.iter().enumerate() {
         if TURN_END.contains(&e.kind.as_str()) {
             open = true;
-        } else if e.kind == "user.message" && open {
+        } else if e.kind == "user.message" && !is_command(e) && open {
             out.push(i);
             open = false;
         }
@@ -208,17 +208,13 @@ pub fn plan_cut(events: &[Event], before: i64) -> Option<serde_json::Value> {
         .iter()
         .filter_map(|a| a.as_str().map(String::from))
         .collect();
-    asks.extend(
-        out.iter()
-            .filter(|&&i| !is_command(&win[i]))
-            .map(|&i| ask(&win[i])),
-    );
+    asks.extend(out.iter().map(|&i| ask(&win[i])));
     let asks = asks.split_off(asks.len().saturating_sub(8));
     let turns = previous
         .as_ref()
         .and_then(|p| p["turns"].as_u64())
         .unwrap_or(0)
-        + out.iter().filter(|&&i| !is_command(&win[i])).count() as u64;
+        + out.len() as u64;
     let mut cut = json!({ "before": before, "turns": turns, "asks": asks });
     // A summary carries forward until a newer one replaces it.
     if let Some(s) = previous
@@ -278,14 +274,28 @@ pub fn transcript(events: &[Event], max_tokens: u64) -> String {
         }
     }
     let mut kept = Vec::new();
-    let mut used = 0;
+    let mut remaining = max_tokens.saturating_mul(4) as usize;
+    let marker = "[older part not shown]";
+    let truncated = parts.iter().map(|p| p.len() + 1).sum::<usize>() > remaining;
+    if truncated && remaining <= marker.len() {
+        return String::new();
+    }
+    if truncated {
+        remaining -= marker.len() + 1;
+    }
     for p in parts.iter().rev() {
-        used += tokens(p) + 1;
-        if used > max_tokens {
-            kept.push("[older part not shown]".to_string());
+        if p.len() > remaining {
+            let start = p.ceil_char_boundary(p.len() - remaining);
+            if start < p.len() {
+                kept.push(&p[start..]);
+            }
             break;
         }
-        kept.push(p.clone());
+        kept.push(p);
+        remaining = remaining.saturating_sub(p.len() + 1);
+    }
+    if truncated {
+        kept.push(marker);
     }
     kept.reverse();
     kept.join("\n")
@@ -763,6 +773,19 @@ mod tests {
         assert!(short.starts_with("[older part not shown]\n"));
         assert!(short.contains("request 49"));
         assert!(tokens(&short) <= 320);
+    }
+
+    #[test]
+    fn an_oversize_transcript_entry_keeps_its_unicode_tail_within_the_limit() {
+        let events = [ev(
+            1,
+            "user.message",
+            json!({"text": format!("{} latest detail", "界".repeat(300))}),
+        )];
+        let t = transcript(&events, 30);
+        assert!(t.starts_with("[older part not shown]"));
+        assert!(t.ends_with("latest detail"));
+        assert!(tokens(&t) <= 30);
     }
 
     #[test]

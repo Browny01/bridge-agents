@@ -37,7 +37,10 @@ test.skipIf(mode !== 'mock' && mode !== 'live')(
     const env = process.env;
     const k = Number(env.BRIDGE_ARENA_K || 3);
     const only = env.BRIDGE_ARENA_TASKS?.split(',');
-    const list = only ? tasks.filter((t) => only.includes(t.id)) : tasks;
+    const list = tasks.filter(
+      (t) => (mode === 'mock' || !t.mockOnly) && (!only || only.includes(t.id)),
+    );
+    expect(list.length).toBeGreaterThan(0);
     const runId = `${mode}-${new Date().toISOString().replace(/[:.]/g, '-')}`;
     const out = path.join(repo, 'artifacts', 'arena');
     fs.mkdirSync(out, { recursive: true });

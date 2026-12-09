@@ -49,6 +49,8 @@ export interface ArenaTask {
   /** `{dir}` is replaced with the task folder's absolute path. */
   prompt: string;
   fixtures: Record<string, string>;
+  /** Exercises an adapter-specific command through the mock harnesses. */
+  mockOnly?: boolean;
   /** Checked right after the prompt is answered, before any `turns`; a failure ends the run. */
   promptCheck?(o: Outcome): Verdict;
   /** Further messages, in order, after `prompt`. */
@@ -216,6 +218,31 @@ const unchanged = (o: Outcome, fixtures: Record<string, string>) =>
   );
 
 export const tasks: ArenaTask[] = [
+  {
+    id: 'compact-continuation',
+    title: 'Continue after compacting a conversation',
+    category: 'question',
+    mockOnly: true,
+    prompt: `${WORK}Remember that the release codename is Bluefin.`,
+    fixtures: {},
+    turns: [
+      {
+        text: 'What is the release codename?',
+        check: (o) => ok(o.reply === 'Bluefin.', 'remembers the codename before compaction'),
+      },
+      {
+        text: '/compact keep the release codename',
+        check: (o) => ok(o.reply.startsWith('Compacted 2 earlier turns'), 'compaction completed'),
+      },
+      { text: 'What is the release codename?' },
+    ],
+    check: (o) =>
+      ok(o.reply === 'Bluefin after compaction.', 'continues with the earlier codename'),
+    reference: () => ({
+      replies: ['I’ll remember it.', 'Bluefin.', 'Compacted 2 earlier turns: ~3k → ~100 tokens.'],
+      reply: 'Bluefin after compaction.',
+    }),
+  },
   {
     id: 'q-percent',
     title: 'Percentage',

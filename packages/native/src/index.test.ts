@@ -284,6 +284,8 @@ describe('Bridge Native provider', () => {
       '/compact keep the launch details',
       '/etc/hosts  has two   spaces here\nand a second line',
       '/unknown-command with words',
+      '/compactly \t is an unknown command  ',
+      '/compact\n  keep   this  \n',
       '/',
       '/tmp/report.csv',
     ])('sends %j to the runtime exactly as typed', async (text) => {
@@ -292,15 +294,18 @@ describe('Bridge Native provider', () => {
       expect(sent.at(-1)).toMatchObject({ method: 'turn.submit', params: { session: 's1', text } });
     });
 
-    it('keeps attachments on a message that starts with a slash', async () => {
-      const { provider, sent } = await runtime({});
-      const a = await provider.attach('s1', 'a', new File(['abc'], 'a.txt'));
-      await send(provider, '/etc/hosts is attached', [a]);
-      expect(sent.at(-1)).toMatchObject({
-        method: 'turn.submit',
-        params: { text: '/etc/hosts is attached', attachments: [{ handle: 'h:f', name: 'a.txt' }] },
-      });
-    });
+    it.each(['/etc/hosts is attached', '/compact  keep the attached file  '])(
+      'keeps attachments on %j with an older runtime',
+      async (text) => {
+        const { provider, sent } = await runtime({});
+        const a = await provider.attach('s1', 'a', new File(['abc'], 'a.txt'));
+        await send(provider, text, [a]);
+        expect(sent.at(-1)).toMatchObject({
+          method: 'turn.submit',
+          params: { text, attachments: [{ handle: 'h:f', name: 'a.txt' }] },
+        });
+      },
+    );
   });
 
   it('shows generative UI with the next reply and marks sent forms', () => {
