@@ -202,6 +202,29 @@
 :root[data-theme='light'][data-accent]:not([data-accent='neutral']) {
   --color-bubble-own: color-mix(in srgb, var(--accent) 10%, var(--color-bg));
 }
+/*
+ * Links follow a coloured accent. Each value is ≥ 4.5:1 on the page, on the sent bubble (tinted
+ * with that accent) and on the assistant bubble, in its theme. Dark accents pass as they are;
+ * light ones are darkened where needed. Checked by tests/ui/design.spec.ts.
+ */
+:root[data-accent]:not([data-accent='neutral']) {
+  --color-link: var(--accent);
+}
+:root[data-theme='light'][data-accent='blue'] {
+  --color-link: #245fe2;
+}
+:root[data-theme='light'][data-accent='violet'] {
+  --color-link: #7c3aed;
+}
+:root[data-theme='light'][data-accent='green'] {
+  --color-link: #147839;
+}
+:root[data-theme='light'][data-accent='amber'] {
+  --color-link: #a94e08;
+}
+:root[data-theme='light'][data-accent='rose'] {
+  --color-link: #cb1a41;
+}
 /* Light green and amber accents are darkened so links and focus rings keep AA contrast. */
 :root[data-theme='light'][data-accent='green'] {
   --accent: #15803d;

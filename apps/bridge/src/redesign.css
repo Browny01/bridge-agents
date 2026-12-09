@@ -57,9 +57,10 @@ input::placeholder,
 textarea::placeholder {
   color: var(--color-text-tertiary);
 }
-/* Links read --link; the neutral default uses the AA-checked --color-link token (both themes).
-   A coloured accent still takes over links via polish.css. */
-:root {
+/* Links read --link, which is always the AA-checked --color-link token (per theme and accent,
+   see tokens.css). This outranks polish.css, which pointed accented links at the raw accent. */
+:root,
+:root[data-accent]:not([data-accent='neutral']) {
   --link: var(--color-link);
 }
 a {
