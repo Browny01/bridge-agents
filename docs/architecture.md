@@ -7,13 +7,15 @@ apps/bridge          Shared React frontend + Tauri 2 host
 packages/core       Framework-neutral messages, sessions, capabilities, providers,
                     computer, voice, tasks, connection validation
 packages/hermes     Verified Hermes RPC negotiation and normalization
-packages/agents     OpenAI-compatible and A2A providers, platform catalog, multi-agent hub
+packages/agents     OpenAI-compatible, A2A, ACP and Agent Link providers, platform catalog, hub
 packages/ui         Bridge button primitives and accessible Radix tooltips
 ```
 
-`AgentProvider` is the UI's agent boundary. `AgentComputer` is independent of chat selection. `AgentVoice` and `AgentTask` define extension contracts; no voice or task implementation is claimed. New providers implement these contracts and advertise only implemented capabilities. Unsupported features stay unavailable. The frontend does not need Hermes request shapes; provider construction is selected by `ConnectionConfig.provider` (`hermes`, `openai`, `a2a`) in the store. Non-Hermes traffic uses the scoped `agent_fetch` host command.
+`AgentProvider` is the UI's agent boundary. `AgentComputer` is independent of chat selection. `AgentVoice` and `AgentTask` define extension contracts; no voice or task implementation is claimed. New providers implement these contracts and advertise only implemented capabilities. Unsupported features stay unavailable. The frontend does not need Hermes request shapes; provider construction is selected by `ConnectionConfig.provider` (`hermes`, `native`, `openai`, `a2a`, `acp`, `link`) in the store. Non-Hermes traffic uses the scoped `agent_fetch` host command; ACP agents use `acp_spawn`.
 
 The Rust host implements a scoped network boundary. It accepts HTTP origins only on loopback, requires HTTPS remotely, validates WebSocket destinations, restricts gateway RPC methods, and bounds outgoing messages. It keeps long-lived credentials in system credential stores on desktop and sends local one-use tickets only in the expected subprotocol. Display sockets can connect only to the connected gateway's `/api/display/ws` and require its viewing ticket. They have a distinct binary input command.
+
+The desktop host has one narrowly scoped process launcher for Agent Client Protocol agents (`acp.rs`): allowlisted binaries with fixed arguments (`muse acp`), no shell, a cleared environment with an allowlist, the user's project folder as working directory with every ACP frame that names a folder checked against it, no ACP MCP servers, bounded frames, and the process group killed on disconnect and app exit. Mobile builds refuse it.
 
 Tauri grants only the bundled main window's capability. There is no shell, filesystem, arbitrary HTTP, or plugin opener API exposed to agent text. Markdown does not interpret HTML or load remote images. CSP restricts the frontend to bundled scripts and IPC; backend networking happens in Rust. Conversation content is not stored in localStorage. Only connection metadata and theme preference are stored there. Remote hosts still see the prompts, attachments, tool activity, and agent execution they serve.
 
