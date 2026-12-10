@@ -844,9 +844,17 @@ html[data-titlebar='true'] .settings-sidebar-top {
   font-size: var(--text-md);
   font-weight: var(--weight-regular);
 }
+/* One icon family: 18px line glyphs centred in a 20px box, with a stroke close to the label's
+   stem weight. They take the row's text colour, so the active row turns icon and label dark
+   together. */
 .settings-page.settings-page .settings-sidebar > nav button > svg {
+  flex-shrink: 0;
+  width: calc(18 * var(--px));
+  height: calc(18 * var(--px));
+  margin: 0 var(--px);
   color: inherit;
   opacity: 1;
+  stroke-width: 1.75;
 }
 .settings-page.settings-page .settings-sidebar > nav button:hover {
   background: var(--color-hover);
