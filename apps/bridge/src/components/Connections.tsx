@@ -1,4 +1,4 @@
-import { Fragment, useState, type FormEvent } from 'react';
+import { Fragment, useState, type ComponentType, type FormEvent } from 'react';
 import {
   Bot,
   Cloud,
@@ -8,11 +8,10 @@ import {
   Network,
   Radio,
   ShieldCheck,
-  Sparkles,
   Trash2,
   Waypoints,
   Inbox,
-  type LucideIcon,
+  type LucideProps,
 } from 'lucide-react';
 import { Badge, Button, IconButton } from '@bridge/ui';
 import { validateEndpoint, type ConnectionConfig } from '@bridge/core';
@@ -28,9 +27,10 @@ import { nativeAvailable } from '../lib/native';
 import { acpUnavailable } from '../lib/acp-transport';
 import { AgentLinkSetup } from './AgentLinkSetup';
 import { Group } from './settings-ui';
+import { BridgeGlyph } from './Brand';
 
-const icons: Record<string, LucideIcon> = {
-  'bridge-native': Sparkles,
+const icons: Record<string, ComponentType<LucideProps>> = {
+  'bridge-native': BridgeGlyph,
   hermes: Bot,
   openclaw: Waypoints,
   ollama: Laptop,
@@ -358,7 +358,7 @@ export function Connections() {
         {nativeAvailable && (
           <div className="s-row">
             <span className="s-row-icon">
-              <Sparkles size={18} strokeWidth={1.5} aria-hidden="true" />
+              <BridgeGlyph size={18} strokeWidth={1.5} aria-hidden="true" />
             </span>
             <div className="s-row-copy">
               <span>Bridge Native</span>

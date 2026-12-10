@@ -1,5 +1,47 @@
-import { useId } from 'react';
+import { forwardRef, useId } from 'react';
+import type { LucideProps } from 'lucide-react';
 import type { AvatarFace, AvatarShape, BotCustomization } from '@bridge/core';
+
+/**
+ * The Bridge mark (the arch, its central pylon and the two cables) as a line icon, drawn on the
+ * same 24-unit grid as lucide so it can sit in any icon slot. It uses `currentColor`, so it
+ * follows the text colour in both themes. Stands for Bridge Native wherever the app shows a
+ * connection or platform icon.
+ */
+export const BridgeGlyph = forwardRef<SVGSVGElement, LucideProps>(
+  (
+    {
+      size = 24,
+      color = 'currentColor',
+      strokeWidth = 2,
+      absoluteStrokeWidth,
+      className = '',
+      ...props
+    },
+    ref,
+  ) => (
+    <svg
+      ref={ref}
+      xmlns="http://www.w3.org/2000/svg"
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke={color}
+      strokeWidth={absoluteStrokeWidth ? (Number(strokeWidth) * 24) / Number(size) : strokeWidth}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={`bridge-glyph ${className}`.trim()}
+      {...props}
+    >
+      <path d="M2 19C5 14.6 8.3 12.75 12 12.75S19 14.6 22 19" />
+      <path d="M12 3.5v9.25" />
+      <path d="M12 3.5c-.4 5.6-2.4 9.1-6.25 11.4M12 3.5c.4 5.6 2.4 9.1 6.25 11.4" />
+    </svg>
+  ),
+);
+BridgeGlyph.displayName = 'BridgeGlyph';
+
 export function BridgeMark({ className = '' }: { className?: string }) {
   return (
     <img
