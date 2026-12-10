@@ -1030,6 +1030,29 @@ html[data-titlebar='true'] .settings-sidebar-top {
 .s-row-icon + .s-row-copy {
   margin-left: calc(-1 * var(--space-1));
 }
+/* Bridge Native: the app icon is its own tile, so it replaces the border and fill. */
+.s-row > .s-row-icon.s-row-icon-logo {
+  position: relative;
+  overflow: hidden;
+  border: 0;
+  background: none;
+}
+.s-row-icon-logo > .bridge-native-icon {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+/* In dark mode a faint ring keeps the dark tile apart from the dark row. */
+:root:not([data-theme='light']) .s-row-icon-logo::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14);
+  content: '';
+  pointer-events: none;
+}
 .s-empty {
   color: var(--settings-row-desc);
   font-size: var(--text-base);

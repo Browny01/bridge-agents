@@ -1,4 +1,4 @@
-import { Fragment, useState, type ComponentType, type FormEvent } from 'react';
+import { Fragment, useState, type FormEvent } from 'react';
 import {
   Bot,
   Cloud,
@@ -11,7 +11,7 @@ import {
   Trash2,
   Waypoints,
   Inbox,
-  type LucideProps,
+  type LucideIcon,
 } from 'lucide-react';
 import { Badge, Button, IconButton } from '@bridge/ui';
 import { validateEndpoint, type ConnectionConfig } from '@bridge/core';
@@ -27,10 +27,9 @@ import { nativeAvailable } from '../lib/native';
 import { acpUnavailable } from '../lib/acp-transport';
 import { AgentLinkSetup } from './AgentLinkSetup';
 import { Group } from './settings-ui';
-import { BridgeGlyph } from './Brand';
+import { BridgeNativeIcon } from './Brand';
 
-const icons: Record<string, ComponentType<LucideProps>> = {
-  'bridge-native': BridgeGlyph,
+const icons: Record<string, LucideIcon> = {
   hermes: Bot,
   openclaw: Waypoints,
   ollama: Laptop,
@@ -44,6 +43,22 @@ const icons: Record<string, ComponentType<LucideProps>> = {
   'openai-dots': Inbox,
   'muse-app': Inbox,
 };
+
+/** A row's leading tile. Bridge Native shows the Bridge app icon itself, edge to edge. */
+function RowIcon({ platform, fallback }: { platform?: string; fallback: LucideIcon }) {
+  if (platform === 'bridge-native')
+    return (
+      <span className="s-row-icon s-row-icon-logo">
+        <BridgeNativeIcon />
+      </span>
+    );
+  const Icon = icons[platform ?? ''] ?? fallback;
+  return (
+    <span className="s-row-icon">
+      <Icon size={18} strokeWidth={1.5} aria-hidden="true" />
+    </span>
+  );
+}
 
 export function Connections() {
   const s = useBridge();
@@ -285,13 +300,10 @@ export function Connections() {
             const live =
               (s.connectionId === c.id && s.status === 'connected') ||
               Boolean(s.backgroundProfiles[c.id]);
-            const Icon = icons[platformFor(c)?.id ?? ''] ?? Radio;
             return (
               <Fragment key={c.id}>
                 <div className="s-row connection-row" data-live={live}>
-                  <span className="s-row-icon">
-                    <Icon size={18} strokeWidth={1.5} aria-hidden="true" />
-                  </span>
+                  <RowIcon platform={platformFor(c)?.id} fallback={Radio} />
                   <div className="s-row-copy">
                     <span>{c.name}</span>
                     <small>
@@ -357,9 +369,7 @@ export function Connections() {
         </div>
         {nativeAvailable && (
           <div className="s-row">
-            <span className="s-row-icon">
-              <BridgeGlyph size={18} strokeWidth={1.5} aria-hidden="true" />
-            </span>
+            <RowIcon platform="bridge-native" fallback={Bot} />
             <div className="s-row-copy">
               <span>Bridge Native</span>
               <small>Use the Bridge Native service on this computer</small>
@@ -378,16 +388,13 @@ export function Connections() {
       </Group>
       <Group title="Add an agent platform">
         {platforms.map((p) => {
-          const Icon = icons[p.id] ?? Bot;
           const unavailable = p.desktopOnly && acpUnavailable() ? p.desktopOnly : undefined;
           const available = !!p.provider && !unavailable;
           const selected = platform?.id === p.id && !editing;
           return (
             <Fragment key={p.id}>
               <div className="s-row platform-row" data-selected={selected || undefined}>
-                <span className="s-row-icon">
-                  <Icon size={18} strokeWidth={1.5} aria-hidden="true" />
-                </span>
+                <RowIcon platform={p.id} fallback={Bot} />
                 <div className="s-row-copy">
                   <span>{p.name}</span>
                   <small>{p.tagline}</small>
