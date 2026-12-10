@@ -1,6 +1,6 @@
 [package]
 name = "bridge"
-version = "0.2.0"
+version = "0.3.0"
 description = "An independent AI agent workspace"
 authors = ["Bridge contributors"]
 license = "MIT"
