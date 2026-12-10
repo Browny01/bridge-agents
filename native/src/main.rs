@@ -7,13 +7,16 @@ const USAGE: &str = "bridge — Bridge Native, the local-first agent runtime for
 
 USAGE:
   bridge [--home DIR] serve                 Run the service (WebSocket on runtime.toml `listen`)
-  bridge [--home DIR] chat [--agent ID] [--new] [--attach FILE]... MESSAGE
+  bridge [--home DIR] chat [--agent ID] [--new] [--plan] [--attach FILE]... MESSAGE
+                                            --plan: plan only, change nothing until /approve
                                                    Send a message and stream the reply in this terminal
   bridge [--home DIR] token                 Print the pairing token for Bridge
   bridge [--home DIR] service install      Run in the background at login (systemd / launchd)
   bridge service uninstall                  Stop and remove the background service
   bridge [--home DIR] login chatgpt         Sign in with your ChatGPT subscription (device code)
   bridge [--home DIR] usage                 Show total tokens and cost
+  bridge [--home DIR] history [--agent ID] [--limit N] QUERY
+                                            Search what was said in past conversations
   bridge [--home DIR] secret set NAME [--host HOST]… [--shell]
                                                    Store a secret agents can use but never see
   bridge [--home DIR] secret list|rm NAME   List or remove stored secrets
@@ -93,6 +96,44 @@ async fn run(mut args: Vec<String>) -> Result<()> {
             Ok(())
         }
         "chat" => chat(config, &args[1..]).await,
+        "history" => {
+            let (mut agent, mut limit, mut words) = (None, 10usize, Vec::new());
+            let mut it = args[1..].iter();
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--agent" => agent = it.next().cloned(),
+                    "--limit" => limit = it.next().and_then(|n| n.parse().ok()).unwrap_or(limit),
+                    w => words.push(w.to_string()),
+                }
+            }
+            let query = words.join(" ");
+            if query.trim().is_empty() {
+                bail!("give words to search for, for example: bridge history \"staging server\"");
+            }
+            let journal = bridge_native::journal::Journal::open(&config.home)?;
+            let hits =
+                journal.search_history(agent.as_deref(), &query, None, limit.clamp(1, 100))?;
+            if hits.is_empty() {
+                println!("Nothing found for \"{query}\"");
+            }
+            for h in hits {
+                println!(
+                    "{}  {} · {}  [{} #{}]\n  {}: {}",
+                    &bridge_native::context::civil_date(h.when)[..10],
+                    h.agent,
+                    if h.title.is_empty() {
+                        "(untitled)"
+                    } else {
+                        &h.title
+                    },
+                    h.session,
+                    h.seq,
+                    h.role,
+                    h.snippet.replace('\n', " ")
+                );
+            }
+            Ok(())
+        }
         "secret" => bridge_native::secrets::cli(&config.home, &args[1..]),
         "link" => {
             bridge_native::agent_link::cli(&config.home, config.agent_link.clone(), &args[1..])
@@ -400,6 +441,7 @@ async fn chat(config: Config, args: &[String]) -> Result<()> {
         .map(|a| a.id.clone())
         .unwrap_or_else(|| "default".into());
     let mut fresh = false;
+    let mut plan = false;
     let mut words = Vec::new();
     let mut attach = Vec::new();
     let mut it = args.iter();
@@ -407,11 +449,15 @@ async fn chat(config: Config, args: &[String]) -> Result<()> {
         match a.as_str() {
             "--agent" => agent = it.next().cloned().unwrap_or(agent),
             "--new" => fresh = true,
+            "--plan" => plan = true,
             "--attach" => attach.extend(it.next().cloned()),
             _ => words.push(a.clone()),
         }
     }
-    let text = words.join(" ");
+    let mut text = words.join(" ");
+    if plan {
+        text = format!("/plan {text}");
+    }
     if text.trim().is_empty() && attach.is_empty() {
         bail!("give a message, for example: bridge chat \"what's in my workspace?\"");
     }
@@ -496,6 +542,13 @@ async fn chat(config: Config, args: &[String]) -> Result<()> {
                     "listed by request"
                 }
             ),
+            "plan.updated" => {
+                eprintln!("\x1b[2m{}\x1b[0m", bridge_native::plan::checklist(&e.data))
+            }
+            "plan.mode" if e.data["on"] == true => eprintln!(
+                "\x1b[2m◇ plan mode: the agent only looks; send /approve to let it carry out the plan\x1b[0m"
+            ),
+            "plan.approved" => eprintln!("\x1b[2m◆ plan v{} approved\x1b[0m", e.data["v"]),
             "governor.route" => {
                 eprintln!("\x1b[2m⇅ {}\x1b[0m", e.data["text"].as_str().unwrap_or(""))
             }

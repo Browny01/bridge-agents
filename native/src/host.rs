@@ -2,7 +2,7 @@
 //! (effect class), taint and approvals before it runs.
 
 use crate::approvals::{Approvals, Wait};
-use crate::checkpoint::Checkpoints;
+use crate::checkpoint::{Checkpoints, FileChange};
 use crate::gate::Gate;
 use crate::journal::Journal;
 use crate::mcp::Hub;
@@ -50,6 +50,8 @@ pub struct Effects {
     pub desktop: Option<Arc<crate::desktop::Desktops>>,
     /// Only reading and fetching are allowed (the learner's skill tests).
     pub read_only: bool,
+    /// The conversation is in plan mode: only the inspection functions in `plan::allowed` run.
+    pub plan_only: bool,
 }
 
 /// One model call from inside a cell: `(prompt, max_tokens) -> text`.
@@ -71,6 +73,8 @@ pub struct Gatekeeper {
     pub cards: String,
     /// Refuse everything but reading and fetching (no one is there to approve).
     pub read_only: bool,
+    /// Plan mode: refuse everything but reading and fetching (approval cards still work).
+    pub plan_only: bool,
     /// Public host names that resolve to this computer or network and were approved like a
     /// local address. Connections to others that resolve there are refused (DNS rebinding).
     pub local_names: Arc<Mutex<HashSet<String>>>,
@@ -212,14 +216,16 @@ impl Gatekeeper {
     }
 
     /// Marks the conversation as having read untrusted content (journaled once).
-    pub fn taint(&self, source: &str) {
-        if !self.tainted.swap(true, Ordering::SeqCst) {
-            let _ = self.journal.append(
+    pub fn taint(&self, source: &str) -> Result<()> {
+        if !self.is_tainted() {
+            self.journal.append(
                 &self.session,
                 "session.tainted",
                 json!({ "source": source }),
-            );
+            )?;
+            self.tainted.store(true, Ordering::SeqCst);
         }
+        Ok(())
     }
 
     /// The policy decision for an effect, after taint and your approvals. Errors mean "refused".
@@ -227,6 +233,12 @@ impl Gatekeeper {
         if self.read_only && !matches!(effect, Effect::Read | Effect::Fetch) {
             bail!(
                 "a skill test only reads and fetches; this step needs `{}` permission",
+                effect.name()
+            );
+        }
+        if self.plan_only && !matches!(effect, Effect::Read | Effect::Fetch) {
+            bail!(
+                "plan mode: this step needs `{}` permission, which waits until the user approves the plan; add it to the plan instead",
                 effect.name()
             );
         }
@@ -329,8 +341,13 @@ impl Gatekeeper {
                 } else {
                     target.to_string()
                 };
-                let grant = format!("grant:{}:{scope}", effect.name());
-                if self.journal.kv_get(&self.session, &grant)?.as_bool() == Some(true) {
+                let trust = if tainted && effect == Effect::Send {
+                    "tainted:"
+                } else {
+                    ""
+                };
+                let grant = format!("grant:{trust}{}:{scope}", effect.name());
+                if self.journal.has_grant(&self.session, &grant)? {
                     return Ok(Decision::Allow);
                 }
                 // "Always" isn't offered when taint forced the question: it couldn't lift taint.
@@ -352,7 +369,7 @@ impl Gatekeeper {
                 match choice.as_str() {
                     "once" => Ok(Decision::Allow),
                     "session" => {
-                        self.journal.kv_set(&self.session, &grant, &json!(true))?;
+                        self.journal.set_grant(&self.session, &grant)?;
                         Ok(Decision::Allow)
                     }
                     "always" => {
@@ -378,8 +395,9 @@ pub struct CellHost {
     pub fx: Effects,
     /// Untrusted content (web pages, search results, responses) has entered this conversation.
     pub gk: Gatekeeper,
-    /// The checkpoint taken before this cell's first change, if any.
-    pub checkpoint: RefCell<Option<String>>,
+    /// Why this cell's checkpoint couldn't be taken (Undo isn't offered then).
+    pub checkpoint_error: RefCell<Option<String>>,
+    pub file_changes: RefCell<std::collections::BTreeMap<String, FileChange>>,
     /// Screenshots to show the model with this cell's result (blob handles).
     pub images: RefCell<Vec<String>>,
     /// Files this cell sent to the user with `fs.share` ({name, mime, size, handle, path}).
@@ -457,8 +475,10 @@ llm(prompt, {maxTokens?}) → string: one model call, for judgement inside routi
 browser.open(url) → {view}: page snapshot with refs like [e12] · browser.act([{click: "e12"}, {type: ["e4", "text"]}], {expect}) → {ok, view: changes} · help("browser") for all actions
 desktop.open() → {view}: your own screen as lines with refs like [d3] · desktop.act([{click: "d3"}], {expect}) · help("desktop")
 agent.spawn(task) → {answer, handle}: a sub-agent with only that task · agent.all([tasks]) in parallel · agent.ask(name, task) · help("agent")
-ui.show({kind: "chart", type: "line", data: "sales.csv" | rows, x: "date", y: "revenue"}) shows it in the chat; also metric, table, form, diagram, layouts; data never enters your context · help("ui")
-Writes are checkpointed (the user can undo them). POST/PUT/DELETE requests may wait for the user's approval or an undo window."#;
+ui.show(spec) shows a chart, table, metric, form, diagram or layout in the chat · help("ui") for schemas
+history.search(query) → {session, title, snippet, seq}[] from earlier conversations · history.read(session, {seq?})
+plan.set([steps]) · plan.add(text) · plan.done(n | text) · plan.get(): the task list
+fs.write and fs.edit support Undo. Sends may wait for approval or an undo window."#;
 
 impl CellHost {
     pub fn new(
@@ -483,6 +503,7 @@ impl CellHost {
                 .and_then(|v| v.as_str().map(String::from))
                 .unwrap_or_else(|| session.clone()),
             read_only: fx.read_only,
+            plan_only: fx.plan_only,
             local_names: Default::default(),
         };
         let http = http_client(&gk, true);
@@ -493,7 +514,8 @@ impl CellHost {
             printed: RefCell::new(String::new()),
             fx,
             gk,
-            checkpoint: RefCell::new(None),
+            checkpoint_error: RefCell::new(None),
+            file_changes: RefCell::new(Default::default()),
             images: RefCell::new(Vec::new()),
             files: RefCell::new(Vec::new()),
             ui: RefCell::new(Vec::new()),
@@ -502,8 +524,8 @@ impl CellHost {
         }
     }
 
-    fn taint(&self, source: &str) {
-        self.gk.taint(source);
+    fn taint(&self, source: &str) -> Result<()> {
+        self.gk.taint(source)
     }
 
     fn vault(&self) -> Result<Vault> {
@@ -513,16 +535,74 @@ impl CellHost {
         Ok(self.vault.borrow().clone().unwrap_or_default())
     }
 
-    /// Takes the pre-change checkpoint the first time this cell changes anything.
-    fn checkpoint(&self) {
-        if self.checkpoint.borrow().is_some() {
-            return;
+    fn checkpoints(&self) -> Result<Checkpoints> {
+        Checkpoints::new(&self.fx.home, &self.fx.agent, &self.gate.workspace)
+    }
+
+    fn undo_unavailable(&self, why: impl ToString) {
+        self.checkpoint_error
+            .borrow_mut()
+            .get_or_insert_with(|| why.to_string());
+    }
+
+    fn change_file(
+        &self,
+        raw: &str,
+        path: &Path,
+        change: impl FnOnce() -> Result<Value>,
+    ) -> Result<Value> {
+        let cp = self.checkpoints()?;
+        let _workspace = cp.lock_workspace(true)?;
+        anyhow::ensure!(!*self.fx.cancel.borrow(), "the turn was stopped");
+        anyhow::ensure!(
+            self.gate.write_path(raw)? == path,
+            "file moved while waiting to write"
+        );
+        if self.checkpoint_error.borrow().is_some() {
+            return change();
         }
-        let cp = Checkpoints::new(&self.fx.home, &self.fx.agent, &self.gate.workspace);
-        let id = cp
-            .take(&format!("before {}", self.fx.call))
-            .unwrap_or_default();
-        *self.checkpoint.borrow_mut() = Some(id);
+        let snapshot = || {
+            let rel = path.strip_prefix(&cp.work_tree)?;
+            let name = rel.to_str().context("Undo needs a UTF-8 path")?.to_string();
+            let lock = cp.lock_repo()?;
+            let before = cp.version(path, true)?;
+            Ok::<_, anyhow::Error>((name, lock, before))
+        };
+        let (name, _repo, before) = match snapshot() {
+            Ok(snapshot) => snapshot,
+            Err(e) => {
+                self.undo_unavailable(format!("{e:#}"));
+                return change();
+            }
+        };
+        let result = change()?;
+        match cp.version(path, true) {
+            Ok(Some(after)) if before.as_ref() != Some(&after) => {
+                let mut changes = self.file_changes.borrow_mut();
+                if let Some(earlier) = changes.get_mut(&name) {
+                    if before.as_ref() == Some(&earlier.after) {
+                        earlier.after = after;
+                    } else {
+                        self.undo_unavailable(format!(
+                            "{name} changed between writes in this step"
+                        ));
+                    }
+                } else {
+                    changes.insert(
+                        name.clone(),
+                        FileChange {
+                            path: name,
+                            before,
+                            after,
+                        },
+                    );
+                }
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => self.undo_unavailable(format!("{name} disappeared during the write")),
+            Err(e) => self.undo_unavailable(format!("{e:#}")),
+        }
+        Ok(result)
     }
 
     fn authorize(&self, effect: Effect, target: &str, title: &str) -> Result<Decision> {
@@ -658,7 +738,7 @@ impl CellHost {
                 json!({ "call": self.fx.call, "method": method, "url": url.as_str(), "status": status }),
             )?;
         }
-        self.taint(url.as_str());
+        self.taint(url.as_str())?;
         Ok(json!({ "status": status, "body": text }))
     }
 
@@ -684,7 +764,7 @@ impl CellHost {
         )?;
         let result = self.fx.mcp.call(&self.fx.home, server, tool, args);
         if !sv.trusted {
-            self.taint(&format!("mcp {server}"));
+            self.taint(&format!("mcp {server}"))?;
         }
         result
     }
@@ -718,7 +798,7 @@ impl CellHost {
             "Open a web page".to_string()
         };
         self.authorize(Effect::Fetch, url.as_str(), &title)?;
-        self.taint(url.as_str());
+        self.taint(url.as_str())?;
         Ok(url.to_string())
     }
 
@@ -855,12 +935,14 @@ impl CellHost {
                         }
                     }
                 }
-                self.checkpoint(); // downloads land in the workspace
                 let gk = self.gk.clone();
                 let expect = opts["expect"].clone();
                 let r = self.block(b.act(tab(1), &actions, &expect, &gk))?;
+                if !r.downloads.is_empty() {
+                    self.undo_unavailable("browser downloads can continue after the step");
+                }
                 if r.navigated {
-                    self.taint(&r.url);
+                    self.taint(&r.url)?;
                 }
                 Ok(r.json())
             }
@@ -979,12 +1061,8 @@ impl CellHost {
     ) -> Result<Value> {
         let handle = self.journal.put_blob(r.text.as_bytes(), "agent-result")?;
         // A child that read untrusted content passes its taint up with its answer.
-        if self
-            .journal
-            .has_event(&r.session, "session.tainted", 0)
-            .unwrap_or(false)
-        {
-            self.taint(&format!("agent {from}"));
+        if self.journal.has_event(&r.session, "session.tainted", 0)? {
+            self.taint(&format!("agent {from}"))?;
         }
         self.journal.append(
             &self.session,
@@ -1087,7 +1165,8 @@ impl CellHost {
                 .flatten()
                 .filter_map(|h| h.as_str())
             {
-                let body = String::from_utf8_lossy(&self.journal.get_blob(h)?).to_string();
+                let body =
+                    String::from_utf8_lossy(&self.journal.cell_blob(&self.session, h)?).to_string();
                 text.push_str(&format!("\n\nAttached {h}:\n{}", clip_text(&body, 8000)));
             }
             if agent != me.id {
@@ -1389,7 +1468,7 @@ impl CellHost {
                     (engine.relay_ask(&who, &me.name, &task, &self.fx.cancel)?, who.clone())
                 };
                 // Answers from outside this runtime are untrusted, like web pages.
-                self.taint(&format!("agent {from_label}"));
+                self.taint(&format!("agent {from_label}"))?;
                 let r = crate::engine::CapsuleResult {
                     session: self.session.clone(),
                     ok: !text.trim().is_empty(),
@@ -1458,7 +1537,7 @@ impl CellHost {
         match name {
             "desktop.open" | "desktop.snapshot" => {
                 let view = d.snapshot(&hooks)?;
-                observed();
+                observed()?;
                 Ok(json!({ "view": view }))
             }
             "desktop.screenshot" => {
@@ -1474,7 +1553,7 @@ impl CellHost {
                 let marks = o["marks"] != false && region.is_none();
                 let (jpeg, w, h, scale, (ox, oy)) =
                     d.screenshot(region, marks, (1280, 800), &hooks)?;
-                observed();
+                observed()?;
                 let handle = self.journal.put_blob(&jpeg, "screenshot")?;
                 self.images.borrow_mut().push(handle.clone());
                 let note = if region.is_some() {
@@ -1544,12 +1623,12 @@ impl CellHost {
                     }
                 }
                 let r = d.act(&actions, &opts["expect"], &hooks)?;
-                observed();
+                observed()?;
                 Ok(r)
             }
             "desktop.find" => {
                 let r = d.find(arg(0).as_str().context("desktop.find(text)")?, &hooks)?;
-                observed();
+                observed()?;
                 Ok(json!(r))
             }
             "desktop.read" => {
@@ -1562,7 +1641,7 @@ impl CellHost {
                     _ => None,
                 };
                 let r = d.read(region, &hooks)?;
-                observed();
+                observed()?;
                 Ok(json!(r))
             }
             "desktop.windows" => Ok(json!(d.windows())),
@@ -1612,7 +1691,7 @@ impl CellHost {
                     acknowledged.push(check);
                 }
                 let (text, image, ok) = d.native(&tool, &input, &hooks)?;
-                observed();
+                observed()?;
                 if let Some(img) = image {
                     let handle = self.journal.put_blob(&img, "screenshot")?;
                     self.images.borrow_mut().push(handle);
@@ -1697,7 +1776,7 @@ impl CellHost {
             d.wait_quiet(Duration::from_secs(3));
         }
         let view = d.snapshot(hooks)?;
-        self.taint("desktop");
+        self.taint("desktop")?;
         let mut out = json!({ "started": cmd, "window": window, "view": view });
         if let Some(name) = opened {
             out["app"] = json!(name);
@@ -1775,7 +1854,7 @@ impl CellHost {
             vec![]
         };
         let view = d.snapshot(hooks)?;
-        self.taint("desktop");
+        self.taint("desktop")?;
         Ok(json!({ "ok": true, "you_did": did, "view": view }))
     }
 
@@ -1886,7 +1965,7 @@ impl CellHost {
         let mut history: Vec<Value> = Vec::new();
         for step in 0..max {
             let view = d.snapshot(hooks)?;
-            self.taint("desktop");
+            self.taint("desktop")?;
             let (w, h) = d.size();
             let request = json!({
                 "protocol": "bridge.desktop.select/1",
@@ -2294,6 +2373,7 @@ impl CellHost {
     }
 
     fn dispatch(&self, name: &str, a: &[Value]) -> Result<Value> {
+        anyhow::ensure!(!*self.fx.cancel.borrow(), "the turn was stopped");
         let s = |i: usize| -> Result<String> {
             a.get(i)
                 .and_then(|v| v.as_str())
@@ -2301,6 +2381,10 @@ impl CellHost {
                 .ok_or_else(|| anyhow!("{name}: argument {} must be a string", i + 1))
         };
         let opt = |i: usize, key: &str| a.get(i).and_then(|o| o.get(key)).cloned();
+        // Plan mode is deny-by-default: only the listed inspection functions run.
+        if self.fx.plan_only && !crate::plan::allowed(name, a) {
+            bail!("{}", crate::plan::refusal(name));
+        }
         match name {
             "print" => {
                 let mut p = self.printed.borrow_mut();
@@ -2339,49 +2423,49 @@ impl CellHost {
                 Ok(json!(picked.join("\n")))
             }
             "fs.write" => {
-                let path = self.gate.write_path(&s(0)?)?;
-                self.authorize(Effect::Write, &path.to_string_lossy(), "Write a file")?;
-                self.checkpoint();
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
+                let raw = s(0)?;
                 let text = s(1)?;
-                std::fs::write(&path, &text)?;
-                Ok(json!(format!(
-                    "wrote {} ({} bytes)",
-                    path.display(),
-                    text.len()
-                )))
+                let path = self.gate.write_path(&raw)?;
+                self.authorize(Effect::Write, &path.to_string_lossy(), "Write a file")?;
+                self.change_file(&raw, &path, || {
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    crate::checkpoint::write_file(&path, text.as_bytes())?;
+                    Ok(json!(format!("wrote {} ({} bytes)", path.display(), text.len())))
+                })
             }
             "fs.edit" => {
-                let path = self.gate.write_path(&s(0)?)?;
+                let raw = s(0)?;
+                let path = self.gate.write_path(&raw)?;
                 self.authorize(Effect::Write, &path.to_string_lossy(), "Edit a file")?;
-                self.checkpoint();
                 let (old, new) = (s(1)?, s(2)?);
                 let all = opt(3, "all").and_then(|v| v.as_bool()).unwrap_or(false);
-                let text = std::fs::read_to_string(&path)
-                    .with_context(|| format!("read {}", path.display()))?;
-                let count = text.matches(&old).count();
-                if count == 0 {
-                    bail!("text to replace was not found in {}", path.display());
-                }
-                if count > 1 && !all {
-                    bail!(
-                        "text to replace occurs {count} times in {}; pass more context or {{all: true}}",
-                        path.display()
-                    );
-                }
-                let updated = if all {
-                    text.replace(&old, &new)
-                } else {
-                    text.replacen(&old, &new, 1)
-                };
-                std::fs::write(&path, updated)?;
-                Ok(json!(format!(
-                    "edited {} ({count} replacement{})",
-                    path.display(),
-                    if count == 1 { "" } else { "s" }
-                )))
+                self.change_file(&raw, &path, || {
+                    let text = std::fs::read_to_string(&path)
+                        .with_context(|| format!("read {}", path.display()))?;
+                    let count = text.matches(&old).count();
+                    if count == 0 {
+                        bail!("text to replace was not found in {}", path.display());
+                    }
+                    if count > 1 && !all {
+                        bail!(
+                            "text to replace occurs {count} times in {}; pass more context or {{all: true}}",
+                            path.display()
+                        );
+                    }
+                    let updated = if all {
+                        text.replace(&old, &new)
+                    } else {
+                        text.replacen(&old, &new, 1)
+                    };
+                    crate::checkpoint::write_file(&path, updated.as_bytes())?;
+                    Ok(json!(format!(
+                        "edited {} ({count} replacement{})",
+                        path.display(),
+                        if count == 1 { "" } else { "s" }
+                    )))
+                })
             }
             "fs.share" => {
                 // Sends a file to the user with this reply (Bridge shows it; A2A returns it).
@@ -2429,10 +2513,19 @@ impl CellHost {
             }
             "ui.show" => {
                 let spec = a.first().context("ui.show(spec): a component like {kind: 'chart', ...}")?;
+                let datasets = RefCell::new(Vec::new());
                 let load = |data: &Value| -> Result<(crate::ui::Dataset, String)> {
                     match data {
                         Value::String(h) if h.starts_with("h:") => {
-                            Ok((crate::ui::Dataset::from_blob(&self.journal.get_blob(h)?)?, h.clone()))
+                            let own = self.ui.borrow().iter().any(|u| {
+                                u["datasets"].as_array().is_some_and(|a| a.iter().any(|d| d == h))
+                            });
+                            let bytes = if own {
+                                self.journal.get_blob(h)?
+                            } else {
+                                self.journal.cell_blob(&self.session, h)?
+                            };
+                            Ok((crate::ui::Dataset::from_blob(&bytes)?, h.clone()))
                         }
                         Value::String(p) => {
                             let path = self.gate.read_path(p)?;
@@ -2443,10 +2536,14 @@ impl CellHost {
                         rows => Ok((crate::ui::Dataset::from_value(rows)?, "rows".into())),
                     }
                 };
-                let store = |ds: &crate::ui::Dataset| self.journal.put_blob(ds.to_json().to_string().as_bytes(), "dataset");
+                let store = |ds: &crate::ui::Dataset| {
+                    let handle = self.journal.put_blob(ds.to_json().to_string().as_bytes(), "dataset")?;
+                    datasets.borrow_mut().push(handle.clone());
+                    Ok(handle)
+                };
                 let (spec, receipts) = crate::ui::prepare(spec, &load, &store)?;
                 let id = format!("u{}", &uuid::Uuid::new_v4().simple().to_string()[..6]);
-                self.ui.borrow_mut().push(json!({ "id": id, "spec": spec }));
+                self.ui.borrow_mut().push(json!({ "id": id, "spec": spec, "datasets": datasets.into_inner() }));
                 let mut line = format!("shown in the chat as {id}");
                 for r in receipts {
                     line.push_str(&format!("; {r}"));
@@ -2555,8 +2652,10 @@ impl CellHost {
                     }
                 }
                 self.authorize(Effect::Exec, &cmd, "Run a shell command")?;
-                self.checkpoint();
                 let c = self.sandboxed("bash", &["-c", &cmd], &env)?;
+                let _workspace = self.checkpoints()?.lock_command()?;
+                anyhow::ensure!(!*self.fx.cancel.borrow(), "the turn was stopped");
+                self.undo_unavailable("shell commands can change files outside the step's tracked writes");
                 run_process(c, &cwd, timeout)
             }
             "py" => {
@@ -2579,7 +2678,6 @@ impl CellHost {
                     format!("python (with {}) -c {code}", deps.join(", "))
                 };
                 self.authorize(Effect::Exec, &target, "Run Python")?;
-                self.checkpoint();
                 let c = if deps.is_empty() || which("uv").is_none() {
                     if !deps.is_empty() {
                         bail!("installing Python packages needs uv (https://docs.astral.sh/uv/); without deps, py() uses python3");
@@ -2594,12 +2692,15 @@ impl CellHost {
                     args.extend(["python", "-c", &code]);
                     self.sandboxed("uv", &args, &[])?
                 };
+                let _workspace = self.checkpoints()?.lock_command()?;
+                anyhow::ensure!(!*self.fx.cancel.borrow(), "the turn was stopped");
+                self.undo_unavailable("Python can change files outside the step's tracked writes");
                 run_process(c, &self.gate.workspace, 300)
             }
             "web.fetch" => {
                 let url = self.gate.url(&s(0)?)?;
                 self.authorize(Effect::Fetch, url.as_str(), "Fetch a web page")?;
-                self.taint(url.as_str());
+                self.taint(url.as_str())?;
                 let resp = self.http.get(url.clone()).send()?;
                 let status = resp.status().as_u16();
                 let final_url = resp.url().to_string();
@@ -2626,7 +2727,7 @@ impl CellHost {
                     "https://html.duckduckgo.com/html/",
                     "Search the web",
                 )?;
-                self.taint("web.search");
+                self.taint("web.search")?;
                 let url = reqwest::Url::parse_with_params(
                     "https://html.duckduckgo.com/html/",
                     &[("q", q.as_str())],
@@ -2722,7 +2823,7 @@ impl CellHost {
                 Ok(json!(secrets::placeholder(&name)))
             }
             "expand" => {
-                let bytes = self.journal.get_blob(&s(0)?)?;
+                let bytes = self.journal.cell_blob(&self.session, &s(0)?)?;
                 let text = String::from_utf8_lossy(&bytes).to_string();
                 let from = opt(1, "from").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize;
                 let lines = opt(1, "lines").and_then(|v| v.as_u64()).unwrap_or(200) as usize;
@@ -2734,12 +2835,96 @@ impl CellHost {
                         .join("\n")
                 ))
             }
-            "store" => {
-                self.journal
-                    .kv_set(&self.session, &s(0)?, a.get(1).unwrap_or(&Value::Null))?;
+            "store" | "load" => {
+                let key = s(0)?;
+                if key.starts_with("grant:") || key.starts_with("capsule.") {
+                    bail!("reserved conversation state key");
+                }
+                if name == "load" {
+                    return self.journal.kv_get(&self.session, &key);
+                }
+                self.journal.kv_set(&self.session, &key, a.get(1).unwrap_or(&Value::Null))?;
                 Ok(Value::Null)
             }
-            "load" => self.journal.kv_get(&self.session, &s(0)?),
+            "history.search" => {
+                if !self.journal.allows_history_lookup(&self.session)? {
+                    bail!("conversation history is unavailable in peer messages and delegated tasks");
+                }
+                let query = s(0)?;
+                let limit = opt(1, "limit").and_then(|v| v.as_u64()).unwrap_or(8).clamp(1, 20);
+                self.authorize(Effect::Read, &format!("history {query}"), "Search past conversations")?;
+                // Only this agent's own top-level conversations, filtered in the query itself.
+                let hits = self.journal.search_history(
+                    Some(&self.fx.agent),
+                    &query,
+                    Some(&self.session),
+                    limit as usize,
+                )?;
+                // Text from a conversation that read untrusted content is untrusted too: taint
+                // first, then return it.
+                for h in &hits {
+                    if h.tainted {
+                        self.gk.taint(&format!("history {}", h.title))?;
+                    }
+                }
+                Ok(json!(hits.iter().map(|h| json!({
+                    "session": h.session,
+                    "title": h.title,
+                    "when": crate::context::civil_date(h.when),
+                    "role": h.role,
+                    "snippet": h.snippet,
+                    "seq": h.seq,
+                })).collect::<Vec<_>>()))
+            }
+            "history.read" => {
+                if !self.journal.allows_history_lookup(&self.session)? {
+                    bail!("conversation history is unavailable in peer messages and delegated tasks");
+                }
+                let session = s(0)?;
+                if session == self.session || !self.journal.owns_conversation(&self.fx.agent, &session)? {
+                    bail!("no conversation {session} of yours; history.search finds them");
+                }
+                let title = self.journal.session(&session)?.title;
+                self.authorize(Effect::Read, &format!("history {title}"), "Read a past conversation")?;
+                let around = opt(1, "around").and_then(|v| v.as_i64()).unwrap_or(6).clamp(1, 20);
+                let seq = opt(1, "seq").and_then(|v| v.as_i64());
+                let lines = self.journal.history_lines(&self.fx.agent, &session, seq, around)?;
+                if lines.iter().any(|(_, _, tainted)| *tainted)
+                    || self.journal.has_event(&session, "session.tainted", 0)?
+                {
+                    self.gk.taint(&format!("history {title}"))?;
+                }
+                let mut out = format!("Conversation \"{title}\" ({session}):");
+                for (seq, line, _) in lines {
+                    let line = clip_text(&line, 1_500);
+                    if out.len() + line.len() + 24 > 12_000 {
+                        out.push_str("\n… (more: read again with a later seq)");
+                        break;
+                    }
+                    out.push_str(&format!("\n[{seq}] {line}"));
+                }
+                Ok(json!(out))
+            }
+            "plan.set" | "plan.add" | "plan.done" | "plan.get" => {
+                // The task list is this conversation's own state, like store(): no gate.
+                let prev = self
+                    .journal
+                    .last_of(&self.session, &["plan.updated", "plan.mode"])?
+                    .filter(|e| e.kind == "plan.updated")
+                    .map(|e| e.data);
+                match crate::plan::apply(name, a, prev.as_ref())? {
+                    Some(next) => {
+                        let text = crate::plan::checklist(&next);
+                        self.journal.append(&self.session, "plan.updated", next)?;
+                        Ok(json!(text))
+                    }
+                    None => Ok(json!(
+                        prev.as_ref()
+                            .map(crate::plan::checklist)
+                            .unwrap_or_else(|| "There is no plan yet; write one with plan.set([steps]).".into())
+                    )),
+                }
+            }
             "help" => Ok(json!(match a.first().and_then(|v| v.as_str()) {
                 None => API_INDEX.to_string(),
                 Some("browser") => BROWSER_HELP.to_string(),

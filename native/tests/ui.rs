@@ -304,7 +304,7 @@ async fn forms_send_typed_answers_back_to_the_agent() {
 async fn bad_specs_get_readable_errors_and_rows_from_code_work() {
     let r = rig().await;
     r.script(json!([
-        { "code": "try { ui.show({kind: 'chart', data: [{m: 'Jan', n: 3}], x: 'm', y: 'sales'}) } catch (e) { print(e.message) } try { ui.show({kind: 'chart', data: '../../etc/passwd', x: 'a', y: 'b'}) } catch (e) { print(e.message) } return ui.show({kind: 'tabs', children: [{label: 'Chart', kind: 'chart', type: 'bar', data: [{m: 'Jan', n: 3}, {m: 'Feb', n: 5}], x: 'm', y: 'n'}, {label: 'Flow', kind: 'diagram', mermaid: 'flowchart LR; A-->B'}]})" },
+        { "code": "try { ui.show({kind: 'chart', data: [{m: 'Jan', n: 3}], x: 'm', y: 'sales'}) } catch (e) { print(e.message) } try { ui.show({kind: 'chart', data: '/etc/hosts', x: 'a', y: 'b'}) } catch (e) { print(e.message) } return ui.show({kind: 'tabs', children: [{label: 'Chart', kind: 'chart', type: 'bar', data: [{m: 'Jan', n: 3}, {m: 'Feb', n: 5}], x: 'm', y: 'n'}, {label: 'Flow', kind: 'diagram', mermaid: 'flowchart LR; A-->B'}]})" },
         { "text": "ok" }
     ]));
     let session = r.engine.journal.create_session("a").unwrap().id;

@@ -220,10 +220,14 @@ impl Engine {
         if let Some(s) = &st.session
             && self.journal.session(s).is_ok()
         {
+            self.journal
+                .kv_set(s, "capsule.origin", &json!("routine"))?;
             return Ok(s.clone());
         }
         self.journal.agent(&r.agent)?;
         let s = self.journal.create_session(&r.agent)?;
+        self.journal
+            .kv_set(&s.id, "capsule.origin", &json!("routine"))?;
         self.journal.set_title(&s.id, &format!("⏰ {}", r.name))?;
         st.session = Some(s.id.clone());
         self.save_state(&r.id, st)?;
@@ -310,6 +314,10 @@ impl Engine {
         code: &str,
         input: &Value,
     ) -> Result<(bool, String, Value)> {
+        let _lease = self
+            .journal
+            .try_session_lock(session)?
+            .context("the routine conversation is still working")?;
         // Trusted applies to the user's own script and check, never to agent turns.
         let agent = self.agent(&r.agent)?;
         let (_tx, cancel) = tokio::sync::watch::channel(false);

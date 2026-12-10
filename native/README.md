@@ -22,6 +22,20 @@ cargo build --release
 
 **`/compact [what to keep]`.** Leaves out every earlier turn now, with a summary, and replies with what it saved ("Compacted 14 earlier turns: ~31.0k → ~600 tokens."). No model turn runs. It works from Bridge's message box and `bridge chat`, and Bridge's slash menu lists it. It never overlaps a reply: while one is running, it is refused; a message sent while it runs is answered when it ends. Any other message starting with `/` (such as `/etc/hosts is …`) is an ordinary message.
 
+**Plan mode: `/plan <task>`.** The agent only looks and writes a plan; nothing changes until you send **`/approve`**. Works from Bridge's message box (the slash menu lists both) and `bridge chat --plan "…"`.
+
+- While planning, cells may only read: `fs.read/list/find/grep/view`, `web.fetch/search`, memory, skills and history reads, and the task list. Writes, `sh`, `py`, sends, sub-agents, routines, the browser, the desktop (including provider-native computer calls), MCP tools and `store` are refused with "plan mode: … add this step to the plan".
+- The mode is stored as journal events, so it holds through messages sent meanwhile, Stop and a restart. An ordinary follow-up ("what about tests?") stays in plan mode; only `/approve` ends it.
+- `/approve [notes]` approves the plan as saved at that moment (`plan.approved` records its version). Wait for the current turn to finish or stop it before entering plan mode or approving. Approval requires a saved checklist with at least one step. The next message shows the agent the approved checklist.
+- Only you can start or approve a plan: `/plan` and `/approve` are read from Bridge and `bridge chat`, never from other agents (A2A), routines or sub-agents, for which they are plain text.
+- `plan.set([steps])`, `plan.add(text)`, `plan.done(n | text)` and `plan.get()` keep a task list in every mode (`plan.updated` events, printed by `bridge chat`). It survives the working-set cut, and a plan that grows past 1.5× its first size (and by 3+ steps) makes the governor step up a rung.
+
+**Past conversations.** `history.search(query)` finds what you and the agent said in its earlier conversations (title, date, snippet); `history.read(session, {seq?, around?})` reads a stretch of one. `bridge history "staging server" [--agent ID]` does the same from the terminal, across all agents.
+
+- Search returns the agent’s earlier owner conversations. Try a short identifier such as `Q7` or a dotted number such as `10.4.7.21`. Peer conversations, delegated tasks and routine runs are excluded as readers and sources. Cell output handles work within the conversation that produced them.
+- Only message text is indexed (SQLite FTS5), not code or tool output. Older messages are indexed once when the runtime starts.
+- Text from a conversation that had read web content marks the reader as having read it too, so later sends require approval in that tainted conversation.
+
 **Project instructions.** The first of `AGENTS.md`, `CLAUDE.md` or `.cursorrules` at the root of the agent's workspace gives it instructions for the project, once you approve that exact version.
 
 - The first turn that finds a new or changed version shows an approval card with the text (Always / Deny). Until you approve it, it isn't used. A changed file asks again; a denied version isn't asked about again.
@@ -57,7 +71,7 @@ Every action a cell takes is checked against `~/.bridge-native/policy.toml`. Edi
 
 **Your computer and network are opt-in.** Fetching `localhost`, a private or link-local address (including cloud metadata) or a `.local` name asks first, unless a `fetch` rule allows it. That holds when a public page redirects there, when a public name resolves there (checked again at connect time, against DNS rebinding), and for routine page watches, which need a rule because no one is there to ask. Requests that carry secrets don't follow redirects.
 
-**Undo.** Before a cell changes anything, the runtime checkpoints the workspace in a shadow git repository under `~/.bridge-native/snapshots/`. Your own git history isn't touched. Bridge shows **Undo file changes** under any step that changed files.
+**Undo.** Bridge shows **Undo file changes** for checkpointed `fs.write` and `fs.edit` steps. Native stores both versions of each changed file in a shadow Git repository under `~/.bridge-native/snapshots/`. Undo checks all recorded paths before it restores any, and reports a conflict if a later edit changed one. Shell, Python and browser downloads can write outside those tracked paths, so their steps report why Undo is unavailable. Checkpoints from before file versions were recorded also report this limit when selected.
 
 **Prompt injection.** Once a conversation has read web content:
 
@@ -451,7 +465,7 @@ OpenClaw maps the same way:
 
 | Module       | Job                                                                         |
 | ------------ | --------------------------------------------------------------------------- |
-| `journal`    | Append-only event log (SQLite WAL) and content-addressed blobs with handles |
+| `journal`    | Append-only event log (SQLite WAL), blobs with handles, conversation search |
 | `engine`     | Turn state machine: steering, cancel, crash resume, budgets                 |
 | `context`    | Prompt compiler: stable cached prefix, receipts, cost-based folding, cuts   |
 | `project`    | Owner-approved project instruction files from the workspace root            |
@@ -462,7 +476,8 @@ OpenClaw maps the same way:
 | `policy`     | Effect classes, `policy.toml` rules with tests, grants                      |
 | `approvals`  | Approval cards and staged sends that cells wait on                          |
 | `sandbox`    | Landlock and Seatbelt for `sh` and `py`                                     |
-| `checkpoint` | Shadow-git workspace checkpoints and restore                                |
+| `checkpoint` | Shadow-git workspace checkpoints and per-step restore, one lock per repo    |
+| `plan`       | Plan mode (`/plan`, `/approve`) and the task list                           |
 | `secrets`    | Secret vault, placeholders, substitution and scrubbing                      |
 | `memory`     | Memory repository, beliefs, FTS5 recall and history                         |
 | `skills`     | `SKILL.md` skills: index, suggestions, reading                              |

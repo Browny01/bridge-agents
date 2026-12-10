@@ -39,6 +39,8 @@ Full table with file references: Appendix A, section 1.
 
 Constraints: zero edits to `apps/` and `packages/ui`; new event kinds are ignored by today's client; no new RPC methods; all tests use the mock provider (no paid APIs); fixed prompt overhead stays within the existing test limit.
 
+Status: PR 1 merged. PR 2, 3 and 4 below ship together as one draft PR ("Native PR 2: plan mode, history search, parallel-children Undo fix"), at the owner's request. The P0.5 repro test failed on master (a git index-lock collision dropped one child's checkpoint, and a whole-workspace Undo erased the sibling's files), so the fix shipped.
+
 ### PR 2: plan mode (P0.4, redesigned per Codex #3)
 
 Durable, deny-by-default capability: explicit inspection tools only; shell/Python and delegation blocked in v1; execution needs approval tied to the saved plan; the restriction survives steers, cancel and restart; commands parsed only on trusted interactive entry points (not A2A). Tests cover direct and provider-native dispatch, routine triggers and restart.

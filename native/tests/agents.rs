@@ -732,3 +732,187 @@ async fn agents_made_in_bridge_can_be_deleted_with_their_conversations() {
         "keep me"
     );
 }
+
+/// P0.5: parallel same-agent children share one workspace and one shadow-git checkpoint repo.
+/// Both children's overlapping writes must get a checkpoint, and undoing one child must put back
+/// only what that child changed: the sibling's files, and files another conversation of the same
+/// agent is writing at the time, stay as they are.
+#[tokio::test(flavor = "multi_thread")]
+async fn parallel_children_both_get_undo_and_undo_keeps_the_siblings_work() {
+    let r = rig("[limits]\nturn_tokens = 400000\n", "");
+    // Unrelated workspace files must survive concurrent writes and Undo.
+    let ws = r.home.parent().unwrap().join("ws");
+    std::fs::create_dir_all(ws.join("bulk")).unwrap();
+    for i in 0..1500 {
+        std::fs::write(ws.join(format!("bulk/{i}.txt")), format!("bulk {i}")).unwrap();
+    }
+    std::fs::write(ws.join("shared.txt"), "original").unwrap();
+    let writes = |dir: &str| {
+        format!(
+            "for (let i = 0; i < 40; i++) {{ fs.write('{dir}/' + i + '.txt', '{dir} ' + i) }} return 'wrote {dir}'"
+        )
+    };
+    r.script(json!({
+        "default": [
+            { "code": "return await agent.all(['child one: write files', 'child two: write files'])" },
+            { "text": "both done" }
+        ],
+        "child one": [{ "code": writes("one") }, { "text": "one done" }],
+        "child two": [{ "code": writes("two") }, { "text": "two done" }],
+        "other conversation": [
+            { "code": "fs.write('other.txt', 'kept'); return 'ok'" },
+            { "text": "still thinking", "delay_ms": 4000 },
+            { "text": "other done" }
+        ]
+    }));
+    let (_, events) = r.turn(None, "go", |_| None).await;
+    let posted = of(&events, "agent.result");
+    assert_eq!(posted.len(), 2, "{events:?}");
+    let j = &r.engine.journal;
+    let mut cells = Vec::new();
+    for p in &posted {
+        let child = p["session"].as_str().unwrap().to_string();
+        let result = j
+            .session_events(&child)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.kind == "cell.result")
+            .expect("the child ran its cell");
+        assert_eq!(result.data["ok"], true, "{}", result.data);
+        assert!(
+            result.data["checkpoint"]
+                .as_str()
+                .is_some_and(|c| !c.is_empty()),
+            "every child's write can be undone: {}",
+            result.data
+        );
+        cells.push((child, result.data["call"].as_str().unwrap().to_string()));
+    }
+    for i in 0..40 {
+        assert_eq!(
+            std::fs::read_to_string(ws.join(format!("one/{i}.txt"))).unwrap(),
+            format!("one {i}")
+        );
+        assert!(ws.join(format!("two/{i}.txt")).exists());
+    }
+
+    // Another conversation of the same agent is mid-turn (it wrote other.txt and is thinking).
+    let other = r.engine.journal.create_session("a").unwrap().id;
+    let mut rx = r.engine.journal.subscribe();
+    r.engine.submit(&other, "other conversation").unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let e = rx.recv().await.unwrap();
+            if e.session == other && e.kind == "cell.result" {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the other conversation wrote its file");
+    assert!(r.engine.is_running(&other));
+
+    // Undo child one: only its files go; child two's and the other conversation's stay.
+    let (child, call) = &cells[0];
+    let mine = if posted[0]["task"].as_str().unwrap().contains("one") {
+        "one"
+    } else {
+        "two"
+    };
+    let sibling = if mine == "one" { "two" } else { "one" };
+    let (engine, child, call) = (r.engine.clone(), child.clone(), call.clone());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(engine.restore(&child, &call));
+    });
+    tokio::time::timeout(Duration::from_secs(10), rx)
+        .await
+        .expect("restore can take a checkpoint without locking recursively")
+        .unwrap()
+        .unwrap();
+    for i in 0..40 {
+        assert!(
+            !ws.join(format!("{mine}/{i}.txt")).exists(),
+            "undo removed {mine}/{i}.txt"
+        );
+        assert_eq!(
+            std::fs::read_to_string(ws.join(format!("{sibling}/{i}.txt"))).unwrap_or_default(),
+            format!("{sibling} {i}"),
+            "undoing one child must not erase its sibling's work"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(ws.join("other.txt")).unwrap_or_default(),
+        "kept",
+        "undo must not touch a file another active conversation wrote"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("shared.txt")).unwrap(),
+        "original"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("bulk/7.txt")).unwrap(),
+        "bulk 7"
+    );
+    r.engine.cancel(&other);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_checkpoint_failure_is_visible_on_the_cell_result() {
+    let r = rig("", "");
+    std::fs::write(r.home.join("snapshots"), "cannot create a shadow repo here").unwrap();
+    r.script(json!([
+        { "code": "fs.write('done.txt', 'saved'); return 'ok'" },
+        { "text": "done" }
+    ]));
+    let (_, events) = r.turn(None, "go", |_| None).await;
+    let cells = of(&events, "cell.result");
+    assert_eq!(cells.len(), 1, "{events:?}");
+    let cell = &cells[0];
+    assert_eq!(cell["ok"], true, "{cell}");
+    assert!(cell["checkpoint"].is_null(), "{cell}");
+    for field in ["undoError", "receipt"] {
+        assert!(
+            cell[field]
+                .as_str()
+                .unwrap()
+                .contains("Undo isn't available for this step"),
+            "{cell}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(r.home.parent().unwrap().join("ws/done.txt")).unwrap(),
+        "saved"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uploads_go_through_while_a_shell_command_holds_the_workspace() {
+    use sha2::Digest;
+    let r = rig("", "");
+    let ws = r.home.parent().unwrap().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    // What a running sh()/py() in another conversation of this agent holds.
+    let key = hex::encode(sha2::Sha256::digest(
+        ws.canonicalize().unwrap().as_os_str().as_encoded_bytes(),
+    ));
+    let dir = r.home.join("session-locks");
+    std::fs::create_dir_all(&dir).unwrap();
+    let held = std::fs::File::create(dir.join(format!("workspace-{key}"))).unwrap();
+    held.lock_shared().unwrap();
+    r.script(json!([{ "text": "got it" }]));
+    let handle = r.engine.journal.put_blob(b"hello", "upload").unwrap();
+    let session = r.engine.journal.create_session("a").unwrap().id;
+    r.engine
+        .submit_with(
+            &session,
+            "see attached",
+            &[json!({ "handle": handle, "name": "note.txt" })],
+        )
+        .expect("an upload doesn't wait for another conversation's shell command");
+    assert_eq!(
+        std::fs::read_to_string(ws.join("uploads/note.txt")).unwrap(),
+        "hello"
+    );
+    drop(held);
+}
