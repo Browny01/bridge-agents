@@ -849,3 +849,120 @@ async fn only_websocket_commands_switch_plan_mode_for_an_a2a_conversation() {
     );
     socket.close(None).await.unwrap();
 }
+
+#[tokio::test]
+async fn sidecar_without_git_keeps_memory_and_recovers_history() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("native");
+    let workspace = dir.path().join("work");
+    setup(
+        &home,
+        &workspace,
+        0,
+        json!([{"code":"fs.write('offline.txt','saved'); print(fs.read('offline.txt'))"},{"text":"Available offline."}]),
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bridge"))
+        .arg("--home")
+        .arg(&home)
+        .args(["__sidecar", "0"])
+        .env("PATH", dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let ready = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .next()
+        .unwrap()
+        .unwrap();
+    let port = ready
+        .strip_prefix("READY 127.0.0.1:")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut ws = connect(&home, port).await;
+    let mut events = vec![];
+    assert_eq!(
+        call(&mut ws, 1, "runtime.describe", json!({}), &mut events).await["memoryHistory"],
+        false
+    );
+    call(
+        &mut ws,
+        2,
+        "memory.write",
+        json!({"agent":"default","kind":"profile","text":"Keep this"}),
+        &mut events,
+    )
+    .await;
+    let session = call(
+        &mut ws,
+        3,
+        "sessions.create",
+        json!({"agent":"default"}),
+        &mut events,
+    )
+    .await;
+    let id = &session["id"];
+    call(
+        &mut ws,
+        4,
+        "events.subscribe",
+        json!({"session":id}),
+        &mut events,
+    )
+    .await;
+    call(
+        &mut ws,
+        5,
+        "turn.submit",
+        json!({"session":id,"text":"hello"}),
+        &mut events,
+    )
+    .await;
+    let result = wait_event(&mut ws, &mut events, |e| e["kind"] == "cell.result").await;
+    assert_eq!(result["data"]["content"], "saved");
+    assert!(result["data"]["undoError"].is_string());
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("offline.txt")).unwrap(),
+        "saved"
+    );
+    let reply = wait_event(&mut ws, &mut events, |e| {
+        e["kind"] == "assistant.message" && e["data"]["text"] == "Available offline."
+    })
+    .await;
+    assert_eq!(reply["data"]["text"], "Available offline.");
+    for (file, mode) in [("", 0o700), ("token", 0o600), ("service.addr", 0o600)] {
+        assert_eq!(
+            home.join(file).metadata().unwrap().permissions().mode() & 0o777,
+            mode
+        );
+    }
+    let learned = call(
+        &mut ws,
+        6,
+        "learner.list",
+        json!({"agent":"default"}),
+        &mut events,
+    )
+    .await;
+    assert_eq!(learned["memory"], json!([]));
+    assert!(learned["skills"].is_array());
+    let token = std::fs::read(home.join("token")).unwrap();
+    let mut duplicate = start(&home);
+    assert!(!duplicate.wait().unwrap().success());
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+    let memory = bridge_native::memory::Memory::open(&home).unwrap();
+    assert!(memory.history_available);
+    assert_eq!(memory.profile().trim(), "Keep this");
+    assert!(!memory.history(10).unwrap().is_empty());
+    assert_eq!(
+        bridge_native::server::load_or_create_token(&home)
+            .unwrap()
+            .as_bytes(),
+        token
+    );
+}

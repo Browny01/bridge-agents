@@ -154,22 +154,22 @@ fn api_key(provider: &ProviderConfig) -> Result<Option<String>> {
 /// One client for all model calls, so steps reuse warm connections instead of paying a new
 /// TCP and TLS handshake each time (about 0.2 s to a distant provider). Connections belong to
 /// the async runtime that opened them, so there is one client per runtime (the service has one).
-fn client() -> reqwest::Client {
+fn client() -> Result<reqwest::Client> {
     static CLIENTS: std::sync::Mutex<Vec<(tokio::runtime::Id, reqwest::Client)>> =
         std::sync::Mutex::new(Vec::new());
     let id = tokio::runtime::Handle::current().id();
     let mut clients = CLIENTS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, c)) = clients.iter().find(|(r, _)| *r == id) {
-        return c.clone();
+        return Ok(c.clone());
     }
     let c = reqwest::Client::builder()
         .user_agent(concat!("bridge-native/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(std::time::Duration::from_secs(20))
         .tcp_keepalive(std::time::Duration::from_secs(30))
         .build()
-        .expect("http client");
+        .context("Cannot initialize the model client. Check the system CA certificates")?;
     clients.push((id, c.clone()));
-    c
+    Ok(c)
 }
 
 /// A stream that sends nothing for this long has stalled.
@@ -339,7 +339,7 @@ async fn openai(
             .map(|t| json!({"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.schema}}))
             .collect();
     }
-    let mut builder = client()
+    let mut builder = client()?
         .post(format!("{}/chat/completions", base.trim_end_matches('/')))
         .json(&body);
     if let Some(key) = api_key(provider)? {
@@ -544,7 +544,7 @@ async fn responses(
         }
         body["tools"] = json!(tools);
     }
-    let mut builder = client()
+    let mut builder = client()?
         .post(format!("{}/responses", base.trim_end_matches('/')))
         .json(&body);
     if chatgpt {
@@ -786,7 +786,7 @@ async fn anthropic(
     if !tools.is_empty() {
         body["tools"] = json!(tools);
     }
-    let mut builder = client()
+    let mut builder = client()?
         .post(format!("{}/v1/messages", base.trim_end_matches('/')))
         .header("anthropic-version", "2023-06-01")
         .json(&body);

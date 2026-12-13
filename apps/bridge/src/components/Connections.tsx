@@ -144,7 +144,11 @@ export function Connections() {
       local: true,
     });
   }
+  const included = s.runtimeStatus && s.runtimeStatus !== 'manual';
+  const starting = s.runtimeStatus === 'starting';
+  const failed = s.runtimeStatus === 'failed';
   async function localNative() {
+    if (included && s.runtimeStatus !== 'ready' && !(await s.prepareNative(true))) return;
     setToken('');
     await s.connect({
       id: 'local-native',
@@ -371,16 +375,30 @@ export function Connections() {
           <div className="s-row">
             <RowIcon platform="bridge-native" fallback={Bot} />
             <div className="s-row-copy">
-              <span>Bridge Native</span>
-              <small>Use the Bridge Native service on this computer</small>
+              <span>Bridge Native{included && ' — Included with Bridge'}</span>
+              <small role="status">
+                {starting
+                  ? 'Starting Bridge Native…'
+                  : failed
+                    ? s.runtimeError
+                    : s.runtimeStatus === 'ready'
+                      ? 'Ready on this computer'
+                      : included
+                        ? 'Starts when you connect'
+                        : 'Run bridge serve on this computer, then connect.'}
+              </small>
+              <small>
+                Configure a model provider before your first request. For the default agent, set
+                OPENROUTER_API_KEY in ~/.bridge-native/env and restart Bridge Native.
+              </small>
             </div>
             <div className="s-row-control">
               <Button
                 aria-label="Connect local Bridge Native"
-                disabled={busy}
+                disabled={busy || starting}
                 onClick={() => void localNative()}
               >
-                Connect
+                {failed ? 'Retry' : 'Connect'}
               </Button>
             </div>
           </div>

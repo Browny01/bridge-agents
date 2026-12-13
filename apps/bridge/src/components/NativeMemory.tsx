@@ -53,15 +53,16 @@ export function NativeMemory({ data, reload }: { data: Row; reload: () => Promis
   useEffect(() => setAbout(String(data.profile ?? '')), [data.profile]);
   useEffect(() => setPersona(String(data.persona ?? '')), [data.persona]);
 
+  const historyAvailable = data.memoryHistory !== false;
   async function loadHistory() {
-    if (!api) return;
+    if (!api || !historyAvailable) return;
     const r = await api.read('memory.history', profile, { limit: 30 });
     setChanges((r.changes ?? []) as Change[]);
   }
   useEffect(() => {
     void loadHistory().catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [profile, api]);
+  }, [profile, api, historyAvailable]);
 
   async function run(action: string, params: Row) {
     if (!api) return false;
@@ -146,8 +147,8 @@ export function NativeMemory({ data, reload }: { data: Row; reload: () => Promis
         </Button>
       </div>
       <p className="field-hint">
-        Recalled automatically when a message is about them. Saving a subject again replaces it; the
-        old version stays in the history below.
+        Recalled automatically when a message is about them. Saving a subject again replaces it.{' '}
+        {historyAvailable && 'The old version stays in the history below.'}
       </p>
       {adding && (
         <div className="memory-new">
@@ -269,33 +270,35 @@ export function NativeMemory({ data, reload }: { data: Row; reload: () => Promis
 
       <h3>History</h3>
       <p className="field-hint">
-        Every change to memory, newest first. Undoing a change adds a new entry, so it can be undone
-        too.
+        {historyAvailable
+          ? 'Every change to memory, newest first. Undoing a change adds a new entry, so it can be undone too.'
+          : 'Memory and search work without Git. Install Git and restart Bridge Native to enable history and undo.'}
       </p>
-      {changes.map((c) => (
-        <details
-          className="memory-change"
-          key={c.commit}
-          onToggle={(e) => {
-            if ((e.target as HTMLDetailsElement).open && !diff[c.commit] && api)
-              void api
-                .read('memory.show', profile, { commit: c.commit })
-                .then((r) => setDiff((d) => ({ ...d, [c.commit]: String(r.diff ?? '') })))
-                .catch(() => {});
-          }}
-        >
-          <summary>
-            <span>{c.message}</span>
-            <time>{when(c.at)}</time>
-            <ChevronDown size={13} />
-          </summary>
-          <pre>{diff[c.commit] ?? 'Loading…'}</pre>
-          <Button disabled={busy} onClick={() => void run('memory.revert', { commit: c.commit })}>
-            <Undo2 size={14} />
-            Undo this change
-          </Button>
-        </details>
-      ))}
+      {historyAvailable &&
+        changes.map((c) => (
+          <details
+            className="memory-change"
+            key={c.commit}
+            onToggle={(e) => {
+              if ((e.target as HTMLDetailsElement).open && !diff[c.commit] && api)
+                void api
+                  .read('memory.show', profile, { commit: c.commit })
+                  .then((r) => setDiff((d) => ({ ...d, [c.commit]: String(r.diff ?? '') })))
+                  .catch(() => {});
+            }}
+          >
+            <summary>
+              <span>{c.message}</span>
+              <time>{when(c.at)}</time>
+              <ChevronDown size={13} />
+            </summary>
+            <pre>{diff[c.commit] ?? 'Loading…'}</pre>
+            <Button disabled={busy} onClick={() => void run('memory.revert', { commit: c.commit })}>
+              <Undo2 size={14} />
+              Undo this change
+            </Button>
+          </details>
+        ))}
     </div>
   );
 }

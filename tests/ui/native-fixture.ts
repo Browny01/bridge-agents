@@ -9,6 +9,7 @@ export const session = 'fixture-chat';
 export async function connectNative(
   page: Page,
   handlers: Record<string, (params: Params) => unknown> = {},
+  mode: 'bundled' | 'manual' | 'retry' = 'bundled',
 ) {
   const calls: { method: string; params: Params }[] = [];
   const ipc: { command: string; options: Params }[] = [];
@@ -95,7 +96,8 @@ export async function connectNative(
     ipc.push({ command, options });
     return permission;
   });
-  await page.addInitScript(() => {
+  await page.addInitScript((mode) => {
+    let failed = false;
     const sockets = new Map<number, WebSocket>();
     let nextId = 0;
     const host = window as unknown as {
@@ -114,6 +116,13 @@ export async function connectNative(
             events: { onmessage(event: unknown): void };
           },
         ) {
+          if (command === 'prepare_local_runtime') {
+            if (mode === 'retry' && !failed) {
+              failed = true;
+              throw Error('Check runtime.toml and retry.');
+            }
+            return { bundled: mode !== 'manual', ready: mode !== 'manual' };
+          }
           if (command === 'open_runtime') {
             await host.recordNativeIpc(command, args.options);
             const id = ++nextId;
@@ -143,10 +152,19 @@ export async function connectNative(
         },
       },
     });
-  });
+  }, mode);
 
   await page.goto('/');
   await page.locator('.welcome').getByRole('button', { name: 'Connect your first agent' }).click();
+  if (mode === 'manual')
+    await expect(page.getByText(/Run bridge serve on this computer/)).toBeVisible();
+  else await expect(page.getByText('Bridge Native — Included with Bridge')).toBeVisible();
+  if (mode === 'retry') {
+    await expect(page.getByText('Check runtime.toml and retry.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Connect local Bridge Native' })).toHaveText(
+      'Retry',
+    );
+  }
   await page.getByRole('button', { name: /Connect local Bridge Native/ }).click();
   await expect(page.getByPlaceholder('Message Fixture Agent')).toBeVisible();
   await expect.poll(() => calls.some((call) => call.method === 'sessions.get')).toBe(true);

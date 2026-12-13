@@ -38,7 +38,7 @@ export const platforms: Platform[] = [
     auth: 'required',
     authLabel: 'Pairing token',
     setup: [
-      'Run bridge serve on the computer that should host your agents.',
+      'For a standalone host, run bridge serve on the computer that should host your agents.',
       'Run bridge token there and paste the token here.',
       'For another computer, put it behind HTTPS (for example Tailscale Serve) and use that address.',
     ],
@@ -179,7 +179,7 @@ export const platforms: Platform[] = [
     auth: 'required',
     authLabel: 'Bridge Native pairing token (bridge token)',
     setup: [
-      'Turn on Agent Link in Bridge Native: set [agent_link] enabled = true in runtime.toml and restart bridge serve.',
+      'Turn on Agent Link in Bridge Native: set [agent_link] enabled = true in runtime.toml and restart Bridge or the standalone bridge serve process.',
       'Publish the Agent Link port (127.0.0.1:9151) over public HTTPS with your own tunnel, such as Tailscale Funnel or Cloudflare Tunnel. Grok Bot cannot reach localhost.',
       'Connect here, then create a Grok Bot link token below.',
       'In Grok Bot open Connect apps → Add custom connector. Enter https://<your tunnel>/mcp and the header Authorization: Bearer <link token>.',

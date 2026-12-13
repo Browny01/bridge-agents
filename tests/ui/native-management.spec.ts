@@ -300,3 +300,13 @@ test('a Native agent template saves the studio photo from the live preview', asy
     meta: { image: expect.stringMatching(/^data:image\//) },
   });
 });
+
+test('file memory remains editable when Git history is unavailable', async ({ page }) => {
+  const native = await connectNative(page, {
+    'memory.list': () => ({ profile: 'File-backed', memoryHistory: false, beliefs: [] }),
+  });
+  await openSettings(page, 'Memory');
+  await expect(page.getByText(/Install Git and restart Bridge Native/)).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'About you (user.md)' })).toBeEditable();
+  expect(native.calls.some((call) => call.method === 'memory.history')).toBe(false);
+});

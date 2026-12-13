@@ -47,6 +47,7 @@ pub struct Memory {
     root: PathBuf,
     index: Mutex<Connection>,
     git_lock: Mutex<()>,
+    pub history_available: bool,
 }
 
 /// File-name form of a subject: lowercase words joined by dashes.
@@ -275,6 +276,48 @@ fn render(b: &Belief) -> String {
     )
 }
 
+// With no developer tools, even asking /usr/bin/git for its version opens an installer.
+#[cfg(any(target_os = "macos", test))]
+fn macos_git(developer_tools: bool, usable: impl Fn(&str) -> bool) -> Option<&'static str> {
+    if developer_tools {
+        return Some("git");
+    }
+    [
+        "/opt/homebrew/bin/git",
+        "/usr/local/bin/git",
+        "/opt/local/bin/git",
+        "/usr/local/git/bin/git",
+    ]
+    .into_iter()
+    .find(|path| usable(path))
+}
+
+pub(crate) fn git_command() -> Result<Command> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        static GIT: std::sync::OnceLock<Option<&str>> = std::sync::OnceLock::new();
+        let path = GIT.get_or_init(|| {
+            let tools = Command::new("/usr/bin/xcode-select")
+                .arg("-p")
+                .output()
+                .is_ok_and(|out| out.status.success());
+            macos_git(tools, |path| {
+                std::fs::canonicalize(path).is_ok_and(|p| {
+                    !p.starts_with("/usr/bin")
+                        && p.metadata()
+                            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                })
+            })
+        });
+        Ok(Command::new(path.context(
+            "Install Git or the Xcode Command Line Tools and restart Bridge Native",
+        )?))
+    }
+    #[cfg(not(target_os = "macos"))]
+    Ok(Command::new("git"))
+}
+
 impl Memory {
     pub fn open(home: &Path) -> Result<Memory> {
         let root = home.join("memory");
@@ -283,21 +326,38 @@ impl Memory {
         index.execute_batch(
             "CREATE VIRTUAL TABLE beliefs USING fts5(scope UNINDEXED, slug UNINDEXED, subject, text, tokenize = 'porter unicode61');",
         )?;
-        let m = Memory {
+        let mut m = Memory {
             root,
             index: Mutex::new(index),
             git_lock: Mutex::new(()),
+            history_available: false,
         };
-        if !m.root.join(".git").exists() {
-            m.git(&["init", "-q"])?;
+        let fresh = !m.root.join(".git").exists();
+        if fresh {
             if !m.root.join("user.md").exists() {
                 std::fs::write(m.root.join("user.md"), "")?;
             }
-            std::fs::write(
-                m.root.join("README.md"),
-                "# Bridge Native memory\n\nEvery change here is a commit. `user.md` is shared by all agents; `shared/` holds beliefs every agent can recall; `agents/<id>/` holds each agent's persona and private beliefs. Edit by hand or from Bridge (Settings → Memory).\n",
-            )?;
-            m.commit("Start memory")?;
+            if !m.root.join("README.md").exists() {
+                std::fs::write(
+                    m.root.join("README.md"),
+                    "# Bridge Native memory\n\nWith Git available, changes here are committed. `user.md` is shared by all agents; `shared/` holds beliefs every agent can recall; `agents/<id>/` holds each agent's persona and private beliefs. Edit by hand or from Bridge (Settings → Memory).\n",
+                )?;
+            }
+        }
+        // A missing Git (including the macOS developer tools stub) must not block file memory.
+        m.history_available = if fresh {
+            m.git(&["init", "-q"]).is_ok()
+        } else {
+            m.git(&["rev-parse", "--git-dir"]).is_ok()
+        };
+        if m.history_available
+            && (fresh || m.git(&["rev-parse", "--verify", "HEAD"]).is_err())
+            && m.commit("Start memory").is_err()
+        {
+            m.history_available = false;
+        }
+        if !m.history_available {
+            eprintln!("Memory history unavailable. Install Git and restart Bridge Native.");
         }
         m.reindex()?;
         Ok(m)
@@ -308,7 +368,10 @@ impl Memory {
     }
 
     fn git(&self, args: &[&str]) -> Result<String> {
-        let out = Command::new("git")
+        if !self.history_available && !matches!(args.first(), Some(&"init" | &"rev-parse")) {
+            bail!("Memory history unavailable. Install Git and restart Bridge Native.");
+        }
+        let out = git_command()?
             .arg("-C")
             .arg(&self.root)
             .args(args)
@@ -334,6 +397,9 @@ impl Memory {
     /// Commits everything that changed. Returns false when nothing did.
     pub fn commit(&self, message: &str) -> Result<bool> {
         let _g = self.git_lock.lock().unwrap();
+        if !self.history_available {
+            return Ok(false);
+        }
         self.git(&["add", "-A"])?;
         if self.git(&["status", "--porcelain"])?.trim().is_empty() {
             return Ok(false);
@@ -720,6 +786,19 @@ pub fn notes(hits: &[Belief]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macos_avoids_the_git_stub_without_developer_tools() {
+        assert_eq!(macos_git(false, |_| false), None);
+        assert_eq!(
+            macos_git(false, |p| p == "/opt/homebrew/bin/git"),
+            Some("/opt/homebrew/bin/git")
+        );
+        assert_eq!(
+            macos_git(true, |_| panic!("use normal PATH lookup")),
+            Some("git")
+        );
+    }
 
     fn belief(scope: &str, subject: &str, text: &str) -> Belief {
         Belief {
