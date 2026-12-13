@@ -84,3 +84,22 @@ test('native compiler flags remap generated sources in a custom target directory
   assert.ok(env.CFLAGS.endsWith(mapping));
   assert.ok(env.CXXFLAGS.endsWith(mapping));
 });
+
+test('desktop staging rejects unsupported targets and missing output independently of desktop tags', () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'cargo'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const run = (target) =>
+    spawnSync(process.execPath, [script, 'sidecar', target], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: dir,
+        SOURCE_DATE_EPOCH: '1',
+        CARGO_TARGET_DIR: dir,
+        GITHUB_REF_TYPE: 'tag',
+        GITHUB_REF_NAME: 'v0.3.1',
+      },
+    });
+  assert.match(run('aarch64-unknown-linux-gnu').stderr, /Unsupported target/);
+  assert.match(run('x86_64-unknown-linux-gnu').stderr, /ENOENT.*copyfile/);
+});

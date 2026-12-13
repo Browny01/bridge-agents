@@ -85,14 +85,18 @@ jobs:
           # Ad-hoc signature only ('-'): no certificate, no notarization.
           APPLE_SIGNING_IDENTITY: '-'
         run: |
-          npm run tauri -- build --bundles app,dmg --target aarch64-apple-darwin
-          npm run tauri -- build --bundles app,dmg --target x86_64-apple-darwin
+          node scripts/releases/native.mjs sidecar aarch64-apple-darwin
+          npm run tauri -- build --bundles app,dmg --target aarch64-apple-darwin --config src-tauri/sidecar.json
+          node scripts/releases/native.mjs sidecar x86_64-apple-darwin
+          npm run tauri -- build --bundles app,dmg --target x86_64-apple-darwin --config src-tauri/sidecar.json
       - name: Build Linux deb and AppImage
         if: runner.os == 'Linux'
         env:
           # linuxdeploy's bundled strip cannot read Ubuntu 24.04's newer ELF sections.
           NO_STRIP: 'true'
-        run: npm run tauri -- build --bundles deb,appimage --target x86_64-unknown-linux-gnu
+        run: |
+          node scripts/releases/native.mjs sidecar x86_64-unknown-linux-gnu
+          npm run tauri -- build --bundles deb,appimage --target x86_64-unknown-linux-gnu --config src-tauri/sidecar.json
       - name: Collect assets
         shell: bash
         run: |
@@ -107,6 +111,23 @@ jobs:
             one "$t/x86_64-apple-darwin/release/bundle/dmg/*.dmg" Bridge-macOS-x86_64.dmg "Bridge-$VERSION-macOS-x86_64.dmg"
             hdiutil verify dist-release/Bridge-macOS-arm64.dmg
             hdiutil verify dist-release/Bridge-macOS-x86_64.dmg
+            verify_image() (
+              set -euo pipefail
+              mount=$(mktemp -d)
+              hdiutil attach -readonly -nobrowse -mountpoint "$mount" "dist-release/Bridge-macOS-$1.dmg"
+              trap 'hdiutil detach "$mount"' EXIT
+              app="$mount/Bridge.app"
+              bin="$app/Contents/MacOS/bridge-runtime"
+              test -x "$bin"
+              test "$(lipo -archs "$bin")" = "$1"
+              "$bin" --version | grep 'Bridge Native'
+              for item in "$app" "$bin"; do
+                codesign --verify --strict "$item"
+                codesign -dv "$item" 2>&1 | grep 'Signature=adhoc'
+              done
+            )
+            verify_image arm64
+            verify_image x86_64
           else
             one "$t/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb" Bridge-linux-amd64.deb "Bridge-$VERSION-linux-amd64.deb"
             one "$t/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage" Bridge-linux-amd64.AppImage "Bridge-$VERSION-linux-amd64.AppImage"

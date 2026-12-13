@@ -19,3 +19,4 @@ internal/
 scripts/accounts/cloudflare/wrangler.toml
 !.env.example
 *.tsbuildinfo
+/apps/bridge/src-tauri/binaries/bridge-runtime-*

@@ -159,14 +159,33 @@ if (argv[1] && fileURLToPath(import.meta.url) === path.resolve(argv[1])) {
   const [action, ...args] = argv.slice(2);
   try {
     if (action === 'version') console.log(version());
-    else if (action === 'build') {
+    else if (action === 'build' || action === 'sidecar') {
       const [target] = args;
-      if (!targets.has(target)) throw new Error(`Use one of: ${[...targets].join(', ')}`);
+      if (!targets.has(target) || (action === 'sidecar' && target === 'aarch64-unknown-linux-gnu'))
+        throw new Error(`Unsupported target ${target}`);
       execFileSync(
         'cargo',
-        ['build', '--release', '--locked', '--manifest-path', manifest, '--target', target],
+        [
+          'build',
+          '--release',
+          '--locked',
+          '--manifest-path',
+          manifest,
+          '--bin',
+          'bridge',
+          '--target',
+          target,
+        ],
         { env: buildEnv(), stdio: 'inherit' },
       );
+      if (action === 'sidecar') {
+        const dir = path.join(root, 'apps/bridge/src-tauri/binaries');
+        const out = path.join(dir, `bridge-runtime-${target}`);
+        const build = env.CARGO_TARGET_DIR || path.join(root, 'native/target');
+        fs.mkdirSync(dir, { recursive: true });
+        fs.copyFileSync(path.join(build, target, 'release/bridge'), out);
+        fs.chmodSync(out, 0o755);
+      }
     } else if (action === 'package') {
       const [target, binary, outDir] = args;
       const { file, sha256 } = packageBinary(target, binary, outDir);
@@ -174,7 +193,7 @@ if (argv[1] && fileURLToPath(import.meta.url) === path.resolve(argv[1])) {
     } else if (action === 'checksums') console.log(checksums(args[0]).join('\n'));
     else
       throw new Error(
-        'Use version, build <target>, package <target> <binary> <out-dir>, or checksums <dir>',
+        'Use version, sidecar <target>, build <target>, package <target> <binary> <out-dir>, or checksums <dir>',
       );
   } catch (e) {
     console.error(String(e.message ?? e));

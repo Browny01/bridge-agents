@@ -47,6 +47,25 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: cargo fmt --manifest-path apps/bridge/src-tauri/Cargo.toml --check
+      - name: Stage and inspect desktop runtimes
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          host=$(rustc -vV | awk '/^host:/ {print $2}')
+          echo "BRIDGE_TEST_RUNTIME=$PWD/apps/bridge/src-tauri/binaries/bridge-runtime-$host" >> "$GITHUB_ENV"
+          targets="$host"
+          if [[ $RUNNER_OS == macOS ]]; then targets="aarch64-apple-darwin x86_64-apple-darwin"; fi
+          for target in $targets; do
+            rustup target add "$target"
+            node scripts/releases/native.mjs sidecar "$target"
+            bin="apps/bridge/src-tauri/binaries/bridge-runtime-$target"
+            test -x "$bin"
+            case "$target" in
+              aarch64-*) test "$(lipo -archs "$bin")" = arm64 ;;
+              *darwin) test "$(lipo -archs "$bin")" = x86_64 ;;
+              *) file "$bin" | grep 'ELF 64-bit.*x86-64' ;;
+            esac
+          done
       - run: cargo test --locked --manifest-path apps/bridge/src-tauri/Cargo.toml --lib
       - run: cargo clippy --locked --manifest-path apps/bridge/src-tauri/Cargo.toml --all-targets -- -D warnings
   runtime:
