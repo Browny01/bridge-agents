@@ -241,8 +241,8 @@ fn fixed_overhead_stays_small() {
         prefix + tool
     );
     assert!(
-        prefix + tool <= 2_000,
-        "runtime overhead stays within the plan's 2,000 tokens"
+        prefix + tool <= 1_350,
+        "runtime overhead stays within the plan's 1,350 tokens"
     );
 }
 

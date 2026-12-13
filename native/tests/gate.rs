@@ -298,6 +298,69 @@ async fn file_changes_can_be_undone() {
 }
 
 #[tokio::test]
+async fn undo_conflict_leaves_every_file_and_legacy_checkpoint_untouched() {
+    let run = turn(
+        code(&["fs.write('a.txt', 'created'); fs.edit('z.txt', 'first', 'edited')"]),
+        None,
+        |home| {
+            std::fs::write(home.with_file_name("ws").join("z.txt"), "first").unwrap();
+        },
+        |_| None,
+    )
+    .await;
+    let r = run.results()[0];
+    assert_eq!(r["changedCount"], 2);
+    std::fs::write(run.ws.join("z.txt"), "sibling").unwrap();
+    let err = run
+        .engine
+        .restore(&run.session, r["call"].as_str().unwrap())
+        .unwrap_err();
+    assert!(err.to_string().contains("Undo conflict: z.txt"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(run.ws.join("a.txt")).unwrap(),
+        "created"
+    );
+    assert_eq!(
+        std::fs::read_to_string(run.ws.join("z.txt")).unwrap(),
+        "sibling"
+    );
+
+    run.engine
+        .journal
+        .append(
+            &run.session,
+            "cell.result",
+            json!({"call": "legacy", "checkpoint": "abcd1234", "paths": ["z.txt"]}),
+        )
+        .unwrap();
+    let err = run.engine.restore(&run.session, "legacy").unwrap_err();
+    assert!(err.to_string().contains("older checkpoint"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(run.ws.join("z.txt")).unwrap(),
+        "sibling"
+    );
+}
+
+#[tokio::test]
+async fn a_shell_step_does_not_offer_a_workspace_wide_undo() {
+    let run = turn(
+        code(&["fs.write('native.txt', 'saved'); return sh('touch shell.txt').code"]),
+        None,
+        |_| {},
+        |_| None,
+    )
+    .await;
+    let r = run.results()[0];
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(r["checkpoint"].is_null(), "{r}");
+    assert!(
+        r["undoError"].as_str().unwrap().contains("shell commands"),
+        "{r}"
+    );
+    assert!(run.ws.join("shell.txt").exists());
+}
+
+#[tokio::test]
 async fn secrets_are_used_but_never_seen() {
     let (port, log) = web();
     let run = turn(

@@ -114,7 +114,93 @@ CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS session_grants (
+  session TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  PRIMARY KEY (session, scope)
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS history_fts USING fts5(
+  text, session UNINDEXED, role UNINDEXED, tokenize = 'porter unicode61'
+);
+CREATE TRIGGER IF NOT EXISTS history_event_insert AFTER INSERT ON events
+WHEN new.kind IN ('user.message', 'assistant.message') AND json_valid(new.data)
+BEGIN
+  INSERT INTO history_fts(rowid, text, session, role)
+    SELECT new.seq, trim(json_extract(new.data, '$.text')), new.session,
+           CASE new.kind WHEN 'user.message' THEN 'user' ELSE 'agent' END
+    WHERE json_extract(new.data, '$.command') IS NULL
+      AND json_type(new.data, '$.text') = 'text'
+      AND trim(json_extract(new.data, '$.text')) != ''
+      AND EXISTS (SELECT 1 FROM sessions WHERE id = new.session);
+END;
+CREATE TRIGGER IF NOT EXISTS history_event_delete AFTER DELETE ON events
+WHEN old.kind IN ('user.message', 'assistant.message')
+BEGIN
+  DELETE FROM history_fts WHERE rowid = old.seq;
+END;
 "#;
+
+/// `meta` key: events up to this seq are in `history_fts` (the backfill's watermark).
+const HISTORY_MARK: &str = "history_indexed";
+/// Events indexed per backfill transaction.
+const HISTORY_BATCH: i64 = 500;
+
+/// The searchable text of an event: what the user and the agent said (no code, no tool output,
+/// no runtime commands). `(role, text)`.
+fn history_text(kind: &str, data: &Value) -> Option<(&'static str, String)> {
+    if data.get("command").is_some_and(|c| !c.is_null()) {
+        return None;
+    }
+    let role = match kind {
+        "user.message" => "user",
+        "assistant.message" => "agent",
+        _ => return None,
+    };
+    let text = data["text"].as_str().unwrap_or("").trim();
+    (!text.is_empty()).then(|| (role, text.to_string()))
+}
+
+/// Indexes one event (replacing any row it already has, so indexing is idempotent).
+fn index_history(
+    tx: &rusqlite::Transaction<'_>,
+    seq: i64,
+    session: &str,
+    kind: &str,
+    data: &Value,
+) -> rusqlite::Result<()> {
+    if let Some((role, text)) = history_text(kind, data) {
+        tx.execute("DELETE FROM history_fts WHERE rowid = ?1", [seq])?;
+        tx.execute(
+            "INSERT INTO history_fts (rowid, text, session, role)
+             SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ?3)",
+            params![seq, text, session, role],
+        )?;
+    }
+    Ok(())
+}
+
+/// One search hit in past conversations.
+#[derive(Serialize, Clone, Debug)]
+pub struct HistoryHit {
+    pub session: String,
+    pub title: String,
+    pub agent: String,
+    /// When it was said (ms since the epoch).
+    pub when: i64,
+    pub role: String,
+    pub snippet: String,
+    pub seq: i64,
+    #[serde(skip)]
+    pub(crate) tainted: bool,
+}
+
+// Routine and peer conversations are not owner history. Check both new markers and
+// the events written by older releases.
+const OWNER_HISTORY: &str = "NOT EXISTS (SELECT 1 FROM kv WHERE kv.session = s.id
+    AND kv.key IN ('capsule.root', 'capsule.origin'))
+    AND NOT EXISTS (SELECT 1 FROM events WHERE session = s.id AND
+        (kind = 'routine.run' OR (kind = 'session.tainted' AND
+            CASE WHEN json_valid(data) THEN json_extract(data, '$.source') = 'a2a' END)))";
 
 /// One routine run, for history in Bridge.
 #[derive(Serialize, Clone, Debug)]
@@ -141,6 +227,7 @@ impl Journal {
         let blobs = home.join("blobs");
         std::fs::create_dir_all(&blobs)?;
         let conn = Connection::open(home.join("runtime.db")).context("open runtime.db")?;
+        conn.busy_timeout(std::time::Duration::from_secs(15))?;
         conn.execute_batch(SCHEMA)?;
         // Columns added after the first release of the schema.
         let _ = conn.execute(
@@ -148,11 +235,162 @@ impl Journal {
             [],
         );
         let (tx, _) = broadcast::channel(4096);
-        Ok(Journal {
+        let journal = Journal {
             conn: Mutex::new(conn),
             blobs,
             tx,
-        })
+        };
+        // Messages written before the search index existed (resumes where it stopped).
+        journal.backfill_history(HISTORY_BATCH)?;
+        Ok(journal)
+    }
+
+    /// Indexes past messages for `history.search`, `batch` events per transaction. Each batch
+    /// commits its rows with the watermark, so an interrupted backfill resumes where it
+    /// stopped; rows are replaced by seq, so running it again changes nothing. New messages
+    /// are indexed by `append` itself (from this process or a CLI with the journal open).
+    pub fn backfill_history(&self, batch: i64) -> Result<usize> {
+        let mut done = 0;
+        loop {
+            let mut db = self.db();
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let mark: i64 = tx
+                .query_row(
+                    "SELECT CAST(value AS INTEGER) FROM meta WHERE key = ?1",
+                    [HISTORY_MARK],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(0);
+            let rows: Vec<(i64, String, String, String)> = {
+                let mut stmt = tx.prepare(
+                    "SELECT seq, session, kind,
+                        CASE WHEN kind IN ('user.message', 'assistant.message') THEN data ELSE 'null' END
+                     FROM events WHERE seq > ?1 ORDER BY seq LIMIT ?2",
+                )?;
+                stmt.query_map(params![mark, batch.max(1)], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?
+                .collect::<std::result::Result<_, _>>()?
+            };
+            let Some(last) = rows.last().map(|r| r.0) else {
+                // Caught up: from here on `append` keeps the watermark moving.
+                tx.execute(
+                    "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, ?2)",
+                    params![HISTORY_MARK, mark.to_string()],
+                )?;
+                tx.commit()?;
+                return Ok(done);
+            };
+            for (seq, session, kind, data) in &rows {
+                let data: Value = serde_json::from_str(data).unwrap_or(Value::Null);
+                index_history(&tx, *seq, session, kind, &data)?;
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+                params![HISTORY_MARK, last.to_string()],
+            )?;
+            tx.commit()?;
+            done += rows.len();
+        }
+    }
+
+    /// Searches what was said in past conversations: `agent`'s own top-level conversations
+    /// (never sub-agent sessions, never another agent's), or every agent's for the owner
+    /// (`None`, the CLI). Ownership is part of the query, so no other text is ever read.
+    /// Queries are free text (FTS syntax is quoted away); ranked by BM25, newest first on ties.
+    pub fn search_history(
+        &self,
+        agent: Option<&str>,
+        query: &str,
+        exclude: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<HistoryHit>> {
+        let Some(q) = crate::memory::history_query(query) else {
+            return Ok(vec![]);
+        };
+        let db = self.db();
+        let mut stmt = db.prepare(&format!(
+            "SELECT h.session, s.title, s.agent, e.at, h.role,
+                    substr(snippet(history_fts, 0, '«', '»', '…', 16), 1, 600), h.rowid,
+                    EXISTS (SELECT 1 FROM events WHERE session = s.id AND kind = 'session.tainted')
+             FROM history_fts h
+             JOIN sessions s ON s.id = h.session
+             JOIN events e ON e.seq = h.rowid
+             WHERE history_fts MATCH ?1
+               AND (?2 IS NULL OR s.agent = ?2)
+               AND s.id != COALESCE(?3, '')
+               AND {OWNER_HISTORY}
+             ORDER BY bm25(history_fts), h.rowid DESC
+             LIMIT ?4",
+        ))?;
+        let rows = stmt.query_map(params![q, agent, exclude, limit as i64], |r| {
+            Ok(HistoryHit {
+                session: r.get(0)?,
+                title: r.get(1)?,
+                agent: r.get(2)?,
+                when: r.get(3)?,
+                role: r.get(4)?,
+                snippet: r.get(5)?,
+                seq: r.get(6)?,
+                tainted: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Whether `session` is one of `agent`'s own top-level conversations (not a sub-agent's).
+    pub fn owns_conversation(&self, agent: &str, session: &str) -> Result<bool> {
+        Ok(self.db().query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM sessions s WHERE s.id = ?1 AND s.agent = ?2
+               AND {OWNER_HISTORY})"
+            ),
+            params![session, agent],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Owner history is outside the scope of incoming peer messages and delegated tasks.
+    pub(crate) fn allows_history_lookup(&self, session: &str) -> Result<bool> {
+        Ok(self.db().query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM sessions s WHERE s.id = ?1 AND {OWNER_HISTORY})"
+            ),
+            [session],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub(crate) fn try_session_lock(
+        &self,
+        session: &str,
+    ) -> Result<Option<crate::checkpoint::FileLock>> {
+        let id = hex::encode(Sha256::digest(session.as_bytes()));
+        let dir = self.blobs.with_file_name("session-locks");
+        let lock = crate::checkpoint::lock_file(&dir.join(id))?;
+        match lock.0.try_lock() {
+            Ok(()) => Ok(Some(lock)),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+        }
+    }
+
+    pub(crate) fn has_grant(&self, session: &str, scope: &str) -> Result<bool> {
+        Ok(self.db().query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_grants WHERE session = ?1 AND scope = ?2)",
+            params![session, scope],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub(crate) fn set_grant(&self, session: &str, scope: &str) -> Result<()> {
+        self.db().execute(
+            "INSERT OR IGNORE INTO session_grants (session, scope)
+             SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ?1)",
+            params![session, scope],
+        )?;
+        Ok(())
     }
 
     fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -166,30 +404,51 @@ impl Journal {
     /// agents, sub-agents, a routine) arrive as 6 then 5; a subscriber that had moved on to 6
     /// then dropped 5 as already seen, and that event was missing until the next reconnect.
     pub fn append(&self, session: &str, kind: &str, data: Value) -> Result<Event> {
+        self.append_message_events(session, None, kind, data)
+    }
+
+    /// Optionally records a plan switch in the same transaction as its user message.
+    pub(crate) fn append_message_events(
+        &self,
+        session: &str,
+        before: Option<(&str, Value)>,
+        kind: &str,
+        data: Value,
+    ) -> Result<Event> {
         let at = now();
         let mut db = self.db();
         let tx = db.transaction()?;
-        tx.execute(
-            "INSERT INTO events (session, kind, data, at) VALUES (?1, ?2, ?3, ?4)",
-            params![session, kind, data.to_string(), at],
-        )?;
-        let seq = tx.last_insert_rowid();
+        let mut events = Vec::with_capacity(1 + usize::from(before.is_some()));
+        for (kind, data) in before.into_iter().chain([(kind, data)]) {
+            tx.execute(
+                "INSERT INTO events (session, kind, data, at) VALUES (?1, ?2, ?3, ?4)",
+                params![session, kind, data.to_string(), at],
+            )?;
+            let seq = tx.last_insert_rowid();
+            // Move the watermark only if all preceding events were already indexed.
+            tx.execute(
+                "UPDATE meta SET value = ?1 WHERE key = ?2 AND CAST(value AS INTEGER) >=
+                   (SELECT COALESCE(MAX(seq), 0) FROM events WHERE seq < ?1)",
+                params![seq.to_string(), HISTORY_MARK],
+            )?;
+            events.push(Event {
+                seq,
+                session: session.into(),
+                kind: kind.into(),
+                data,
+                at,
+            });
+        }
         tx.execute(
             "UPDATE sessions SET updated = ?2 WHERE id = ?1",
             params![session, at],
         )?;
         tx.commit()?;
-        let event = Event {
-            seq,
-            session: session.into(),
-            kind: kind.into(),
-            data,
-            at,
-        };
-        // `broadcast::Sender::send` never blocks, so holding the lock here is cheap.
-        let _ = self.tx.send(event.clone());
-        drop(db);
-        Ok(event)
+        // Broadcast under the lock so live subscribers see durable events in seq order.
+        for event in &events {
+            let _ = self.tx.send(event.clone());
+        }
+        Ok(events.pop().expect("the requested event was appended"))
     }
 
     /// Broadcasts a transient event (streaming text, state changes). Not stored; seq is 0.
@@ -265,6 +524,57 @@ impl Journal {
             params![session, kind, seq],
             |r| r.get(0),
         )?)
+    }
+
+    /// Get a bounded window of visible history lines, ordered by event sequence.
+    pub(crate) fn history_lines(
+        &self,
+        agent: &str,
+        session: &str,
+        seq: Option<i64>,
+        around: i64,
+    ) -> Result<Vec<(i64, String, bool)>> {
+        let db = self.db();
+        let mut stmt = db.prepare(&format!(
+            "WITH visible AS NOT MATERIALIZED (
+                SELECT seq, kind, data FROM events e
+                JOIN sessions s ON s.id = e.session AND s.agent = ?5
+                WHERE e.session = ?1 AND {OWNER_HISTORY} AND json_valid(e.data) AND (
+                    (kind = 'user.message' AND json_extract(data, '$.command') IS NULL)
+                    OR (kind = 'assistant.message' AND trim(json_extract(data, '$.text')) != '')
+                    OR kind = 'cell.result'
+                )
+            ), before AS (
+                SELECT * FROM visible WHERE ?2 IS NULL OR seq < ?2 ORDER BY seq DESC LIMIT ?3
+            ), after AS (
+                SELECT * FROM visible WHERE seq >= ?2 ORDER BY seq LIMIT ?4
+            )
+            SELECT seq, substr(CASE kind
+                WHEN 'user.message' THEN 'user: ' || COALESCE(json_extract(data, '$.text'), '')
+                WHEN 'assistant.message' THEN 'agent: ' || trim(json_extract(data, '$.text'))
+                ELSE '  ' || replace(COALESCE(json_extract(data, '$.receipt'), ''),
+                    ' [' || COALESCE(json_extract(data, '$.handle'), '') || ']', '')
+            END, 1, 1501),
+            EXISTS (SELECT 1 FROM events WHERE session = ?1 AND kind = 'session.tainted')
+            FROM (SELECT * FROM before UNION ALL SELECT * FROM after) ORDER BY seq",
+        ))?;
+        let before = if seq.is_some() { around } else { around * 2 };
+        let rows = stmt.query_map(params![session, seq, before, around + 1, agent], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// The newest event of one of `kinds` in a session.
+    pub fn last_of(&self, session: &str, kinds: &[&str]) -> Result<Option<Event>> {
+        let list = serde_json::to_string(kinds)?;
+        Ok(self
+            .rows(
+                "SELECT seq, session, kind, data, at FROM events WHERE session = ?1
+                 AND kind IN (SELECT value FROM json_each(?2)) ORDER BY seq DESC LIMIT 1",
+                &[&session, &list],
+            )?
+            .pop())
     }
 
     /// Text of the newest assistant reply in a session, for previews.
@@ -422,6 +732,10 @@ impl Journal {
             "DELETE FROM kv WHERE session IN (SELECT id FROM sessions WHERE agent = ?1)",
             [id],
         )?;
+        tx.execute(
+            "DELETE FROM session_grants WHERE session IN (SELECT id FROM sessions WHERE agent = ?1)",
+            [id],
+        )?;
         let sessions = tx.execute("DELETE FROM sessions WHERE agent = ?1", [id])?;
         if tx.execute("DELETE FROM agents WHERE id = ?1", [id])? == 0 {
             anyhow::bail!("no agent `{id}`");
@@ -522,9 +836,12 @@ impl Journal {
         // later looks complete.
         if !path.exists() {
             std::fs::create_dir_all(path.parent().unwrap())?;
-            let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-            std::fs::write(&tmp, bytes)?;
-            std::fs::rename(&tmp, &path)?;
+            let tmp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
+            let stored = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &path));
+            if stored.is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+            stored?;
         }
         let db = self.db();
         for len in [8usize, 12, 16, 64] {
@@ -559,6 +876,24 @@ impl Journal {
             .optional()?
             .with_context(|| format!("unknown handle {handle}"))?;
         Ok(std::fs::read(self.blobs.join(&hash[..2]).join(&hash))?)
+    }
+
+    pub(crate) fn cell_blob(&self, session: &str, handle: &str) -> Result<Vec<u8>> {
+        let handle = handle.trim().trim_start_matches('[').trim_end_matches(']');
+        let allowed: bool = self.db().query_row(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE session = ?1 AND CASE WHEN json_valid(data) THEN
+                (kind IN ('cell.result', 'agent.result') AND json_extract(data, '$.handle') = ?2)
+                OR (kind = 'user.message' AND EXISTS (
+                    SELECT 1 FROM json_each(data, '$.attachments') a WHERE a.value ->> 'handle' = ?2))
+                OR (kind = 'cell.result' AND EXISTS (
+                    SELECT 1 FROM json_each(data, '$.ui') u, json_each(u.value, '$.datasets') d
+                    WHERE d.value = ?2))
+                END)",
+            params![session, handle],
+            |r| r.get(0),
+        )?;
+        anyhow::ensure!(allowed, "no such output handle in this conversation");
+        self.get_blob(handle)
     }
 
     // ---- per-session key/value store for cells ----

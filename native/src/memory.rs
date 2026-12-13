@@ -180,11 +180,30 @@ pub(crate) fn topic_words(text: &str) -> Vec<String> {
 
 /// The meaningful words of free text, lowercased, sorted, at most 24.
 fn query_words(text: &str) -> Vec<String> {
-    let mut words: Vec<String> = text
-        .split(|c: char| !c.is_alphanumeric())
-        .map(str::to_lowercase)
-        .filter(|w| w.chars().count() >= 3 && !STOP.contains(&w.as_str()))
-        .collect();
+    terms(text, false)
+}
+
+fn terms(text: &str, history: bool) -> Vec<String> {
+    let mut words = Vec::new();
+    for token in text.split(|c: char| !c.is_alphanumeric() && !(history && c == '.')) {
+        let token = token.trim_matches('.');
+        if history
+            && token.contains('.')
+            && token
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        {
+            words.push(token.to_string());
+            continue;
+        }
+        words.extend(
+            token
+                .split('.')
+                .filter(|w| !w.is_empty() && (history || w.chars().count() >= 3))
+                .map(str::to_lowercase)
+                .filter(|w| !STOP.contains(&w.as_str())),
+        );
+    }
     words.sort();
     words.dedup();
     words.truncate(24);
@@ -193,7 +212,15 @@ fn query_words(text: &str) -> Vec<String> {
 
 /// An FTS5 query matching any meaningful word of free text.
 pub fn fts_query(text: &str) -> Option<String> {
-    let words = query_words(text);
+    quoted_query(query_words(text))
+}
+
+/// Conversation lookup also supports short terms and dotted numbers as phrases.
+pub(crate) fn history_query(text: &str) -> Option<String> {
+    quoted_query(terms(text, true))
+}
+
+fn quoted_query(words: Vec<String>) -> Option<String> {
     if words.is_empty() {
         None
     } else {

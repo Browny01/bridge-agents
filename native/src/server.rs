@@ -594,11 +594,15 @@ async fn a2a_send(engine: &Arc<Engine>, agent: &crate::journal::Agent, p: &Value
             let s = j.create_session(&agent.id)?;
             let title: String = text.chars().take(50).collect();
             j.set_title(&s.id, &format!("A2A: {title}"))?;
-            j.kv_set("a2a", &key, &json!(s.id))?;
             j.append(&s.id, "session.tainted", json!({ "source": "a2a" }))?;
+            j.kv_set("a2a", &key, &json!(s.id))?;
             s.id
         }
     };
+    anyhow::ensure!(
+        !j.allows_history_lookup(&session)?,
+        "the peer conversation is missing its origin marker"
+    );
     if engine.is_running(&session) {
         bail!("this conversation is still working on the last message");
     }

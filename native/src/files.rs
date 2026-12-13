@@ -88,8 +88,19 @@ pub fn safe_name(name: &str) -> String {
 /// Copies an attachment into `<workspace>/uploads/`, adding " (2)" and so on when the name is
 /// taken by a different file. Returns the path relative to the workspace.
 pub fn save_upload(workspace: &Path, name: &str, bytes: &[u8]) -> Result<String> {
+    use std::io::{ErrorKind, Write};
+    std::fs::create_dir_all(workspace)?;
     let dir = workspace.join("uploads");
-    std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
+    match std::fs::create_dir(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            anyhow::ensure!(
+                std::fs::symlink_metadata(&dir)?.is_dir(),
+                "uploads must be a workspace directory"
+            );
+        }
+        Err(e) => return Err(e).with_context(|| format!("create {}", dir.display())),
+    }
     let name = safe_name(name);
     let (stem, ext) = match name.rsplit_once('.') {
         Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
@@ -102,14 +113,27 @@ pub fn save_upload(workspace: &Path, name: &str, bytes: &[u8]) -> Result<String>
             format!("{stem} ({n}){ext}")
         };
         let path = dir.join(&candidate);
-        match std::fs::read(&path) {
-            Ok(existing) if existing == bytes => return Ok(format!("uploads/{candidate}")),
-            Ok(_) => continue,
-            Err(_) => {
-                std::fs::write(&path, bytes)
-                    .with_context(|| format!("write {}", path.display()))?;
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                if let Err(e) = file.write_all(bytes) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(e).with_context(|| format!("write {}", path.display()));
+                }
                 return Ok(format!("uploads/{candidate}"));
             }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                if std::fs::symlink_metadata(&path)?.is_file()
+                    && std::fs::read(&path).is_ok_and(|existing| existing == bytes)
+                {
+                    return Ok(format!("uploads/{candidate}"));
+                }
+            }
+            Err(e) => return Err(e).with_context(|| format!("create {}", path.display())),
         }
     }
     unreachable!()
@@ -225,6 +249,19 @@ mod tests {
             "uploads/a (2).txt"
         );
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn uploads_refuse_a_symlinked_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("workspace");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&ws).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, ws.join("uploads")).unwrap();
+        assert!(save_upload(&ws, "note.txt", b"note").is_err());
+        assert_eq!(std::fs::read_dir(outside).unwrap().count(), 0);
     }
 
     #[test]

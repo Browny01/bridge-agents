@@ -85,6 +85,7 @@ fn default_protected(home: &Path, runtime_home: &Path) -> Vec<PathBuf> {
         "browser",
         "desktop",
         "snapshots",
+        "session-locks",
         "service.log",
     ] {
         v.push(real_prefix(&runtime_home.join(p)));

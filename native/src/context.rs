@@ -216,6 +216,14 @@ pub fn plan_cut(events: &[Event], before: i64) -> Option<serde_json::Value> {
         .unwrap_or(0)
         + out.len() as u64;
     let mut cut = json!({ "before": before, "turns": turns, "asks": asks });
+    // The newest plan rides along, so the task list survives the cut.
+    if let Some(p) = crate::plan::latest(events)
+        .cloned()
+        .or_else(|| previous.as_ref().map(|p| p["plan"].clone()))
+        .filter(|p| p.is_object())
+    {
+        cut["plan"] = p;
+    }
     // A summary carries forward until a newer one replaces it.
     if let Some(s) = previous
         .as_ref()
@@ -322,8 +330,21 @@ pub fn omission_note(data: &serde_json::Value) -> String {
             s.push_str(a);
         }
     }
+    if data["plan"].is_object() {
+        s.push_str("\nThe task list then: ");
+        s.push_str(&prompt_checklist(&data["plan"]));
+    }
     s.push_str("\nFiles and memory keep what was saved. Ask the user if you need more from then.]");
     s
+}
+
+fn prompt_checklist(plan: &serde_json::Value) -> String {
+    let mut list = crate::plan::checklist(plan);
+    if list.len() > 1_000 {
+        list.truncate(list.floor_char_boundary(900));
+        list.push_str("\n… Use plan.get() for the full checklist.");
+    }
+    list
 }
 
 /// Rebuilds the message list from durable events.
@@ -343,6 +364,8 @@ pub fn messages_for(events: &[Event], fold_seq: i64, model: Option<&str>) -> Vec
         .filter(|(_, n)| !n.is_empty())
         .collect();
     let mut out: Vec<Msg> = Vec::new();
+    // The plan the user just approved, for the message that follows it.
+    let mut approved: Option<&serde_json::Value> = None;
     let mut pending: Vec<String> = Vec::new(); // call ids still waiting for a result
     // Provider-native computer calls need their results marked the same way.
     let mut toolsets: std::collections::HashMap<String, String> = Default::default();
@@ -362,9 +385,32 @@ pub fn messages_for(events: &[Event], fold_seq: i64, model: Option<&str>) -> Vec
     };
     for e in events.iter().filter(|e| !is_command(e)) {
         match e.kind.as_str() {
+            "plan.approved" => approved = Some(&e.data),
             "user.message" => {
                 flush(&mut out, &mut pending, &toolsets);
-                let mut text = e.data["text"].as_str().unwrap_or("").to_string();
+                let mut text = if let Some(f) = e.data.get("form") {
+                    format!(
+                        "[Form {} sent from ui {}] {}",
+                        f["title"]
+                            .as_str()
+                            .map(|t| format!("\"{t}\""))
+                            .unwrap_or_default(),
+                        f["ui"].as_str().unwrap_or(""),
+                        f["values"]
+                    )
+                } else {
+                    e.data["text"].as_str().unwrap_or("").to_string()
+                };
+                // Plan mode rides on the message, so the cached prefix never changes.
+                if e.data["mode"] == "plan" {
+                    text = format!("{}\n\n{text}", crate::plan::MODE_NOTE);
+                } else if let Some(a) = approved.take() {
+                    text = format!(
+                        "[The user approved plan v{}: carry it out now; changes are allowed again. Check steps off with plan.done.]\n{}\n\n{text}",
+                        a["v"],
+                        prompt_checklist(a)
+                    );
+                }
                 // What was left out leads the first message that stayed.
                 if let Some(note) = omitted.take() {
                     text = format!("{note}\n\n{text}");
@@ -374,17 +420,6 @@ pub fn messages_for(events: &[Event], fold_seq: i64, model: Option<&str>) -> Vec
                 if let Some(n) = notes.get(&e.seq) {
                     text.push_str("\n\n");
                     text.push_str(n);
-                }
-                if let Some(f) = e.data.get("form") {
-                    text = format!(
-                        "[Form {} sent from ui {}] {}",
-                        f["title"]
-                            .as_str()
-                            .map(|t| format!("\"{t}\""))
-                            .unwrap_or_default(),
-                        f["ui"].as_str().unwrap_or(""),
-                        f["values"]
-                    );
                 }
                 let mut images = Vec::new();
                 for a in e.data["attachments"].as_array().into_iter().flatten() {
@@ -648,6 +683,51 @@ mod tests {
             out.push(ev(b + 5, "turn.done", json!({})));
         }
         out
+    }
+
+    #[test]
+    fn the_task_list_rides_in_the_omission_note_and_plan_notes_ride_on_messages() {
+        let mut h = turns(20, 4_000);
+        // The plan was written early, in a turn the cut leaves out.
+        h.insert(
+            2,
+            ev(
+                5,
+                "plan.updated",
+                json!({"steps": [{"text": "rename files", "done": true}, {"text": "fix links", "done": false}], "v": 2, "estimate": 2}),
+            ),
+        );
+        h.push(ev(1_000, "user.message", json!({"text": "now this"})));
+        let cut = plan_omit(&h, 0, 8_000).unwrap();
+        assert_eq!(cut["plan"]["v"], 2);
+        let note = omission_note(&cut);
+        assert!(
+            note.contains("The task list then: Plan (v2):\n[x] 1. rename files\n[ ] 2. fix links"),
+            "{note}"
+        );
+        // A later cut with no newer plan carries it forward.
+        h.push(ev(1_001, "context.omitted", cut));
+        let again = plan_cut(&h[h.len() - 2..], 1_000);
+        assert!(again.is_none() || again.unwrap()["plan"]["v"] == 2);
+
+        let msgs = vec![
+            ev(1, "user.message", json!({"text": "look", "mode": "plan"})),
+            ev(2, "assistant.message", json!({"text": "plan", "calls": []})),
+            ev(3, "turn.done", json!({})),
+            ev(
+                4,
+                "plan.approved",
+                json!({"v": 1, "steps": [{"text": "a", "done": false}]}),
+            ),
+            ev(5, "user.message", json!({"text": "go"})),
+        ];
+        let m = messages(&msgs, 0);
+        let (Msg::User { text: first, .. }, Msg::User { text: last, .. }) = (&m[0], &m[2]) else {
+            panic!()
+        };
+        assert!(first.starts_with("[Plan mode: only look."), "{first}");
+        assert!(last.starts_with("[The user approved plan v1"), "{last}");
+        assert!(last.contains("[ ] 1. a") && last.ends_with("go"), "{last}");
     }
 
     #[test]

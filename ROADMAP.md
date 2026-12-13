@@ -21,12 +21,14 @@ Last updated 2026-12-08, during days 13 and 14 of 14.
   - `expand` to read a stored output
   - per-conversation `store`/`load`
 - ✅ **Low token use.**
-  - About 1,240 fixed tokens per model call; Hermes uses about 12,000.
+  - About 1,290 fixed tokens per model call; Hermes uses about 12,000.
   - Long outputs are stored and replaced by short receipts.
   - Old steps are folded only when that saves money.
   - A working-set cap applies: past it, the oldest turns are left out. A model-written summary of them (on the cheapest model, within budget) and a list of what you asked lead the next prompt. Long conversations no longer grow until the model's window overflows.
   - `/compact [what to keep]` does the same on demand, from Bridge or `bridge chat`.
 - ✅ **Project instructions.** The workspace root's `AGENTS.md`, `CLAUDE.md` or `.cursorrules` is followed once you approve that version (approval card or `bridge project trust`); a changed file asks again.
+- ✅ **Plan mode.** `/plan <task>` (or `bridge chat --plan`): the agent only looks and saves a plan; nothing changes until you `/approve`. A task list (`plan.set/add/done`) works in every mode.
+- ✅ **Search past conversations.** `history.search` and `history.read` in cells, `bridge history "query"` in the terminal; each agent sees only its own conversations.
 - ✅ **Steering and cancel.** A message sent mid-task steers the running task. Stop cancels it.
 - ✅ **Models:**
   - OpenAI (Chat Completions and Responses)

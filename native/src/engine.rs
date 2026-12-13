@@ -6,7 +6,7 @@
 
 use crate::approvals::Approvals;
 use crate::cells;
-use crate::checkpoint::Checkpoints;
+use crate::checkpoint::{Checkpoints, FileLock};
 use crate::config::{AgentSeed, Config};
 use crate::context::{self, FoldPrices};
 use crate::gate::Gate;
@@ -40,10 +40,15 @@ pub struct Engine {
     /// Bridge clients that can reach agents on other platforms (Hermes, OpenClaw, …).
     pub relay: Mutex<Relay>,
     pub routines_running: Mutex<std::collections::HashSet<String>>,
-    running: Mutex<HashMap<String, watch::Sender<bool>>>,
+    running: Mutex<HashMap<String, Running>>,
     /// Worst-case dollars of model calls in flight, counted against the daily cap
     /// by every other check until they settle.
     reserved: Mutex<f64>,
+}
+
+struct Running {
+    cancel: watch::Sender<bool>,
+    lease: FileLock,
 }
 
 /// What a started job does: a model turn, or `/compact`.
@@ -107,10 +112,20 @@ fn summary_routes(
 }
 
 /// `[name, description]` of each runtime command, for Bridge's slash menu.
-pub const COMMANDS: &[[&str; 2]] = &[[
-    "compact",
-    "Summarise earlier turns to shrink the prompt (add what to keep, if anything)",
-]];
+pub const COMMANDS: &[[&str; 2]] = &[
+    [
+        "compact",
+        "Summarise earlier turns to shrink the prompt (add what to keep, if anything)",
+    ],
+    [
+        "plan",
+        "Plan first: the agent only looks and writes a plan; nothing changes until you /approve",
+    ],
+    [
+        "approve",
+        "Approve the saved plan so the agent carries it out (add notes, if any)",
+    ],
+];
 
 /// `/compact [focus]` as the whole message (attachments make it an ordinary message).
 fn compact_command(text: &str) -> Option<String> {
@@ -200,7 +215,10 @@ fn takes_effort(p: &crate::config::ProviderConfig) -> bool {
 pub struct CellOutput {
     pub result: cells::CellResult,
     pub printed: String,
-    pub checkpoint: Option<String>,
+    /// Why the checkpoint couldn't be taken (the step then has no Undo).
+    pub checkpoint_error: Option<String>,
+    pub file_changes: Vec<crate::checkpoint::FileChange>,
+    pub workspace: PathBuf,
     /// Images to show the model with the result (blob handles).
     pub images: Vec<String>,
     /// Files sent to the user with `fs.share`.
@@ -219,6 +237,11 @@ pub fn default_workspace(agent_id: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
         .join("BridgeNative")
         .join(agent_id)
+}
+
+enum PlanTransition {
+    Enter,
+    Approve,
 }
 
 impl Engine {
@@ -626,10 +649,68 @@ impl Engine {
         text: &str,
         attachments: &[Value],
     ) -> Result<()> {
+        self.submit_message(session, text, attachments, None)
+    }
+
+    fn submit_message(
+        self: &Arc<Self>,
+        session: &str,
+        text: &str,
+        attachments: &[Value],
+        command: Option<PlanTransition>,
+    ) -> Result<()> {
+        let mut running = self.running.lock().unwrap();
         let s = self.journal.session(session)?;
+        let lease = self.claim_idle(session, &running)?;
+        let active = crate::plan::active_in(&self.journal, session)?;
+        let (active, switch) = match command {
+            Some(PlanTransition::Enter) => {
+                anyhow::ensure!(
+                    !text.is_empty() || !attachments.is_empty(),
+                    "add what to plan: /plan <task>"
+                );
+                anyhow::ensure!(
+                    active || !running.contains_key(session),
+                    "the agent is still working; wait or stop it before entering plan mode"
+                );
+                (
+                    true,
+                    (!active).then(|| ("plan.mode", json!({ "on": true }))),
+                )
+            }
+            Some(PlanTransition::Approve) => {
+                anyhow::ensure!(
+                    active,
+                    "there's no plan waiting for approval; start one with /plan <task>"
+                );
+                anyhow::ensure!(
+                    !running.contains_key(session),
+                    "the agent is still working on the plan; wait for it to finish (or stop it), then /approve"
+                );
+                let on = self
+                    .journal
+                    .last_of(session, &["plan.mode"])?
+                    .map_or(0, |e| e.seq);
+                let plan = self.journal.last_of(session, &["plan.updated"])?
+                    .filter(|e| e.seq > on && e.data["steps"].as_array().is_some_and(|steps| !steps.is_empty()))
+                    .ok_or_else(|| anyhow!("there's no saved plan to approve yet; ask the agent to save it with plan.set"))?;
+                (
+                    false,
+                    Some((
+                        "plan.approved",
+                        json!({ "v": plan.data["v"], "steps": plan.data["steps"], "plan": plan.seq }),
+                    )),
+                )
+            }
+            None => (active, None),
+        };
         let mut files = Vec::new();
         if !attachments.is_empty() {
             let agent = self.journal.agent(&s.agent)?;
+            // No workspace lock: a long shell command in another conversation must not block
+            // the user's upload, and save_upload never replaces an existing file.
+            std::fs::create_dir_all(&agent.workspace)?;
+            let workspace = std::fs::canonicalize(&agent.workspace)?;
             for a in attachments.iter().take(20) {
                 let handle = a["handle"]
                     .as_str()
@@ -641,7 +722,7 @@ impl Engine {
                     .filter(|m| !m.is_empty() && *m != "application/octet-stream")
                     .unwrap_or(crate::files::mime_for(&name))
                     .to_string();
-                let path = crate::files::save_upload(Path::new(&agent.workspace), &name, &bytes)?;
+                let path = crate::files::save_upload(&workspace, &name, &bytes)?;
                 let mut f = json!({ "name": name, "mime": mime, "size": bytes.len(), "handle": handle, "path": path });
                 if mime.starts_with("image/")
                     && let Ok(view) = crate::files::view_image(&bytes)
@@ -655,8 +736,11 @@ impl Engine {
         if !files.is_empty() {
             data["attachments"] = json!(files);
         }
-        let mut running = self.running.lock().unwrap();
-        self.journal.append(session, "user.message", data)?;
+        if active {
+            data["mode"] = json!("plan");
+        }
+        self.journal
+            .append_message_events(session, switch, "user.message", data)?;
         if s.title.is_empty() {
             let named = match files.first() {
                 Some(f) if text.trim().is_empty() => f["name"].as_str().unwrap_or("").to_string(),
@@ -671,7 +755,7 @@ impl Engine {
                 .collect();
             self.journal.set_title(session, &title)?;
         }
-        self.start_turn(session, &mut running);
+        self.start_turn(session, &mut running, lease);
         Ok(())
     }
 
@@ -684,6 +768,9 @@ impl Engine {
         form: Option<&str>,
         values: &Value,
     ) -> Result<Value> {
+        let mut running = self.running.lock().unwrap();
+        self.journal.session(session)?;
+        let lease = self.claim_idle(session, &running)?;
         let events = self.journal.session_events(session)?;
         let spec = events
             .iter()
@@ -709,45 +796,58 @@ impl Engine {
         }
         let typed = crate::ui::form_values(f, values)?;
         let text = crate::ui::form_summary(f, &typed);
-        let mut running = self.running.lock().unwrap();
+        let mut message = json!({ "text": text, "form": { "ui": ui, "id": fid, "title": f["title"], "values": typed } });
+        if crate::plan::active_in(&self.journal, session)? {
+            message["mode"] = json!("plan");
+        }
         self.journal.append(
             session,
             "ui.submitted",
             json!({ "ui": ui, "form": fid, "values": typed }),
         )?;
-        self.journal.append(
-            session,
-            "user.message",
-            json!({ "text": text, "form": { "ui": ui, "id": fid, "title": f["title"], "values": typed } }),
-        )?;
-        self.start_turn(session, &mut running);
+        self.journal.append(session, "user.message", message)?;
+        self.start_turn(session, &mut running, lease);
         Ok(typed)
     }
 
     pub fn cancel(&self, session: &str) -> bool {
         match self.running.lock().unwrap().get(session) {
-            Some(tx) => {
-                let _ = tx.send(true);
+            Some(run) => {
+                let _ = run.cancel.send(true);
                 true
             }
             None => false,
         }
     }
 
-    fn start(self: &Arc<Self>, session: &str) {
-        self.start_turn(session, &mut self.running.lock().unwrap());
+    fn claim_idle(
+        &self,
+        session: &str,
+        running: &HashMap<String, Running>,
+    ) -> Result<Option<FileLock>> {
+        if running.contains_key(session) {
+            return Ok(None);
+        }
+        self.journal
+            .try_session_lock(session)?
+            .map(Some)
+            .context("this conversation is still working in another Bridge process")
     }
 
     fn start_turn(
         self: &Arc<Self>,
         session: &str,
-        running: &mut HashMap<String, watch::Sender<bool>>,
+        running: &mut HashMap<String, Running>,
+        lease: Option<FileLock>,
     ) {
         // A running turn picks the new message up as a steer.
         running.entry(session.to_string()).or_insert_with(|| {
-            let (tx, rx) = watch::channel(false);
+            let (cancel, rx) = watch::channel(false);
             self.spawn_job(session, rx, Job::Turn);
-            tx
+            Running {
+                cancel,
+                lease: lease.expect("a new turn owns the session lock"),
+            }
         });
     }
 
@@ -759,10 +859,31 @@ impl Engine {
         text: &str,
         attachments: &[Value],
     ) -> Result<()> {
-        match compact_command(text).filter(|_| attachments.is_empty()) {
-            Some(focus) => self.compact(session, text, focus),
+        if let Some(focus) = compact_command(text).filter(|_| attachments.is_empty()) {
+            return self.compact(session, text, focus);
+        }
+        match crate::plan::command(text) {
+            Some(crate::plan::Command::Plan(task)) => self.enter_plan(session, &task, attachments),
+            Some(crate::plan::Command::Approve(note)) => {
+                let text = if note.is_empty() {
+                    "Go ahead with the plan."
+                } else {
+                    &note
+                };
+                self.submit_message(session, text, attachments, Some(PlanTransition::Approve))
+            }
             None => self.submit_with(session, text, attachments),
         }
+    }
+
+    /// Enters plan mode for the task. Also used by `bridge chat --plan`.
+    pub fn enter_plan(
+        self: &Arc<Self>,
+        session: &str,
+        task: &str,
+        attachments: &[Value],
+    ) -> Result<()> {
+        self.submit_message(session, task, attachments, Some(PlanTransition::Enter))
     }
 
     /// `/compact [focus]`: leaves out every earlier turn now, with a summary. Runs as a job in
@@ -771,10 +892,9 @@ impl Engine {
     pub fn compact(self: &Arc<Self>, session: &str, text: &str, focus: String) -> Result<()> {
         self.journal.session(session)?;
         let mut running = self.running.lock().unwrap();
-        anyhow::ensure!(
-            !running.contains_key(session),
+        let lease = self.claim_idle(session, &running)?.context(
             "this conversation is still working on the last message; wait or stop it, then send /compact again",
-        );
+        )?;
         let command = self
             .journal
             .append(
@@ -783,8 +903,8 @@ impl Engine {
                 json!({ "text": text, "command": "compact" }),
             )?
             .seq;
-        let (tx, rx) = watch::channel(false);
-        running.insert(session.to_string(), tx);
+        let (cancel, rx) = watch::channel(false);
+        running.insert(session.to_string(), Running { cancel, lease });
         self.spawn_job(session, rx, Job::Compact { focus, command });
         Ok(())
     }
@@ -809,7 +929,7 @@ impl Engine {
             // Reserve the next running slot before an observer can submit another command.
             let mut running = engine.running.lock().unwrap();
             let terminal = engine.journal.append(&session, kind, data);
-            running.remove(&session);
+            let mut run = running.remove(&session);
             if (compact.is_some() || kind == "turn.done")
                 && let Ok(terminal) = terminal
                 && let Ok(events) = engine.journal.session_events(&session)
@@ -833,9 +953,10 @@ impl Engine {
                         && e.seq > answered
                         && e.seq < terminal.seq
                 }) {
-                    engine.start_turn(&session, &mut running);
+                    engine.start_turn(&session, &mut running, run.take().map(|r| r.lease));
                 }
             }
+            drop(run);
         });
     }
 
@@ -1106,19 +1227,17 @@ impl Engine {
     ) -> Result<CellOutput> {
         let journal = self.journal.clone();
         let sid = session.to_string();
+        std::fs::create_dir_all(&agent.workspace)?;
+        let workspace = std::fs::canonicalize(&agent.workspace)?;
         let gate = {
-            let mut g = Gate::new(PathBuf::from(&agent.workspace), &self.config.home);
+            let mut g = Gate::new(workspace.clone(), &self.config.home);
             if let Some(home) = dirs::home_dir() {
                 g.read_roots.push(home);
             }
             g
         };
-        std::fs::create_dir_all(&agent.workspace).ok();
         let timeout = Duration::from_secs(self.config.limits.cell_timeout_seconds);
-        let tainted = self
-            .journal
-            .has_event(session, "session.tainted", 0)
-            .unwrap_or(false);
+        let tainted = self.journal.has_event(session, "session.tainted", 0)?;
         let paused = Arc::new(AtomicU64::new(0));
         let llm: crate::host::LlmFn = {
             let (engine, agent, sid) = (self.clone(), agent.clone(), session.to_string());
@@ -1145,6 +1264,8 @@ impl Engine {
             browser: Some(self.browsers.clone()),
             desktop: Some(self.desktops.clone()),
             read_only,
+            // From durable events, read per cell: survives steers, stops and restarts.
+            plan_only: crate::plan::active_in(&self.journal, session)?,
         };
         let joined = tokio::task::spawn_blocking(move || {
             let host = Rc::new(CellHost::new(journal, sid, gate, fx, tainted));
@@ -1152,11 +1273,18 @@ impl Engine {
             let f: cells::Host = Rc::new(move |n: &str, a: &str| h.call(n, a));
             let result = cells::run(&code, f, timeout, paused);
             let printed = host.printed.borrow().clone();
-            let checkpoint = host.checkpoint.borrow().clone().filter(|c| !c.is_empty());
             CellOutput {
                 result,
                 printed,
-                checkpoint,
+                checkpoint_error: host.checkpoint_error.borrow().clone(),
+                file_changes: host
+                    .file_changes
+                    .borrow()
+                    .values()
+                    .filter(|c| c.before.as_ref() != Some(&c.after))
+                    .cloned()
+                    .collect(),
+                workspace,
                 images: host.images.borrow().clone(),
                 files: host.files.borrow().clone(),
                 ui: host.ui.borrow().clone(),
@@ -1524,7 +1652,9 @@ impl Engine {
         let CellOutput {
             result,
             printed,
-            checkpoint,
+            checkpoint_error,
+            file_changes,
+            workspace,
             images,
             files,
             ui,
@@ -1563,20 +1693,24 @@ impl Engine {
         if !ui.is_empty() {
             data["ui"] = json!(ui);
         }
-        // Offer undo only when the cell actually changed files.
-        if let Some(id) = checkpoint {
-            let cp = Checkpoints::new(
-                &self.config.home,
-                &agent.id,
-                std::path::Path::new(&agent.workspace),
-            );
-            if let Ok(changed) = cp.changed_since(&id)
-                && !changed.is_empty()
-            {
-                data["checkpoint"] = json!(id);
-                data["changed"] = json!(changed.iter().take(20).collect::<Vec<_>>());
-                data["changedCount"] = json!(changed.len());
+        if let Some(e) = checkpoint_error {
+            let note = format!("Undo isn't available for this step: {e}");
+            if let Some(receipt) = data["receipt"].as_str() {
+                data["receipt"] = json!(format!("{receipt} · {note}"));
             }
+            data["undoError"] = json!(note);
+        } else if let Some(first) = file_changes.first() {
+            data["checkpoint"] = json!(first.checkpoint());
+            data["changed"] = json!(
+                file_changes
+                    .iter()
+                    .take(20)
+                    .map(|c| &c.path)
+                    .collect::<Vec<_>>()
+            );
+            data["changedCount"] = json!(file_changes.len());
+            data["undoFiles"] = json!(file_changes);
+            data["undoWorkspace"] = json!(workspace.to_string_lossy());
         }
         data
     }
@@ -1661,31 +1795,53 @@ impl Engine {
         data
     }
 
-    /// Puts an agent's workspace back to how it was before the given cell ran.
+    /// Puts back the files the given cell changed, as they were before it ran.
     pub fn restore(&self, session: &str, call: &str) -> Result<Value> {
-        if self.is_running(session) {
-            return Err(anyhow!("stop the agent before undoing its changes"));
-        }
+        let running = self.running.lock().unwrap();
         let s = self.journal.session(session)?;
+        let _lease = self
+            .claim_idle(session, &running)?
+            .context("stop the agent before undoing its changes")?;
+        drop(running);
         let agent = self.journal.agent(&s.agent)?;
         let events = self.journal.session_events(session)?;
-        let id = events
+        let mut cells = events
             .iter()
-            .find(|e| e.kind == "cell.result" && e.data["call"] == call)
-            .and_then(|e| e.data["checkpoint"].as_str().map(String::from))
-            .ok_or_else(|| anyhow!("that step has no checkpoint to restore"))?;
+            .filter(|e| e.kind == "cell.result" && e.data["call"] == call);
+        let cell = cells.next().context("no such step to undo")?;
+        anyhow::ensure!(
+            cells.next().is_none(),
+            "Undo is unavailable for a duplicate step ID"
+        );
+        let id = cell.data["checkpoint"]
+            .as_str()
+            .context("that step has no checkpoint to restore")?;
+        anyhow::ensure!(
+            cell.data["undoFiles"].is_array(),
+            "Undo is unavailable for an older checkpoint without file versions"
+        );
+        let changes: Vec<crate::checkpoint::FileChange> =
+            serde_json::from_value(cell.data["undoFiles"].clone())?;
+        let first = changes
+            .first()
+            .context("that step has no file changes to undo")?;
         let cp = Checkpoints::new(
             &self.config.home,
             &agent.id,
             std::path::Path::new(&agent.workspace),
-        );
-        let before = cp.restore(&id)?;
-        self.journal.append(
-            session,
-            "checkpoint.restored",
-            json!({ "call": call, "checkpoint": id, "undo": before }),
         )?;
-        Ok(json!({ "restored": id, "undo": before }))
+        anyhow::ensure!(
+            cell.data["undoWorkspace"] == cp.work_tree.to_string_lossy().as_ref(),
+            "the agent's workspace moved since this step"
+        );
+        cp.restore(&changes, || {
+            self.journal.append(
+                session,
+                "checkpoint.restored",
+                json!({ "call": call, "checkpoint": id, "undo": first.after_id() }),
+            )?;
+            Ok(json!({ "restored": id, "undo": first.after_id() }))
+        })
     }
 
     /// Stores the full output as a blob and builds what the model sees plus its receipt.
@@ -1732,6 +1888,9 @@ impl Engine {
     pub fn resume_interrupted(self: &Arc<Self>) -> Result<usize> {
         let mut resumed = 0;
         for s in self.journal.all_sessions()? {
+            let Some(lease) = self.journal.try_session_lock(&s.id)? else {
+                continue;
+            };
             let events = self.journal.session_events(&s.id)?;
             for id in crate::approvals::dangling(&events) {
                 self.journal.append(
@@ -1789,7 +1948,7 @@ impl Engine {
                 if current.iter().any(|e| {
                     e.seq > command.seq && e.kind == "user.message" && !context::is_command(e)
                 }) {
-                    self.start(&s.id);
+                    self.start_turn(&s.id, &mut self.running.lock().unwrap(), Some(lease));
                     resumed += 1;
                 }
                 continue;
@@ -1850,7 +2009,7 @@ impl Engine {
                     self.journal.append(&s.id, "cell.result", data)?;
                 }
             }
-            self.start(&s.id);
+            self.start_turn(&s.id, &mut self.running.lock().unwrap(), Some(lease));
             resumed += 1;
         }
         Ok(resumed)
@@ -1864,6 +2023,9 @@ impl Engine {
     ) -> Result<CapsuleResult> {
         let s = self.journal.create_session(&c.agent)?;
         let j = &self.journal;
+        let lease = j
+            .try_session_lock(&s.id)?
+            .context("new child session is busy")?;
         let short: String = c.title.chars().take(60).collect();
         j.set_title(&s.id, &format!("↳ {short}"))?;
         j.kv_set(&s.id, "capsule.root", &json!(c.root))?;
@@ -1885,23 +2047,28 @@ impl Engine {
         }
         j.append(&s.id, "user.message", json!({ "text": c.task }))?;
         let (tx, rx) = watch::channel(false);
-        self.running
-            .lock()
-            .unwrap()
-            .insert(s.id.clone(), tx.clone());
+        self.running.lock().unwrap().insert(
+            s.id.clone(),
+            Running {
+                cancel: tx.clone(),
+                lease,
+            },
+        );
         // The parent's stop button stops its children too.
         let mut parent = cancel;
         let forward = tokio::spawn(async move {
-            while parent.changed().await.is_ok() {
+            loop {
                 if *parent.borrow() {
                     let _ = tx.send(true);
+                    break;
+                }
+                if parent.changed().await.is_err() {
                     break;
                 }
             }
         });
         let outcome = self.turn(&s.id, rx).await;
         forward.abort();
-        self.running.lock().unwrap().remove(&s.id);
         let (kind, data, error) = match &outcome {
             Ok(Outcome::Done) => ("turn.done", json!({}), None),
             Ok(Outcome::Cancelled) => ("turn.cancelled", json!({}), Some("stopped".to_string())),
@@ -1911,7 +2078,12 @@ impl Engine {
                 Some(format!("{e:#}")),
             ),
         };
-        j.append(&s.id, kind, data)?;
+        {
+            let mut running = self.running.lock().unwrap();
+            let terminal = j.append(&s.id, kind, data);
+            drop(running.remove(&s.id));
+            terminal?;
+        }
         let events = j.session_events(&s.id)?;
         let (mut usd, mut tokens) = (0.0, 0u64);
         let mut text = String::new();
