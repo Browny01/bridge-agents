@@ -134,7 +134,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           pattern: unsigned-*
-          path: assets
+          path: release-assets
           merge-multiple: true
       - name: Create GitHub release
         env:
@@ -143,11 +143,11 @@ jobs:
           set -euo pipefail
           notes="docs/releases/$RELEASE_TAG.md"
           [ -f "$notes" ] || { echo "::error::Missing release notes $notes"; exit 1; }
-          cd assets
+          cd release-assets
           shasum -a 256 * > SHA256SUMS.txt
           cat SHA256SUMS.txt
           cd ..
-          gh release create "$RELEASE_TAG" assets/* \
+          gh release create "$RELEASE_TAG" release-assets/* \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "Bridge $RELEASE_TAG (unsigned)" \

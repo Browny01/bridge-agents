@@ -9,21 +9,22 @@ import { accents, defaultPreferences, usePreferences, type Accent } from '../lib
 import { isMac } from '../lib/platform';
 import { notifyPermission } from '../lib/notify';
 import {
-  Activity,
   ArrowLeft,
-  Brain,
+  Bell,
+  BookOpen,
   ChevronLeft,
   ChevronRight,
+  CircleUserRound,
   Clock3,
   Gauge,
-  ScrollText,
-  Sparkles,
-  Plug,
-  CircleHelp,
+  Info,
   Keyboard,
-  Palette,
-  Server,
+  Link,
+  Plug,
   ShieldCheck,
+  SquareTerminal,
+  Sun,
+  Wrench,
   X,
   type LucideIcon,
 } from 'lucide-react';
@@ -42,11 +43,11 @@ const sections: { heading: string; items: [string, string, LucideIcon, string?][
   {
     heading: 'Personal',
     items: [
-      ['account', 'Bridge Account', ShieldCheck, 'sync sign in login profile devices'],
+      ['account', 'Bridge Account', CircleUserRound, 'sync sign in login profile devices'],
       [
         'appearance',
         'Appearance',
-        Palette,
+        Sun,
         'theme dark light system accent colour color font size width bubbles chat notifications motion',
       ],
       ['shortcuts', 'Shortcuts', Keyboard, 'keyboard keys hotkeys'],
@@ -55,10 +56,10 @@ const sections: { heading: string; items: [string, string, LucideIcon, string?][
   {
     heading: 'Agents',
     items: [
-      ['connections', 'Connections', Server, 'hermes gateway platform host connect'],
-      ['capabilities', 'Skills & tools', Sparkles, 'toolsets abilities'],
+      ['connections', 'Connections', Link, 'hermes gateway platform host connect'],
+      ['capabilities', 'Skills & tools', Wrench, 'toolsets abilities'],
       ['mcp', 'MCP servers', Plug, 'plugins integrations'],
-      ['memory', 'Memory', Brain, 'remember notes'],
+      ['memory', 'Memory', BookOpen, 'remember notes'],
       ['tasks', 'Routines & tasks', Clock3, 'schedule cron jobs'],
     ],
   },
@@ -66,9 +67,9 @@ const sections: { heading: string; items: [string, string, LucideIcon, string?][
     heading: 'Workspace',
     items: [
       ['usage', 'Usage', Gauge, 'plan billing credits limits'],
-      ['activity', 'Activity', Activity, 'events alerts'],
-      ['logs', 'Diagnostics', ScrollText, 'logs debug'],
-      ['about', 'About Bridge', CircleHelp, 'version update privacy'],
+      ['activity', 'Activity', Bell, 'events alerts'],
+      ['logs', 'Diagnostics', SquareTerminal, 'logs debug'],
+      ['about', 'About Bridge', Info, 'version update privacy'],
     ],
   },
 ];
@@ -541,7 +542,7 @@ export function Settings() {
                     key={key}
                     selected={tab === key}
                     aria-current={tab === key ? 'page' : undefined}
-                    icon={<Icon size={18} strokeWidth={1.5} aria-hidden="true" />}
+                    icon={<Icon size={18} strokeWidth={1.75} aria-hidden="true" />}
                     trailing={<ChevronRight size={16} aria-hidden="true" />}
                     onClick={() => setTab(key)}
                   >

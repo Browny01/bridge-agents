@@ -8,3 +8,6 @@ test-results/
 playwright-report/
 apps/bridge/public/catalog/
 **/.wrangler/
+
+# GitBook-flavored Markdown (wiki/) uses {% %} blocks that Prettier would rewrite
+wiki/

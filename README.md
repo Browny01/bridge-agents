@@ -4,11 +4,48 @@
 
 An independent, open-source AI agent workspace built with Tauri 2, Rust, React, and TypeScript. Hermes is the first backend; the provider contracts are framework-neutral.
 
-**Status: working desktop foundation, not a production release.** Real Hermes streaming and persisted conversations have been tested against a running gateway. Mobile native integration, voice, and release qualification remain unfinished. Hermes management pages are implemented, with host-specific availability and authentication limits. The browser preview never fabricates responses or connects through an insecure development proxy.
+**Status: 0.3.0, still pre-1.0.** The desktop app for macOS and Linux is usable day to day, but the macOS build is unsigned and not notarized, and there is no Windows build, mobile app or auto-update yet. Real Hermes streaming and persisted conversations have been tested against a running gateway. Mobile native integration and voice remain unfinished. Hermes management pages are implemented, with host-specific availability and authentication limits. The browser preview never fabricates responses or connects through an insecure development proxy.
+
+## Install
+
+Download the latest build from the [Releases page](https://github.com/Browny01/bridge-agents/releases/latest).
+
+| Platform                        | File                          |
+| ------------------------------- | ----------------------------- |
+| macOS, Apple Silicon            | `Bridge-macOS-arm64.dmg`      |
+| macOS, Intel                    | `Bridge-macOS-x86_64.dmg`     |
+| Linux x86_64 (Debian or Ubuntu) | `Bridge-linux-amd64.deb`      |
+| Linux x86_64 (other)            | `Bridge-linux-amd64.AppImage` |
+
+Each file is also attached with the version in its name (for example `Bridge-0.3.0-macOS-arm64.dmg`). `SHA256SUMS.txt` lists the checksums; check a download with `shasum -a 256 -c SHA256SUMS.txt --ignore-missing`.
+
+- **macOS: the app is unsigned and not notarized** (ad-hoc signature only). Open the DMG and drag Bridge to Applications. The first time, right-click Bridge in Applications, choose **Open**, then confirm. If macOS still refuses, open **System Settings → Privacy & Security** and choose **Open Anyway**.
+- **Linux:** install the `.deb` with `sudo apt install ./Bridge-linux-amd64.deb`, or make the AppImage executable (`chmod +x Bridge-linux-amd64.AppImage`) and run it. The packages are not signed.
+- **Not included:** Windows builds, iOS and Android apps, and the Bridge Native runtime binary (`bridge`), which you build from [`native/`](native/README.md).
+- **No auto-update in these builds.** The updater is not configured in the unsigned release, so install a newer release over the old one. The signed update path is described in [Desktop updates](docs/desktop-updates.md).
 
 ## Agent platforms
 
-Bridge connects to Bridge Native, Hermes, OpenClaw, Ollama, LM Studio and other OpenAI-compatible servers, A2A agents, and Muse Code (launched locally over the Agent Client Protocol, desktop only). Grok and Muse Spark models connect through their APIs with your key. Grok Bot, OpenAI Dots and Meta's Muse app have no public API, so they check in to Bridge through Bridge Native's Agent Link MCP endpoint, which you publish with your own HTTPS tunnel. See [docs/platforms.md](docs/platforms.md) for what each one is, how it connects, and what has been verified.
+Bridge connects to Bridge Native, Hermes, OpenClaw, Ollama, LM Studio and other OpenAI-compatible servers, A2A agents, and Muse Code (launched locally over the Agent Client Protocol, desktop only; sign in with `muse login`, Bridge stores no Muse key). Grok and Muse Spark models connect through the xAI API and Meta Model API presets with your own key, which is kept in the system keychain. These give you the models, not Grok Bot or the Muse app.
+
+Grok Bot, OpenAI Dots and Meta's Muse app have no public API, so they check in to Bridge instead, through **Agent Link**: a small MCP server inside Bridge Native at `127.0.0.1:9151/mcp`.
+
+- Off by default. Turn it on with `[agent_link] enabled = true` in Bridge Native's `runtime.toml`.
+- It listens on loopback only. You publish it over public HTTPS with your own tunnel (for example Tailscale Funnel or Cloudflare Tunnel); Bridge never creates one.
+- Each platform gets its own bearer token, shown once and revocable. There is no OAuth.
+- Its four tools only carry text (`bridge_inbox`, `bridge_reply`, `bridge_post`, `bridge_status`). Replies appear when the agent checks in; nothing is streamed or simulated.
+
+Agent Link has passed MCP conformance tests against itself, but no real Grok Bot, Dot or Muse agent has connected to it yet, and whether a Dot can use a custom connector with a static token is unverified. See [docs/platforms.md](docs/platforms.md) for what each platform is, how it connects, and what has been verified.
+
+## Bridge Native
+
+Bridge Native is Bridge's own agent runtime ([design and plan](docs/native/README.md), [runtime README](native/README.md)). Since 0.2.0 it adds:
+
+- **Long conversations:** past the working-set limit, one tool-free call on the cheapest route summarises the turns that were left out, instead of keeping only a list of first lines. If the call is refused or fails, the previous summary is kept.
+- **`/compact [what to keep]`:** compacts the conversation now and reports what it saved. It works from Bridge's message box (the slash menu lists it) and `bridge chat`.
+- **Project instructions:** the first of `AGENTS.md`, `CLAUDE.md` or `.cursorrules` at the workspace root is used only after you approve that exact version, through an approval card or `bridge project trust`. A changed file asks again.
+- **Slash messages:** a message to a Native agent that starts with `/` but is not a command (such as `/etc/hosts is …`) is now sent as written.
+- **Multi-message Arena:** benchmark tasks can span several messages and fresh conversations; the suite has 24 tasks. It has only run against mock servers, so it supports no comparison claims yet.
 
 ## Run locally
 
@@ -34,7 +71,7 @@ Install Chromium for UI tests with `npx playwright install chromium`. On a fresh
 
 ## Current functionality
 
-- Supplied Bridge branding; bot-only sidebar, bubble conversations, pill composer, resizable screen/routines inspector, dark/light/system themes, conversation history palette, and adaptive phone layouts.
+- One design system ([tokens, primitives and patterns](docs/design-system.md)) across chat, Settings and the rest of the app, in light, dark or system appearance, with AA text contrast and visible focus outlines. Supplied Bridge branding; bot-only sidebar, grouped message bubbles, a card composer on desktop and a pill composer on phones, resizable screen/routines inspector, conversation history palette, and adaptive phone layouts.
 - Multiple saved connection definitions, profile creation/switching and customization, real chat history, streamed Markdown and highlighted code, copy controls, measured virtualized transcript.
 - Image and file uploads (10 MB each), new-session model/provider override, cancellation, tool events and collapsible results, backend-offered approval choices.
 - Native secure WebSockets, desktop system credential storage, HTTPS for remote hosts, narrow RPC allowlist, restrictive CSP, no shell or generic file access exposed to agent content.
@@ -83,7 +120,7 @@ Bot customization: open a bot’s conversation menu and choose **Customize bot**
 
 Bridge remembers the last successful gateway, bot, and conversation on each device and restores them at launch. Unexpected connection loss retries with backoff and resumes server history without resending prompts. Remote credentials use the native system credential store when Remember is enabled (on by default); local connections authenticate again through Hermes. Explicit Disconnect in Settings stops restoration until you connect again. The personal web adapter continues to use its existing Cloudflare Access login.
 
-Settings opens a full workspace page with the same typography and sizing system as the bot sidebar. Floating menus stay anchored as interface size changes. Appearance includes interface zoom, independent chat text sizing, response streaming, compact or hidden tool activity, Enter-to-send, reduced animation, and in-app activity alerts. Preferences persist per device. Model pickers load the connected/configured providers and model IDs from Hermes; a custom-ID entry remains available. Model selections apply to new conversations.
+Settings opens as its own rounded, framed surface. Its sidebar has a **Search settings…** field and three groups: Personal (account, appearance, shortcuts), Agents (connections, skills and tools, MCP servers, memory, routines) and Workspace (usage, activity, diagnostics, about), each with a simple line icon. Bridge Native connections show the Bridge app icon. On phones the sidebar is the first screen and each section opens as its own page with an "All settings" back button. Esc or **Back to app** returns to the chat. Floating menus stay anchored as interface size changes. Appearance includes interface zoom, independent chat text sizing, response streaming, compact or hidden tool activity, Enter-to-send, reduced animation, and in-app activity alerts. Preferences persist per device. Model pickers load the connected/configured providers and model IDs from Hermes; a custom-ID entry remains available. Model selections apply to new conversations.
 
 Plugins opens a searchable marketplace popup with featured and full MCP Registry listings, locally cached publisher artwork, connected servers, and custom configuration. Directory entries prefill supported endpoints/packages and declared environment variables for review before installation. See [directory documentation](docs/mcp-directory.md) for snapshot and authentication limitations. Routine hover/focus controls in the bot inspector open an editor popup or pause/resume/run through Hermes.
 

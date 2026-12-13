@@ -1,5 +1,24 @@
 import { useId } from 'react';
 import type { AvatarFace, AvatarShape, BotCustomization } from '@bridge/core';
+
+/**
+ * Bridge Native's icon: the real app icon (the dark tile with the silver bridge). It fills
+ * whatever box it is placed in, so the caller sets the size and the corner radius.
+ */
+export function BridgeNativeIcon({ className = '' }: { className?: string }) {
+  return (
+    <img
+      className={`bridge-native-icon ${className}`.trim()}
+      src="/bridge-icon.png"
+      width="36"
+      height="36"
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+    />
+  );
+}
+
 export function BridgeMark({ className = '' }: { className?: string }) {
   return (
     <img
