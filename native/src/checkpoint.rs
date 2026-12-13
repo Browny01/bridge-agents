@@ -97,7 +97,7 @@ impl Checkpoints {
         let repo = lock_file(&self.git_dir.with_extension("lock"))?;
         repo.0.lock()?;
         if !self.git_dir.join("HEAD").exists() {
-            let output = Command::new("git")
+            let output = crate::memory::git_command()?
                 .args(["init", "-q", "--bare", "--template="])
                 .arg(&self.git_dir)
                 .output()
@@ -111,8 +111,8 @@ impl Checkpoints {
         Ok(repo)
     }
 
-    fn git_command(&self) -> Command {
-        let mut cmd = Command::new("git");
+    fn git_command(&self) -> Result<Command> {
+        let mut cmd = crate::memory::git_command()?;
         cmd.arg("--git-dir")
             .arg(&self.git_dir)
             .arg("-c")
@@ -123,12 +123,12 @@ impl Checkpoints {
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")
             .stdin(Stdio::null());
-        cmd
+        Ok(cmd)
     }
 
     fn git(&self, args: &[&str], path: Option<&Path>) -> Result<Vec<u8>> {
         let out = self
-            .git_command()
+            .git_command()?
             .args(args)
             .args(path)
             .output()
@@ -247,7 +247,7 @@ impl Checkpoints {
     fn prepare(&self, path: &Path, version: &FileVersion) -> Result<TempFile> {
         let (tmp, file) = TempFile::create(path)?;
         let out = self
-            .git_command()
+            .git_command()?
             .args(["cat-file", "blob", &version.oid])
             .stdout(file.try_clone()?)
             .output()

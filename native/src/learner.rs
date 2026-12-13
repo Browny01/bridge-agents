@@ -1076,9 +1076,12 @@ impl Engine {
                 "commit": self.memory.last_commit_for(&format!("skills/{}", s.name)),
             }));
         }
-        let memory: Vec<Value> = self
-            .memory
-            .history(200)?
+        let history = if self.memory.history_available {
+            self.memory.history(200)?
+        } else {
+            Vec::new()
+        };
+        let memory: Vec<Value> = history
             .into_iter()
             .filter(|c| c.message.starts_with("Learner: consolidate"))
             .filter(|c| {

@@ -276,6 +276,48 @@ fn render(b: &Belief) -> String {
     )
 }
 
+// With no developer tools, even asking /usr/bin/git for its version opens an installer.
+#[cfg(any(target_os = "macos", test))]
+fn macos_git(developer_tools: bool, usable: impl Fn(&str) -> bool) -> Option<&'static str> {
+    if developer_tools {
+        return Some("git");
+    }
+    [
+        "/opt/homebrew/bin/git",
+        "/usr/local/bin/git",
+        "/opt/local/bin/git",
+        "/usr/local/git/bin/git",
+    ]
+    .into_iter()
+    .find(|path| usable(path))
+}
+
+pub(crate) fn git_command() -> Result<Command> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        static GIT: std::sync::OnceLock<Option<&str>> = std::sync::OnceLock::new();
+        let path = GIT.get_or_init(|| {
+            let tools = Command::new("/usr/bin/xcode-select")
+                .arg("-p")
+                .output()
+                .is_ok_and(|out| out.status.success());
+            macos_git(tools, |path| {
+                std::fs::canonicalize(path).is_ok_and(|p| {
+                    !p.starts_with("/usr/bin")
+                        && p.metadata()
+                            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                })
+            })
+        });
+        Ok(Command::new(path.context(
+            "Install Git or the Xcode Command Line Tools and restart Bridge Native",
+        )?))
+    }
+    #[cfg(not(target_os = "macos"))]
+    Ok(Command::new("git"))
+}
+
 impl Memory {
     pub fn open(home: &Path) -> Result<Memory> {
         let root = home.join("memory");
@@ -329,7 +371,7 @@ impl Memory {
         if !self.history_available && !matches!(args.first(), Some(&"init" | &"rev-parse")) {
             bail!("Memory history unavailable. Install Git and restart Bridge Native.");
         }
-        let out = Command::new("git")
+        let out = git_command()?
             .arg("-C")
             .arg(&self.root)
             .args(args)
@@ -744,6 +786,19 @@ pub fn notes(hits: &[Belief]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macos_avoids_the_git_stub_without_developer_tools() {
+        assert_eq!(macos_git(false, |_| false), None);
+        assert_eq!(
+            macos_git(false, |p| p == "/opt/homebrew/bin/git"),
+            Some("/opt/homebrew/bin/git")
+        );
+        assert_eq!(
+            macos_git(true, |_| panic!("use normal PATH lookup")),
+            Some("git")
+        );
+    }
 
     fn belief(scope: &str, subject: &str, text: &str) -> Belief {
         Belief {

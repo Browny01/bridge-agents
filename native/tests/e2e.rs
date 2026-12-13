@@ -940,6 +940,16 @@ async fn sidecar_without_git_keeps_memory_and_recovers_history() {
             mode
         );
     }
+    let learned = call(
+        &mut ws,
+        6,
+        "learner.list",
+        json!({"agent":"default"}),
+        &mut events,
+    )
+    .await;
+    assert_eq!(learned["memory"], json!([]));
+    assert!(learned["skills"].is_array());
     let token = std::fs::read(home.join("token")).unwrap();
     let mut duplicate = start(&home);
     assert!(!duplicate.wait().unwrap().success());
