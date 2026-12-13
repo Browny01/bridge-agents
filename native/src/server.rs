@@ -38,6 +38,32 @@ pub fn load_or_create_token(home: &Path) -> Result<String> {
 }
 
 pub async fn serve(engine: Arc<Engine>) -> Result<()> {
+    let listener = bind(&engine.config.listen).await?;
+    serve_bound(engine, listener, false).await
+}
+
+pub async fn bind(listen: &str) -> Result<TcpListener> {
+    // A quick restart can find the port briefly unavailable; retry for a few seconds.
+    let mut attempt = 0;
+    let listener = loop {
+        match TcpListener::bind(listen).await {
+            Ok(l) => break l,
+            Err(e) if attempt < 40 => {
+                attempt += 1;
+                if attempt == 1 {
+                    eprintln!("waiting for {} ({e})", listen);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            Err(e) => return Err(e).with_context(|| format!("listen on {}", listen)),
+        }
+    };
+    Ok(listener)
+}
+
+pub async fn serve_bound(engine: Arc<Engine>, listener: TcpListener, sidecar: bool) -> Result<()> {
+    let addr = listener.local_addr()?;
+    crate::gate::set_runtime_port(addr.port());
     let token = load_or_create_token(&engine.config.home)?;
     let link =
         crate::agent_link::AgentLink::open(&engine.config.home, engine.config.agent_link.clone())?;
@@ -46,25 +72,12 @@ pub async fn serve(engine: Arc<Engine>) -> Result<()> {
         Ok(None) => {}
         Err(e) => eprintln!("Agent Link is off: {e:#}"),
     }
-    // A quick restart can find the port briefly unavailable; retry for a few seconds.
-    let mut attempt = 0;
-    let listener = loop {
-        match TcpListener::bind(&engine.config.listen).await {
-            Ok(l) => break l,
-            Err(e) if attempt < 40 => {
-                attempt += 1;
-                if attempt == 1 {
-                    eprintln!("waiting for {} ({e})", engine.config.listen);
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            }
-            Err(e) => return Err(e).with_context(|| format!("listen on {}", engine.config.listen)),
-        }
-    };
-    if let Ok(addr) = listener.local_addr() {
-        crate::gate::set_runtime_port(addr.port());
+    if sidecar {
+        use std::io::Write;
+        println!("READY {addr}");
+        std::io::stdout().flush()?;
     }
-    eprintln!("bridge-native listening on ws://{}", engine.config.listen);
+    eprintln!("bridge-native listening on ws://{addr}");
     if !loopback_listen(&engine.config.listen) {
         eprintln!(
             "warning: {} is not a loopback address. This server speaks plain ws://, so the token and \
@@ -946,6 +959,7 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
             "seq": j.last_seq()?,
             "journal": j.id()?,
             "providers": engine.config.providers.iter().map(|p| json!({"id": p.id, "kind": format!("{:?}", p.kind).to_lowercase(), "models": p.models.iter().map(|m| &m.id).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+            "memoryHistory": engine.memory.history_available,
             "sandbox": crate::sandbox::support(),
             "desktop": crate::desktop::support(),
             // Commands this runtime reads from a message (Bridge's slash menu lists them).
@@ -1074,6 +1088,7 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
             json!({
                 "profile": profile,
                 "profileTokens": crate::context::tokens(&profile),
+                "memoryHistory": m.history_available,
                 "profileLimit": crate::memory::PROFILE_TOKENS,
                 "persona": engine.agent(agent)?.persona,
                 "beliefs": m.list(agent),

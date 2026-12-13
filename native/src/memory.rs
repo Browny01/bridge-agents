@@ -47,6 +47,7 @@ pub struct Memory {
     root: PathBuf,
     index: Mutex<Connection>,
     git_lock: Mutex<()>,
+    pub history_available: bool,
 }
 
 /// File-name form of a subject: lowercase words joined by dashes.
@@ -283,21 +284,38 @@ impl Memory {
         index.execute_batch(
             "CREATE VIRTUAL TABLE beliefs USING fts5(scope UNINDEXED, slug UNINDEXED, subject, text, tokenize = 'porter unicode61');",
         )?;
-        let m = Memory {
+        let mut m = Memory {
             root,
             index: Mutex::new(index),
             git_lock: Mutex::new(()),
+            history_available: false,
         };
-        if !m.root.join(".git").exists() {
-            m.git(&["init", "-q"])?;
+        let fresh = !m.root.join(".git").exists();
+        if fresh {
             if !m.root.join("user.md").exists() {
                 std::fs::write(m.root.join("user.md"), "")?;
             }
-            std::fs::write(
-                m.root.join("README.md"),
-                "# Bridge Native memory\n\nEvery change here is a commit. `user.md` is shared by all agents; `shared/` holds beliefs every agent can recall; `agents/<id>/` holds each agent's persona and private beliefs. Edit by hand or from Bridge (Settings → Memory).\n",
-            )?;
-            m.commit("Start memory")?;
+            if !m.root.join("README.md").exists() {
+                std::fs::write(
+                    m.root.join("README.md"),
+                    "# Bridge Native memory\n\nWith Git available, changes here are committed. `user.md` is shared by all agents; `shared/` holds beliefs every agent can recall; `agents/<id>/` holds each agent's persona and private beliefs. Edit by hand or from Bridge (Settings → Memory).\n",
+                )?;
+            }
+        }
+        // A missing Git (including the macOS developer tools stub) must not block file memory.
+        m.history_available = if fresh {
+            m.git(&["init", "-q"]).is_ok()
+        } else {
+            m.git(&["rev-parse", "--git-dir"]).is_ok()
+        };
+        if m.history_available
+            && (fresh || m.git(&["rev-parse", "--verify", "HEAD"]).is_err())
+            && m.commit("Start memory").is_err()
+        {
+            m.history_available = false;
+        }
+        if !m.history_available {
+            eprintln!("Memory history unavailable. Install Git and restart Bridge Native.");
         }
         m.reindex()?;
         Ok(m)
@@ -308,6 +326,9 @@ impl Memory {
     }
 
     fn git(&self, args: &[&str]) -> Result<String> {
+        if !self.history_available && !matches!(args.first(), Some(&"init" | &"rev-parse")) {
+            bail!("Memory history unavailable. Install Git and restart Bridge Native.");
+        }
         let out = Command::new("git")
             .arg("-C")
             .arg(&self.root)
@@ -334,6 +355,9 @@ impl Memory {
     /// Commits everything that changed. Returns false when nothing did.
     pub fn commit(&self, message: &str) -> Result<bool> {
         let _g = self.git_lock.lock().unwrap();
+        if !self.history_available {
+            return Ok(false);
+        }
         self.git(&["add", "-A"])?;
         if self.git(&["status", "--porcelain"])?.trim().is_empty() {
             return Ok(false);

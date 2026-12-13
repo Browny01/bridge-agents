@@ -72,10 +72,59 @@ async fn run(mut args: Vec<String>) -> Result<()> {
         println!("bridge {} (Bridge Native)", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
-    let config = Config::load(&Config::home_dir(home.as_deref()))?;
+    let home = Config::home_dir(home.as_deref());
+    let sidecar = cmd == "__sidecar";
+    // Lock before even initializing runtime.toml. A losing launcher must never run recovery.
+    let _service_lock = if sidecar || cmd == "serve" {
+        std::fs::create_dir_all(&home)?;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(home.join("service.lock"))?;
+        if let Err(err) = lock.try_lock() {
+            if sidecar && matches!(err, std::fs::TryLockError::WouldBlock) {
+                println!("BUSY");
+            }
+            bail!("cannot lock Bridge Native home: {err}");
+        }
+        let _ = std::fs::remove_file(home.join("service.addr"));
+        Some(lock)
+    } else {
+        None
+    };
+    let mut config = Config::load(&home)?;
     bridge_native::service::load_env(&config.home)?;
     match cmd.as_str() {
-        "serve" => {
+        "serve" | "__sidecar" => {
+            let listener = if sidecar {
+                let port: u16 = args.get(1).context("missing port")?.parse()?;
+                match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+                    // Another process may have taken the configured port since discovery.
+                    Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                        tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?
+                    }
+                    other => other?,
+                }
+            } else {
+                server::bind(&config.listen).await?
+            };
+            let addr = listener.local_addr()?;
+            bridge_native::gate::set_runtime_port(addr.port());
+            config.listen = addr.to_string();
+            let discovery = home.join("service.addr");
+            bridge_native::files::write_private(&discovery, config.listen.as_bytes())?;
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            if sidecar {
+                std::thread::spawn(move || {
+                    // No data travels over stdin. EOF also covers parent SIGKILL.
+                    let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+                    let _ = tx.send(());
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    // Bound shutdown even when engine initialization or a browser hangs.
+                    terminate_group();
+                    std::process::exit(0);
+                });
+            }
             let engine = Engine::open(config)?;
             engine.spawn_scheduler();
             engine.browsers.spawn_reaper();
@@ -84,7 +133,23 @@ async fn run(mut args: Vec<String>) -> Result<()> {
             if resumed > 0 {
                 eprintln!("resumed {resumed} interrupted turn(s)");
             }
-            server::serve(engine).await
+            let result = tokio::select! {
+                result = server::serve_bound(engine.clone(), listener, sidecar) => result,
+                _ = rx, if sidecar => {
+                    for row in engine.desktops.list() {
+                        if let Some(id) = row["agent"].as_str() { let _ = engine.desktops.stop(id,true); }
+                    }
+                    for row in engine.browsers.status().await {
+                        if let Some(id) = row["agent"].as_str() { engine.browsers.close(id).await; }
+                    }
+                    Ok(())
+                }
+            };
+            let _ = std::fs::remove_file(discovery);
+            if sidecar {
+                terminate_group();
+            }
+            result
         }
         "token" => {
             println!("{}", server::load_or_create_token(&config.home)?);
@@ -612,4 +677,14 @@ async fn chat(config: Config, args: &[String]) -> Result<()> {
         u["cost"].as_f64().unwrap_or(0.0)
     );
     Ok(())
+}
+
+fn terminate_group() {
+    // Only a desktop-launched group leader may signal its own group.
+    #[cfg(unix)]
+    unsafe {
+        if libc::getpgrp() == libc::getpid() {
+            libc::kill(0, libc::SIGTERM);
+        }
+    }
 }
