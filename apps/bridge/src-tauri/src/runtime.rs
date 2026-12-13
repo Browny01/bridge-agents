@@ -490,14 +490,34 @@ mod tests {
         .await
         .unwrap();
         let endpoint = manager.discovered().unwrap();
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .open(dir.path().join("service.lock"))
+            .unwrap();
+        assert!(matches!(
+            lock.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
         parent.kill().await.unwrap();
         timeout(Duration::from_secs(5), async {
             while TcpStream::connect(endpoint).await.is_ok() {
                 sleep(Duration::from_millis(50)).await;
             }
+            // The listener can close before the watchdog releases the home lock.
+            // Verify both parts of shutdown before starting the next owner.
+            loop {
+                match lock.try_lock() {
+                    Ok(()) => break,
+                    Err(std::fs::TryLockError::WouldBlock) => {
+                        sleep(Duration::from_millis(20)).await
+                    }
+                    Err(e) => panic!("checking Native service lock: {e}"),
+                }
+            }
         })
         .await
-        .unwrap();
+        .expect("orphaned runtime retained its listener or service lock");
+        drop(lock);
         manager.connect().await.unwrap();
         manager.shutdown().await;
     }
