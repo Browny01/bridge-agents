@@ -6,7 +6,7 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     process::Stdio,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -22,6 +22,10 @@ use tokio_tungstenite::{
 use url::Url;
 
 const START: Duration = Duration::from_secs(20);
+// The sidecar watchdog hard-exits 2s after its desktop disappears.
+const RELEASE: Duration = Duration::from_secs(6);
+const TIMED_OUT: &str = "Bridge Native startup timed out. Check runtime.toml and retry.";
+const DYING: &str = "The previous Bridge Native is still shutting down. Retry in a moment.";
 const AUTH: &str = "Bridge Native refused authentication. Check the token in your Native home and restart the service.";
 const MANUAL: &str = "Start Bridge Native with `bridge serve` on this computer, then retry.";
 
@@ -112,6 +116,44 @@ fn configured(home: &Path) -> Result<SocketAddr, String> {
         Err(_) => return Err("Cannot read runtime.toml. Check its permissions.".into()),
     };
     loopback(config.as_deref().unwrap_or("127.0.0.1:9150"))
+}
+
+/// A sidecar records the desktop that launched it in the home lock. Once that desktop is
+/// gone, the service is shutting down even if it still answers, so it must not be reused.
+/// `serve` and a released lock leave no live owner to compare against.
+fn orphaned(home: &Path) -> bool {
+    #[cfg(unix)]
+    if let Ok(text) = std::fs::read_to_string(home.join("service.lock")) {
+        if let Ok(pid) = text.trim().parse::<i32>() {
+            return pid > 0
+                && unsafe { libc::kill(pid, 0) } == -1
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = home;
+    false
+}
+
+/// Whether no process holds the per-home service lock any more.
+fn released(home: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(home.join("service.lock")) else {
+        return true;
+    };
+    !matches!(
+        file.try_lock_shared(),
+        Err(std::fs::TryLockError::WouldBlock)
+    )
+}
+
+enum Started {
+    Owned(SocketAddr, (Url, String)),
+    Busy,
+}
+
+enum Holder {
+    Serving(SocketAddr),
+    Released,
 }
 
 #[derive(PartialEq)]
@@ -253,7 +295,7 @@ impl Manager {
             }
             checked.push(addr);
             match probe(addr).await {
-                Probe::Native => {
+                Probe::Native if !orphaned(&self.home) => {
                     let result = verify(&self.home, addr).await?;
                     state.endpoint = Some(addr);
                     return Ok(result);
@@ -263,26 +305,62 @@ impl Manager {
             }
         }
         state.endpoint = None;
-        let (child, stdout) = self.launch(port)?;
-        let result = timeout(startup, self.ready(stdout))
-            .await
-            .unwrap_or_else(|_| {
-                Err("Bridge Native startup timed out. Check runtime.toml and retry.".into())
-            });
-        match result {
-            Ok((addr, connection, owned)) => {
-                state.endpoint = Some(addr);
-                if owned {
+        let deadline = Instant::now() + startup;
+        loop {
+            let (child, stdout) = self.launch(port)?;
+            let left = deadline.saturating_duration_since(Instant::now());
+            let started = timeout(left, self.ready(stdout))
+                .await
+                .unwrap_or_else(|_| Err(TIMED_OUT.into()));
+            let holder = match started {
+                Ok(Started::Owned(addr, connection)) => {
+                    state.endpoint = Some(addr);
                     state.owned = Some(child);
-                } else {
-                    child.shutdown().await;
+                    return Ok(connection);
                 }
-                Ok(connection)
+                Ok(Started::Busy) => {
+                    // The losing child exits on its own after reporting BUSY.
+                    child.shutdown().await;
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    timeout(left, self.holder())
+                        .await
+                        .unwrap_or_else(|_| Err(TIMED_OUT.into()))?
+                }
+                Err(e) => {
+                    child.shutdown().await;
+                    return Err(e);
+                }
+            };
+            match holder {
+                Holder::Serving(addr) => {
+                    let connection = verify(&self.home, addr).await?;
+                    state.endpoint = Some(addr);
+                    return Ok(connection);
+                }
+                // A service in its shutdown window has exited. Start a fresh one.
+                Holder::Released => {}
             }
-            Err(e) => {
-                child.shutdown().await;
-                Err(e)
+        }
+    }
+
+    /// Another process holds the home lock. Reuse it once it serves and its desktop is
+    /// alive. A service whose desktop exited is shutting down: wait (bounded) for its lock.
+    async fn holder(&self) -> Result<Holder, String> {
+        let mut dying_since = None;
+        loop {
+            if released(&self.home) {
+                return Ok(Holder::Released);
             }
+            if orphaned(&self.home) {
+                if dying_since.get_or_insert_with(Instant::now).elapsed() > RELEASE {
+                    return Err(DYING.into());
+                }
+            } else if let Some(addr) = self.discovered() {
+                if probe(addr).await == Probe::Native && !orphaned(&self.home) {
+                    return Ok(Holder::Serving(addr));
+                }
+            }
+            sleep(Duration::from_millis(100)).await;
         }
     }
 
@@ -338,30 +416,17 @@ impl Manager {
         ))
     }
 
-    async fn ready(
-        &self,
-        stdout: tokio::process::ChildStdout,
-    ) -> Result<(SocketAddr, (Url, String), bool), String> {
+    async fn ready(&self, stdout: tokio::process::ChildStdout) -> Result<Started, String> {
         let error = "Bridge Native failed to start. Check runtime.toml and Native home permissions, then retry.";
         let line = read_readiness(stdout).await.map_err(|_| error)?;
-        let owned = line != "BUSY\n";
-        let addr = if owned {
-            let addr = loopback(line.strip_prefix("READY ").ok_or(error)?)?;
-            if addr.ip() != std::net::Ipv4Addr::LOCALHOST || probe(addr).await != Probe::Native {
-                return Err(error.into());
-            }
-            addr
-        } else {
-            loop {
-                if let Some(addr) = self.discovered() {
-                    if probe(addr).await == Probe::Native {
-                        break addr;
-                    }
-                }
-                sleep(Duration::from_millis(100)).await;
-            }
-        };
-        Ok((addr, verify(&self.home, addr).await?, owned))
+        if line == "BUSY\n" {
+            return Ok(Started::Busy);
+        }
+        let addr = loopback(line.strip_prefix("READY ").ok_or(error)?)?;
+        if addr.ip() != std::net::Ipv4Addr::LOCALHOST || probe(addr).await != Probe::Native {
+            return Err(error.into());
+        }
+        Ok(Started::Owned(addr, verify(&self.home, addr).await?))
     }
 }
 
@@ -489,7 +554,6 @@ mod tests {
         })
         .await
         .unwrap();
-        let endpoint = manager.discovered().unwrap();
         let lock = fs::OpenOptions::new()
             .write(true)
             .open(dir.path().join("service.lock"))
@@ -498,28 +562,73 @@ mod tests {
             lock.try_lock(),
             Err(std::fs::TryLockError::WouldBlock)
         ));
-        parent.kill().await.unwrap();
-        timeout(Duration::from_secs(5), async {
-            while TcpStream::connect(endpoint).await.is_ok() {
-                sleep(Duration::from_millis(50)).await;
-            }
-            // The listener can close before the watchdog releases the home lock.
-            // Verify both parts of shutdown before starting the next owner.
-            loop {
-                match lock.try_lock() {
-                    Ok(()) => break,
-                    Err(std::fs::TryLockError::WouldBlock) => {
-                        sleep(Duration::from_millis(20)).await
-                    }
-                    Err(e) => panic!("checking Native service lock: {e}"),
-                }
-            }
-        })
-        .await
-        .expect("orphaned runtime retained its listener or service lock");
         drop(lock);
+        parent.kill().await.unwrap();
+        // Relaunch at once, while the orphan may still hold its lock and listener.
         manager.connect().await.unwrap();
+        // Owning a child means it took the exclusive lock, so the orphan has exited.
+        assert!(manager.state.lock().await.owned.is_some());
         manager.shutdown().await;
+    }
+
+    /// Holds the home lock like a sidecar whose desktop has exited, with a listener that
+    /// still answers like Native.
+    async fn dying_owner(home: &Path) -> (fs::File, SocketAddr) {
+        use std::io::Write;
+        fs::write(home.join("runtime.toml"), "listen='127.0.0.1:0'").unwrap();
+        let mut gone = std::process::Command::new("true").spawn().unwrap();
+        let pid = gone.id();
+        gone.wait().unwrap();
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(home.join("service.lock"))
+            .unwrap();
+        lock.try_lock().unwrap();
+        writeln!(&lock, "{pid}").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0; 2048];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream
+                    .write_all(b"HTTP/1.1 401 Unauthorized\r\n\r\nmissing or wrong token")
+                    .await;
+            }
+        });
+        fs::write(home.join("service.addr"), addr.to_string()).unwrap();
+        assert!(probe(addr).await == Probe::Native);
+        (lock, addr)
+    }
+
+    #[tokio::test]
+    async fn dying_owner_is_awaited_then_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(manager) = fixture(dir.path()) else {
+            return;
+        };
+        let (lock, stale) = dying_owner(dir.path()).await;
+        let (connected, ()) = tokio::join!(manager.connect(), async {
+            sleep(Duration::from_millis(700)).await;
+            drop(lock);
+        });
+        assert_ne!(connected.unwrap().0.port(), Some(stale.port()));
+        assert!(manager.state.lock().await.owned.is_some());
+        manager.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn dying_owner_wait_is_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(manager) = fixture(dir.path()) else {
+            return;
+        };
+        let (_lock, _) = dying_owner(dir.path()).await;
+        let started = Instant::now();
+        assert_eq!(manager.connect().await.unwrap_err(), DYING);
+        assert!(started.elapsed() < START);
+        assert!(manager.state.lock().await.owned.is_none());
     }
 
     #[tokio::test]

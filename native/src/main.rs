@@ -77,7 +77,13 @@ async fn run(mut args: Vec<String>) -> Result<()> {
     // Lock before even initializing runtime.toml. A losing launcher must never run recovery.
     let _service_lock = if sidecar || cmd == "serve" {
         std::fs::create_dir_all(&home)?;
-        let lock = std::fs::OpenOptions::new()
+        let mut options = std::fs::OpenOptions::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let lock = options
             .create(true)
             .append(true)
             .open(home.join("service.lock"))?;
@@ -88,6 +94,13 @@ async fn run(mut args: Vec<String>) -> Result<()> {
             bail!("cannot lock Bridge Native home: {err}");
         }
         let _ = std::fs::remove_file(home.join("service.addr"));
+        // Keep the lock inode stable. A new desktop can detect a dead parent even
+        // before the watchdog thread has had a chance to process EOF.
+        lock.set_len(0)?;
+        #[cfg(unix)]
+        if sidecar {
+            writeln!(&lock, "{}", unsafe { libc::getppid() })?;
+        }
         Some(lock)
     } else {
         None
@@ -115,9 +128,12 @@ async fn run(mut args: Vec<String>) -> Result<()> {
             bridge_native::files::write_private(&discovery, config.listen.as_bytes())?;
             let (tx, rx) = tokio::sync::oneshot::channel();
             if sidecar {
+                let advertised = discovery.clone();
                 std::thread::spawn(move || {
                     // No data travels over stdin. EOF also covers parent SIGKILL.
                     let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+                    // Withdraw discovery before cleanup, even if the async runtime is busy.
+                    let _ = std::fs::remove_file(advertised);
                     let _ = tx.send(());
                     std::thread::sleep(std::time::Duration::from_secs(2));
                     // Bound shutdown even when engine initialization or a browser hangs.
@@ -133,20 +149,24 @@ async fn run(mut args: Vec<String>) -> Result<()> {
             if resumed > 0 {
                 eprintln!("resumed {resumed} interrupted turn(s)");
             }
+            // Drop the serving future (and listener) before any potentially slow cleanup.
             let result = tokio::select! {
+                biased;
+                _ = rx, if sidecar => Ok(()),
                 result = server::serve_bound(engine.clone(), listener, sidecar) => result,
-                _ = rx, if sidecar => {
-                    for row in engine.desktops.list() {
-                        if let Some(id) = row["agent"].as_str() { let _ = engine.desktops.stop(id,true); }
-                    }
-                    for row in engine.browsers.status().await {
-                        if let Some(id) = row["agent"].as_str() { engine.browsers.close(id).await; }
-                    }
-                    Ok(())
-                }
             };
             let _ = std::fs::remove_file(discovery);
             if sidecar {
+                for row in engine.desktops.list() {
+                    if let Some(id) = row["agent"].as_str() {
+                        let _ = engine.desktops.stop(id, true);
+                    }
+                }
+                for row in engine.browsers.status().await {
+                    if let Some(id) = row["agent"].as_str() {
+                        engine.browsers.close(id).await;
+                    }
+                }
                 terminate_group();
             }
             result
