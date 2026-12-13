@@ -16,6 +16,7 @@ use tokio_tungstenite::{
 use url::Url;
 
 mod acp;
+mod runtime;
 
 #[derive(Default)]
 struct Transport {
@@ -461,45 +462,19 @@ fn runtime_home() -> std::path::PathBuf {
         .unwrap_or_default()
 }
 
-/// Finds the Bridge Native service on this computer: its loopback address and pairing token.
-fn local_runtime() -> Result<(Url, String), String> {
-    let home = runtime_home();
-    let token = std::fs::read_to_string(home.join("token"))
-        .map_err(|_| "Bridge Native is not set up on this computer. Start it with `bridge serve`.")?
-        .trim()
-        .to_string();
-    let config = std::fs::read_to_string(home.join("runtime.toml")).unwrap_or_default();
-    let listen = config
-        .lines()
-        .find_map(|line| {
-            line.trim()
-                .strip_prefix("listen")
-                .and_then(|rest| rest.trim_start().strip_prefix('='))
-                .map(|v| v.trim().trim_matches('"').to_string())
-        })
-        .unwrap_or_else(|| "127.0.0.1:9150".into());
-    let url = Url::parse(&format!("ws://{listen}/"))
-        .map_err(|_| "Invalid Bridge Native listen address")?;
-    if !matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")) {
-        return Err("Local Bridge Native must listen on a loopback address".into());
-    }
-    Ok((url, token))
-}
-
 fn runtime_credential(origin: &str) -> Result<keyring::Entry, String> {
     secure_entry("org.orbit.agent.native", origin)
 }
 
 #[tauri::command]
 async fn open_runtime(
+    manager: State<'_, runtime::Manager>,
     options: GatewayOptions,
     events: Channel<WireEvent>,
     state: State<'_, Transport>,
 ) -> Result<u32, String> {
     let (url, token, origin) = if options.local {
-        let (url, token) = tauri::async_runtime::spawn_blocking(local_runtime)
-            .await
-            .map_err(|_| "Local discovery failed")??;
+        let (url, token) = manager.connect().await?;
         // The HTTP origin, which the screen viewer (open_display) connects to.
         let mut http = url.clone();
         http.set_scheme("http").map_err(|_| "Invalid scheme")?;
@@ -1328,6 +1303,7 @@ pub fn run() {
     };
     let builder = builder
         .plugin(tauri_plugin_notification::init())
+        .manage(runtime::Manager::default())
         .manage(Transport::default())
         .manage(AgentRequests::default());
     #[cfg(desktop)]
@@ -1338,6 +1314,7 @@ pub fn run() {
             acp::acp_send,
             acp::acp_close,
             open_gateway,
+            runtime::prepare_local_runtime,
             open_runtime,
             forget_runtime_credential,
             gateway_http,
@@ -1362,6 +1339,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = _event {
                 use tauri::Manager;
                 _app.state::<acp::AcpProcesses>().clear();
+                tauri::async_runtime::block_on(_app.state::<runtime::Manager>().shutdown());
             }
         });
 }
