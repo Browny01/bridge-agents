@@ -4,6 +4,8 @@ Status: reconciled plan, 2026-12-09. Drafted by Claude Opus 5.5 (xhigh, plan mod
 
 **Honesty rule:** no claim that Native beats another platform until a live Arena run backs it. Mocked Arena runs replay reference answers and measure plumbing only.
 
+Plan mode, history search and per-step Undo are on `master` and unreleased (next release v0.3.1). The gap summary and appendices record the original assessment and proposals.
+
 ## 1. Gap summary (verified against master @6005055)
 
 Native already leads on: code cells as the action format, effect-gated safety with taint tracking and undo windows, OS sandbox on by default, shadow-git file undo, git-backed memory with provenance, tested learner skills, model-free routine watchers, the compute governor, budget-shared sub-agents with A2A, its own CDP browser and desktop control, and data-bound generative UI.
@@ -39,7 +41,7 @@ Full table with file references: Appendix A, section 1.
 
 Constraints: zero edits to `apps/` and `packages/ui`; new event kinds are ignored by today's client; no new RPC methods; all tests use the mock provider (no paid APIs); fixed prompt overhead stays within the existing test limit.
 
-Status: PR 1 merged. PR 2, 3 and 4 below ship together as one draft PR ("Native PR 2: plan mode, history search, parallel-children Undo fix"), at the owner's request. The P0.5 repro test failed on master (a git index-lock collision dropped one child's checkpoint, and a whole-workspace Undo erased the sibling's files), so the fix shipped.
+PR 1 merged. PRs 2–4 below were combined in [PR #6](https://github.com/Browny01/bridge-agents/pull/6).
 
 ### PR 2: plan mode (P0.4, redesigned per Codex #3)
 
@@ -51,7 +53,7 @@ FTS rows keyed by event sequence; resumable, idempotent backfill; index kept in 
 
 ### PR 4: checkpoint race (P0.5, per Codex #6)
 
-Repro test first: overlapping same-workspace writes, verify contents after Undo; then a shadow-repo lock and surfaced checkpoint failures, or drop the item.
+Parallel children share a lock on the shadow repository. Undo checks all recorded paths for conflicts before restoring only the selected step’s file versions. Checkpoint failures are visible on the step.
 
 ### PR 5+: hooks and fork/rewind (with the UI branch), background processes, narrowed/isolated children, tool prices, then P2 (reviewer model, ACP, trajectory export, remote sandboxes for Bridge Cloud, voice/images).
 

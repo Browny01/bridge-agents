@@ -6,7 +6,7 @@ This is where Bridge Native, Bridge's own agent runtime, stands today: what work
 
 **Legend:** ✅ works now, tested · 🚧 being built now · ⬜ not started
 
-Last updated 2026-12-08, during days 13 and 14 of 14.
+Last updated 2026-12-13. Plan mode, history search and per-step Undo are on `master` and unreleased. The next release is v0.3.1.
 
 ## Works now
 
@@ -44,7 +44,7 @@ Last updated 2026-12-08, during days 13 and 14 of 14.
   - Rules carry examples that are checked whenever the file loads, so a typo can't silently widen a rule.
   - Credential stores (`~/.ssh`, cloud keys, other agents' tokens) and the runtime's own files are always off limits.
 - ✅ **Outbox.** POST, PUT, DELETE and other sends wait 60 seconds so you can undo them before they leave your computer.
-- ✅ **Undo for file changes.** The workspace is checkpointed in a shadow git repository before each change; your own git history isn't touched.
+- ✅ **Undo for file changes.** Undo checks all recorded paths for conflicts before restoring only that step’s file versions. Other files changed by parallel sub-agents are preserved.
 - ✅ **Resilient model calls.** Rate limits, overload and dropped connections are retried with backoff; a stalled stream ends the turn instead of hanging it; steps reuse one warm connection.
 - ✅ **Prompt-injection defence.** Once a conversation has read web content, sends, secret use and memory writes need your approval, and shell commands lose network access.
 - ✅ **Sandboxed shell and Python.**
@@ -106,7 +106,7 @@ Last updated 2026-12-08, during days 13 and 14 of 14.
 - ✅ **Delete agents** made in Bridge, with their conversations and routines. Files in the agent's workspace stay on disk.
 - ✅ **Approval cards:** allow once, allow for this conversation, always allow (saved as a rule), or deny.
 - ✅ **Send cards** with a countdown, **Send now** and **Undo**.
-- ✅ **Undo file changes** under every step that changed files.
+- ✅ **Undo file changes** for checkpointed `fs.write` and `fs.edit` steps.
 - ✅ **Skills & tools and MCP servers screens** (Settings) work with Bridge Native: turn skills on or off; add, remove, turn on or off, re-key and test MCP servers.
 - ✅ **Routines & tasks screen:**
   - write "When" in plain English, with a live preview of the next runs
@@ -136,7 +136,7 @@ These deepen the version-1 features. Each is measured before and after with the 
 - Live viewing and accessibility trees on macOS without Cua Driver; Windows desktops.
 - Value-level taint tracking (so private data can't leave in a web address after a page is read), DNS-rebinding protection for the managed browser, and a Windows sandbox.
 - A marker in Bridge where the agent's view starts (summaries of left-out turns shipped).
-- The rest of the [upgrade plan](docs/native/upgrade-plan.md): plan mode, search across past conversations, hooks, background processes, fork and rewind.
+- The rest of the [upgrade plan](docs/native/upgrade-plan.md): hooks, background processes, fork and rewind.
 - A personal replay suite for the learner.
 - MCP and ACP server endpoints; Claude Code, Codex and Gemini CLI as contractors.
 - Push notifications with approve and deny buttons on iPhone.

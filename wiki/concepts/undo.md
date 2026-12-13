@@ -4,9 +4,13 @@ description: How to take back file changes an agent made.
 
 # Undo
 
-Before a Bridge Native step changes anything, the runtime checkpoints the workspace in a **shadow git repository** under `~/.bridge-native/snapshots/`. Your own git history is not touched.
+**Unreleased on `master` (next release v0.3.1).** In v0.3.0, Undo restores a workspace checkpoint. On `master`, **Undo file changes** restores only the files recorded for that step. Undoing one parallel sub-agent’s edits leaves its sibling’s changes to other files intact.
 
-Bridge shows **Undo file changes** under any step that changed files. Choosing it restores the workspace to the checkpoint taken before that step.
+Bridge Native records the before and after versions for checkpointed `fs.write` and `fs.edit` steps in a shadow Git repository under `~/.bridge-native/snapshots/`. Your own Git history is untouched.
+
+Undo checks every recorded path before restoring any file. If a file has changed since the step, Undo reports a conflict and leaves all files alone. Otherwise it restores previous versions and removes files created by the step.
+
+Shell commands, Python and browser downloads can change untracked paths, so those steps report why Undo is unavailable. Older checkpoints without file versions cannot be restored by the new runtime.
 
 ## Other kinds of undo
 

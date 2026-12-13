@@ -6,6 +6,10 @@ description: What changed in each Bridge release.
 
 Release downloads and full notes are on the [GitHub releases page](https://github.com/Browny01/bridge-agents/releases). Both releases are unsigned, pre-1.0 builds.
 
+## Unreleased (next: v0.3.1)
+
+Bridge Native on `master` adds [plan mode and task lists](native/slash-commands.md#plan-and-approve-a-task), [history search](native/cli.md) and [per-step Undo](concepts/undo.md) that preserves unrelated edits by parallel sub-agents.
+
 ## v0.3.0
 
 New agent platforms:
