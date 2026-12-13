@@ -858,7 +858,12 @@ async fn sidecar_without_git_keeps_memory_and_recovers_history() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("native");
     let workspace = dir.path().join("work");
-    setup(&home, &workspace, 0, json!([{"text":"Available offline."}]));
+    setup(
+        &home,
+        &workspace,
+        0,
+        json!([{"code":"fs.write('offline.txt','saved'); print(fs.read('offline.txt'))"},{"text":"Available offline."}]),
+    );
     let mut child = Command::new(env!("CARGO_BIN_EXE_bridge"))
         .arg("--home")
         .arg(&home)
@@ -917,7 +922,17 @@ async fn sidecar_without_git_keeps_memory_and_recovers_history() {
         &mut events,
     )
     .await;
-    let reply = wait_event(&mut ws, &mut events, |e| e["kind"] == "assistant.message").await;
+    let result = wait_event(&mut ws, &mut events, |e| e["kind"] == "cell.result").await;
+    assert_eq!(result["data"]["content"], "saved");
+    assert!(result["data"]["undoError"].is_string());
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("offline.txt")).unwrap(),
+        "saved"
+    );
+    let reply = wait_event(&mut ws, &mut events, |e| {
+        e["kind"] == "assistant.message" && e["data"]["text"] == "Available offline."
+    })
+    .await;
     assert_eq!(reply["data"]["text"], "Available offline.");
     for (file, mode) in [("", 0o700), ("token", 0o600), ("service.addr", 0o600)] {
         assert_eq!(

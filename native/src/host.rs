@@ -195,7 +195,7 @@ pub fn unattended_client(
 /// without asking: never to the runtime itself, to a denied address, or from a public address
 /// to this computer or network. With `follow` false, redirects come back as they are (for
 /// requests that carry secrets, which go only to the hosts they're for).
-fn http_client(gk: &Gatekeeper, follow: bool) -> reqwest::blocking::Client {
+fn http_client(gk: &Gatekeeper, follow: bool) -> Result<reqwest::blocking::Client> {
     let redirects = if follow {
         guarded_redirects(&gk.home, &gk.agent)
     } else {
@@ -207,7 +207,7 @@ fn http_client(gk: &Gatekeeper, follow: bool) -> reqwest::blocking::Client {
         .redirect(redirects)
         .dns_resolver(Arc::new(GuardedDns(gk.local_names.clone())))
         .build()
-        .expect("http client")
+        .context("Cannot initialize HTTP. Check the system CA certificates")
 }
 
 impl Gatekeeper {
@@ -405,7 +405,7 @@ pub struct CellHost {
     /// Generative UI this cell showed with `ui.show` ({id, spec}).
     pub ui: RefCell<Vec<Value>>,
     vault: RefCell<Option<Vault>>,
-    http: reqwest::blocking::Client,
+    http: std::cell::OnceCell<Result<reqwest::blocking::Client>>,
 }
 
 /// Read on demand with help("browser"), so the prompt stays small.
@@ -506,7 +506,6 @@ impl CellHost {
             plan_only: fx.plan_only,
             local_names: Default::default(),
         };
-        let http = http_client(&gk, true);
         CellHost {
             journal,
             session,
@@ -520,8 +519,16 @@ impl CellHost {
             files: RefCell::new(Vec::new()),
             ui: RefCell::new(Vec::new()),
             vault: RefCell::new(None),
-            http,
+            http: Default::default(),
         }
+    }
+
+    // Local cells must work even when a minimal installation has no TLS trust store.
+    fn http(&self) -> Result<&reqwest::blocking::Client> {
+        self.http
+            .get_or_init(|| http_client(&self.gk, true))
+            .as_ref()
+            .map_err(|e| anyhow!("{e:#}"))
     }
 
     fn taint(&self, source: &str) -> Result<()> {
@@ -716,10 +723,10 @@ impl CellHost {
         // Secrets go only to the host they're for, so a redirect elsewhere isn't followed.
         let pinned;
         let http = if carries_secrets {
-            pinned = http_client(&self.gk, false);
+            pinned = http_client(&self.gk, false)?;
             &pinned
         } else {
-            &self.http
+            self.http()?
         };
         let mut req = http.request(reqwest::Method::from_bytes(method.as_bytes())?, url.clone());
         for (k, v) in headers {
@@ -2240,7 +2247,7 @@ impl CellHost {
             .ok_or_else(|| anyhow!("no selector `{selector}`; add one under [[browser.selectors]] or [[desktop.selectors]] in runtime.toml"))?;
         if let Some(url) = &cfg.url {
             let r = self
-                .http
+                .http()?
                 .post(url)
                 .json(request)
                 .send()?
@@ -2701,7 +2708,7 @@ impl CellHost {
                 let url = self.gate.url(&s(0)?)?;
                 self.authorize(Effect::Fetch, url.as_str(), "Fetch a web page")?;
                 self.taint(url.as_str())?;
-                let resp = self.http.get(url.clone()).send()?;
+                let resp = self.http()?.get(url.clone()).send()?;
                 let status = resp.status().as_u16();
                 let final_url = resp.url().to_string();
                 let ctype = resp
@@ -2732,7 +2739,7 @@ impl CellHost {
                     "https://html.duckduckgo.com/html/",
                     &[("q", q.as_str())],
                 )?;
-                let body = self.http.get(url).send()?.text()?;
+                let body = self.http()?.get(url).send()?.text()?;
                 Ok(json!(parse_ddg(&body)))
             }
             "web.request" => self.request(a.first().cloned().unwrap_or(Value::Null)),
