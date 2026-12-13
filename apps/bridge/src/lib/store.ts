@@ -27,7 +27,7 @@ import {
 import { acpTransport } from './acp-transport';
 import { agentHttp } from './agent-http';
 import { deviceSessionStore, forgetDeviceSessions } from './session-store';
-import { NativeGateway, nativeAvailable, openRuntimeSocket } from './native';
+import { NativeGateway, nativeAvailable, openRuntimeSocket, prepareLocalRuntime } from './native';
 import { applyEvent, type Conversation } from './conversation';
 const workspaceKey = 'bridge.workspace.v1';
 function savedWorkspace(): {
@@ -124,6 +124,9 @@ interface BridgeState {
     remember?: boolean,
     recovering?: boolean,
   ) => Promise<void>;
+  runtimeStatus?: 'manual' | 'included' | 'starting' | 'ready' | 'failed';
+  runtimeError?: string;
+  prepareNative: (start: boolean) => Promise<boolean>;
   restoreConnection: () => Promise<void>;
   disconnect: (id?: string) => void;
   remove: (id: string) => Promise<void>;
@@ -333,19 +336,38 @@ export const useBridge = create<BridgeState>((set, get) => ({
     localStorage.setItem('bridge.theme', theme);
     set({ theme });
   },
+  prepareNative: async (start) => {
+    if (start) set({ runtimeStatus: 'starting', runtimeError: undefined });
+    try {
+      const result = await prepareLocalRuntime(start);
+      set({ runtimeStatus: !result.bundled ? 'manual' : result.ready ? 'ready' : 'included' });
+      return true;
+    } catch (error) {
+      set({
+        runtimeStatus: 'failed',
+        runtimeError: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  },
   restoreConnection: async () => {
     if (!nativeAvailable || get().status !== 'disconnected') return;
     const saved = savedWorkspace();
-    if (saved.autoConnect === false) return;
     const paused = pausedConnections();
     const candidates = get().connections.filter((c) => !paused.has(c.id));
+    const start =
+      saved.autoConnect !== false &&
+      (get().connections.length === 0 ||
+        candidates.some((c) => c.provider === 'native' && c.local));
+    const prepared = await get().prepareNative(start);
+    if (saved.autoConnect === false || get().status !== 'disconnected') return;
     const config = candidates.find((c) => c.id === saved.connectionId) ?? candidates.at(-1);
-    if (!config) return;
+    if (!config || (!prepared && config.local && config.provider === 'native')) return;
     await get().connect(config, '', false, true);
     const generation = connectionGeneration;
     await Promise.all(
       candidates
-        .filter((c) => c.id !== config.id)
+        .filter((c) => c.id !== config.id && (prepared || !c.local || c.provider !== 'native'))
         .map(async (other) => {
           const entry = makeConnection(other, '', false);
           try {
@@ -363,6 +385,8 @@ export const useBridge = create<BridgeState>((set, get) => ({
           }
         }),
     );
+    // A failed remote Native connection must never change the selected host to local.
+    if (config.provider === 'native' && !config.local) return;
     if (generation === connectionGeneration && get().status === 'error') {
       const next = candidates.find((c) => background.has(c.id));
       if (next) await get().connect(next, '', false);

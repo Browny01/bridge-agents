@@ -1,11 +1,16 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   open: vi.fn(),
+  prepare: vi.fn(),
   instances: [] as Array<{ emit: (event: unknown) => void; resume: ReturnType<typeof vi.fn> }>,
   failure: '',
   latest: 'latest',
 }));
-vi.mock('./native', () => ({ nativeAvailable: true, NativeGateway: { open: mocks.open } }));
+vi.mock('./native', () => ({
+  nativeAvailable: true,
+  prepareLocalRuntime: mocks.prepare,
+  NativeGateway: { open: mocks.open },
+}));
 vi.mock('@bridge/hermes', () => ({
   HermesProvider: class {
     emit = (_event: unknown) => {
@@ -49,6 +54,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal('requestAnimationFrame', (fn: () => void) => setTimeout(fn, 16));
   vi.stubGlobal('cancelAnimationFrame', clearTimeout);
+  mocks.prepare.mockReset().mockResolvedValue({ bundled: true, ready: true });
   mocks.open.mockReset().mockResolvedValue({});
   mocks.instances = [];
   mocks.failure = '';
@@ -258,4 +264,31 @@ it('keeps system alerts off for existing preferences and sends only generic text
       { body: 'Open Bridge to send it or undo.', tag: 'bridge-agent' },
     ],
   ]);
+});
+
+describe('local runtime preparation', () => {
+  it('starts on a fresh install without choosing a connection', async () => {
+    const { useBridge } = await import('./store');
+    await useBridge.getState().restoreConnection();
+    expect(mocks.prepare).toHaveBeenCalledWith(true);
+    expect(useBridge.getState().runtimeStatus).toBe('ready');
+    expect(useBridge.getState().status).toBe('disconnected');
+  });
+  it.each([
+    [true, false, true],
+    [true, true, false],
+    [false, false, false],
+  ])('local=%s paused=%s starts=%s', async (local, paused, start) => {
+    localStorage.setItem(
+      'bridge.connections.v1',
+      JSON.stringify([{ ...config, provider: 'native', local }]),
+    );
+    if (paused) localStorage.setItem('bridge.connections.paused.v1', '["local"]');
+    const { useBridge } = await import('./store');
+    const connect = vi.fn();
+    useBridge.setState({ connect });
+    await useBridge.getState().restoreConnection();
+    expect(mocks.prepare).toHaveBeenCalledWith(start);
+    expect(connect).toHaveBeenCalledTimes(paused ? 0 : 1);
+  });
 });

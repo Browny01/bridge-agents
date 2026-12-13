@@ -2,6 +2,10 @@ import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import type { ConnectionConfig, WireSocket } from '@bridge/core';
 type WireEvent = { kind: 'text'; data: string } | { kind: 'closed' } | ArrayBuffer;
 export const nativeAvailable = isTauri();
+export function prepareLocalRuntime(start: boolean) {
+  return invoke<{ bundled: boolean; ready: boolean }>('prepare_local_runtime', { start });
+}
+
 export class NativeGateway implements WireSocket {
   id = 0;
   private handler: ((text: string) => void) | null = null;

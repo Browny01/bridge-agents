@@ -21,7 +21,9 @@ Each file is also attached with the version in its name (for example `Bridge-0.3
 
 - **macOS: the app is unsigned and not notarized** (ad-hoc signature only). Open the DMG and drag Bridge to Applications. The first time, right-click Bridge in Applications, choose **Open**, then confirm. If macOS still refuses, open **System Settings → Privacy & Security** and choose **Open Anyway**.
 - **Linux:** install the `.deb` with `sudo apt install ./Bridge-linux-amd64.deb`, or make the AppImage executable (`chmod +x Bridge-linux-amd64.AppImage`) and run it. The packages are not signed.
-- **Not included:** Windows builds, iOS and Android apps, and the Bridge Native runtime binary (`bridge`), which you build from [`native/`](native/README.md).
+- **Bridge Native is included** in the macOS and Linux desktop packages. Choose **Connect** in Settings → Connections to use it. Bridge reuses a running local service or starts its bundled runtime and stops it when you quit. You can still [build the standalone `bridge` CLI from source](native/README.md).
+- Configure a provider before your first model request. The default agent uses OpenRouter. Set `OPENROUTER_API_KEY` in `~/.bridge-native/env` and restart Bridge or your standalone service. Git enables memory history and undo. File memory and search work without it.
+- Windows, iOS and Android builds are unavailable.
 - **No auto-update in these builds.** The updater is not configured in the unsigned release, so install a newer release over the old one. The signed update path is described in [Desktop updates](docs/desktop-updates.md).
 
 ## Agent platforms

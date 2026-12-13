@@ -45,3 +45,18 @@ test('local Native pairs, streams, accepts a steer and stops the current turn', 
   await expect(stop(page)).toHaveCount(0);
   expect(native.calls).toContainEqual({ method: 'turn.cancel', params: { session } });
 });
+
+test('bundled runtime startup failure offers a working retry', async ({ page }) => {
+  await connectNative(page, {}, 'retry');
+});
+test('development builds explain manual setup', async ({ page }) => {
+  await connectNative(page, {}, 'manual');
+});
+test('remote setup keeps the host address and pairing token fields', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('.welcome').getByRole('button', { name: 'Connect your first agent' }).click();
+  await page.getByRole('button', { name: 'Add Bridge Native' }).click();
+  const form = page.locator('form.connection-form');
+  await expect(form.getByText(/standalone host/)).toBeVisible();
+  await expect(form.getByLabel('Pairing token')).toBeVisible();
+});

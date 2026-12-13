@@ -47,8 +47,8 @@ export function AgentLinkSetup({ provider }: { provider: AgentLinkProvider }) {
       {status && !status.enabled && (
         <div className="notice" role="status">
           Agent Link is off in Bridge Native. Set <code>[agent_link] enabled = true</code> in
-          runtime.toml and restart <code>bridge serve</code>. Until then {provider.name} cannot
-          check in.
+          runtime.toml and restart Bridge or your standalone <code>bridge serve</code> process.
+          Until then {provider.name} cannot check in.
         </div>
       )}
       <p className="s-lead">
