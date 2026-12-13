@@ -29,7 +29,7 @@ Interface:
 * Accessibility fixes: chat links reach 4.5:1 contrast on every accent colour, focus moves into Settings on entry and back to the opener on exit, `Esc` closes Settings, and tool badges and the mobile settings focus are clearer.
 * Fixed a bug where saving one Bridge Native memory field could wipe text typed into the other.
 
-Still true in this release: the macOS build is not notarized, Linux packages are not signed, Windows and mobile are not included, and the auto-updater is off.
+Still true in this release: the macOS build is not notarized, Linux packages are not signed, Windows, mobile and the Bridge Native runtime binary are not included, and the auto-updater is off.
 
 ## v0.2.0
 

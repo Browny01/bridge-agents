@@ -19,7 +19,7 @@ Bridge is pre-release software. Do not use it with an untrusted agent host or hi
 
 * Remote credentials use the system credential store (macOS Keychain, Linux Secret Service, iOS Keychain, Android Keystore) when **Remember** is on. They are never synchronized by Bridge.
 * Local Hermes connections authenticate again each time through Hermes' control socket.
-* Non-Hermes HTTP goes through the scoped `agent_fetch` command. See [Platforms overview](../platforms/overview.md#how-non-hermes-traffic-is-handled).
+* On desktop, OpenAI-compatible, A2A and Agent Link owner requests use the scoped native command `agent_fetch`. See [Platforms overview](../platforms/overview.md#how-non-hermes-traffic-is-handled).
 * Remote agent hosts require TLS. Plain `ws://` connections show a warning.
 
 ## Bridge Native

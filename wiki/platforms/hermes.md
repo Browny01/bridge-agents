@@ -8,11 +8,11 @@ Hermes is the first backend Bridge was built for. Bridge is a client of Hermes' 
 
 ## Connect to a local Hermes
 
-Start Hermes through its normal documented gateway workflow. Then in Bridge choose **Connect your first agent → Connect local Hermes** (or **Settings → Connections → This computer → Local Hermes → Connect**). Bridge attaches to an already running default-home POSIX gateway using Hermes' same-user control socket and a one-use ticket. It never reads your provider API keys.
+Start Hermes through its normal documented gateway workflow. Then in Bridge choose **Connect your first agent → This computer → Local Hermes → Connect** (or **Settings → Connections → This computer → Local Hermes → Connect**). Bridge attaches to an already running default-home POSIX gateway using Hermes' same-user control socket and a one-use ticket. It never reads your provider API keys.
 
 ## Connect to a remote Hermes
 
-Choose **Add remote connection** and enter:
+Choose **Add an agent platform → Hermes Agent → Connect** and enter:
 
 * the gateway's HTTPS origin;
 * its session token;

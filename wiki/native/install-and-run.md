@@ -1,5 +1,5 @@
 ---
-description: Build or install the Bridge Native runtime, start it, and connect Bridge to it.
+description: Build the Bridge Native runtime, start it, and connect Bridge to it.
 ---
 
 # Install and run Bridge Native
@@ -7,29 +7,30 @@ description: Build or install the Bridge Native runtime, start it, and connect B
 Bridge Native is a separate program (`bridge`) from the desktop app. The desktop app connects to it over WebSocket on `127.0.0.1:9150`.
 
 {% hint style="info" %}
-The runtime binary was not part of the v0.2.0 desktop downloads. Check the assets on the [releases page](https://github.com/Browny01/bridge-agents/releases) for the version you are using. If a release does not include Bridge Native archives, build it from source as shown below.
+Neither [v0.3.0 nor v0.2.0](https://github.com/Browny01/bridge-agents/releases) includes the runtime or a separate runtime archive. To host it yourself, build it from source. If you already have access to a running service, skip to [Connect Bridge to it](#connect-bridge-to-it).
 {% endhint %}
 
-## Option 1: build from source
+## Build from source
 
-You need a recent stable Rust toolchain.
+You need a recent stable Rust toolchain and Cargo’s bin directory (usually `~/.cargo/bin`) on your PATH.
 
 ```sh
 git clone https://github.com/Browny01/bridge-agents.git
 cd bridge-agents/native
-cargo build --release
-./target/release/bridge version
+cargo install --path . --locked
+bridge version
 ```
 
-## Option 2: the Bridge Native binaries workflow
+## Workflow artifacts
 
-The repository's `native-release.yml` workflow builds `bridge-native-X.Y.Z-<target>.tar.gz` archives for Linux x86\_64 and arm64 and macOS Apple Silicon and Intel, with `.sha256` files and a `SHA256SUMS` file. To install one:
+The repository's `native-release.yml` workflow builds `bridge-native-X.Y.Z-<target>.tar.gz` archives for Linux x86\_64 and arm64 and macOS Apple Silicon and Intel, with `.sha256` files and a `SHA256SUMS` file. It uploads GitHub Actions artifacts only. Publishing a release requires a separate manual step. If you have the combined artifact, extract it and choose the archive for your target. For example, on Linux x86\_64:
 
 ```sh
 sha256sum --check SHA256SUMS
-tar xzf bridge-native-*.tar.gz
-install -m 755 bridge-native-*/bridge ~/.local/bin/bridge
-bridge --version
+tar xzf bridge-native-*-x86_64-unknown-linux-gnu.tar.gz
+mkdir -p ~/.local/bin
+install -m 755 bridge-native-*-x86_64-unknown-linux-gnu/bridge ~/.local/bin/bridge
+~/.local/bin/bridge --version
 ```
 
 * Linux binaries are built on Ubuntu 24.04 and need glibc 2.39 or newer.
@@ -40,7 +41,6 @@ bridge --version
 
 ```sh
 bridge service install       # run in the background at login (systemd or launchd)
-bridge chat "what is in my workspace?"
 bridge token                 # the pairing token for Bridge
 ```
 
@@ -48,7 +48,7 @@ Or run it in the foreground with `bridge serve`. On first start, `~/.bridge-nati
 
 ## Add a model
 
-Providers live in `runtime.toml`. API keys go in `~/.bridge-native/env` as `KEY=value` lines, and each provider names its key variable with `api_key_env`. Keys never go in `runtime.toml`.
+The generated `runtime.toml` already contains the OpenRouter example below. Edit those entries in place. API keys go in `~/.bridge-native/env` as `KEY=value` lines, and each provider names its key variable with `api_key_env`. Keys never go in `runtime.toml`.
 
 ```toml
 [[providers]]
@@ -65,11 +65,12 @@ model = "openrouter/openrouter/auto"
 
 For a ChatGPT subscription, run `bridge login chatgpt` and use a `responses` provider with `auth = "chatgpt"`. More provider examples are in [Configuration](configuration.md).
 
+Restart the service after changing the configuration, then test it with `bridge chat "what is in my workspace?"`.
+
 ## Connect Bridge to it
 
-1. Open Bridge → **Settings → Connections → This computer**, and choose **Connect** next to **Bridge Native**. The connection uses `http://127.0.0.1:9150`.
-2. Paste the pairing token from `bridge token` if Bridge asks for one.
-3. For another computer, put the service behind HTTPS (for example Tailscale Serve) and use that address.
+1. Open Bridge → **Settings → Connections → This computer**, and choose **Connect** next to **Bridge Native**. Bridge reads the local token and listen address (default `127.0.0.1:9150`) automatically.
+2. For a manual connection, choose **Add an agent platform → Bridge Native → Connect** and enter the address and pairing token from `bridge token`. For another computer, put the service behind HTTPS (for example Tailscale Serve).
 
 Make, edit and delete agents in Bridge (right panel → **Agent**), or list them under `[[agents]]` in `runtime.toml`. Agents from `runtime.toml` are re-created at start, so delete those in the file. Deleting an agent removes its conversations and routines. Its workspace folder stays on disk.
 

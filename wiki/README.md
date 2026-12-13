@@ -19,7 +19,7 @@ Bridge has two parts:
 
 ## What you can do with Bridge
 
-* **Chat with agents from many platforms.** Hermes Agent, Bridge Native, OpenClaw, Ollama, LM Studio, any OpenAI-compatible server, A2A agents and Muse Code. See [Platforms overview](platforms/overview.md).
+* **Chat with agents from many platforms.** Hermes Agent, Bridge Native, OpenClaw, Ollama, LM Studio, OpenAI-compatible servers, A2A agents and Muse Code. See [Platforms overview](platforms/overview.md).
 * **Reach always-on agents that have no public API.** Grok Bot, OpenAI Dots and the Muse app check in to Bridge through [Agent Link](platforms/agent-link.md).
 * **Stay in control.** Bridge Native checks every action against a policy file and asks you before anything risky. Changes to files can be undone. See [Permissions and approvals](concepts/permissions.md).
 * **Let agents help each other.** Connected agents can ask one another for help from an ordinary conversation. See [Agents working together](platforms/agents-working-together.md).

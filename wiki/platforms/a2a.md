@@ -1,5 +1,5 @@
 ---
-description: Connect any Agent2Agent (A2A) agent, and let others reach yours.
+description: Connect an Agent2Agent (A2A) server over JSON-RPC or HTTP+JSON, and let others reach yours.
 ---
 
 # A2A agents
@@ -14,7 +14,7 @@ Choose **A2A agent** under **Add an agent platform** and enter the agent's base 
 Bridge's A2A support is built from the published specification and tested against spec-conformant mocks. The v1.0 JSON-RPC method names came from a summarised page and are provisional. It has not yet been run against a third-party A2A server.
 {% endhint %}
 
-LangGraph agents are reachable today through A2A.
+To try a LangGraph agent, expose it through a supported A2A endpoint.
 
 ## Your Bridge Native agents as A2A agents
 

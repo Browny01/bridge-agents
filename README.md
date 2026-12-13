@@ -26,9 +26,9 @@ Each file is also attached with the version in its name (for example `Bridge-0.3
 
 ## Agent platforms
 
-Bridge connects to Bridge Native, Hermes, OpenClaw, Ollama, LM Studio and other OpenAI-compatible servers, A2A agents, and Muse Code (launched locally over the Agent Client Protocol, desktop only; sign in with `muse login`, Bridge stores no Muse key). Grok and Muse Spark models connect through the xAI API and Meta Model API presets with your own key, which is kept in the system keychain. These give you the models, not Grok Bot or the Muse app.
+Bridge connects to a separately running Bridge Native service and to Hermes. It also has adapters for OpenClaw, Ollama, LM Studio and other OpenAI-compatible servers, A2A agents, and Muse Code (launched locally over the Agent Client Protocol, desktop only; sign in with `muse login`, Bridge stores no Muse key). The xAI API and Meta Model API presets use your own key for Grok and Muse Spark. The desktop app saves the key in the system keychain when **Remember** is on. Live verification varies by adapter. See the [platform evidence table](docs/platforms.md#platforms-researched).
 
-Grok Bot, OpenAI Dots and Meta's Muse app have no public API, so they check in to Bridge instead, through **Agent Link**: a small MCP server inside Bridge Native at `127.0.0.1:9151/mcp`.
+**Agent Link** is an experimental MCP server inside Bridge Native at `127.0.0.1:9151/mcp`. It lets a compatible connector check in on behalf of Grok Bot, OpenAI Dots or Meta's Muse app.
 
 - Off by default. Turn it on with `[agent_link] enabled = true` in Bridge Native's `runtime.toml`.
 - It listens on loopback only. You publish it over public HTTPS with your own tunnel (for example Tailscale Funnel or Cloudflare Tunnel); Bridge never creates one.
@@ -56,12 +56,12 @@ npm ci
 npm run tauri -- dev
 ```
 
-Choose **Connect your first bot → Connect local Hermes** to attach to an already running default-home POSIX gateway. Bridge uses Hermes' same-user control socket and one-use native ticket; it never reads your provider API keys. Start Hermes through its normal documented gateway workflow first.
+Choose **Connect your first agent → This computer → Local Hermes → Connect** to attach to an already running default-home POSIX gateway. Bridge uses Hermes' same-user control socket and one-use native ticket; it never reads your provider API keys. Start Hermes through its normal documented gateway workflow first.
 
-For a remote or Windows-hosted connection, choose **Add remote connection**, enter the gateway's HTTPS origin and its session token, and optionally remember it in the OS credential store. Remote TLS, token mode, reverse proxy WebSocket upgrades, and host access policy must already be configured. SSO-only hosts, Windows local discovery, custom Hermes homes, and multiplexed local sibling profiles need further work. A loopback SSH tunnel may use HTTP.
+For a remote or Windows-hosted connection, choose **Add an agent platform → Hermes Agent → Connect**, enter the gateway's HTTPS origin and its session token, and optionally remember it in the OS credential store. Remote TLS, token mode, reverse proxy WebSocket upgrades, and host access policy must already be configured. SSO-only hosts, Windows local discovery, custom Hermes homes, and multiplexed local sibling profiles need further work. A loopback SSH tunnel may use HTTP.
 
 ```sh
-npm run dev             # disconnected browser preview at http://127.0.0.1:1420
+npm run dev             # browser preview without native integrations at http://127.0.0.1:1420
 npm run check           # TypeScript, ESLint, unit tests, frontend production build
 npm run test:ui         # Chromium desktop + mobile viewport interaction tests
 npm run tauri -- build # native build and unsigned platform bundles

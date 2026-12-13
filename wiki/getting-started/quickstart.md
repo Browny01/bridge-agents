@@ -13,7 +13,7 @@ Download the latest release from the [GitHub releases page](https://github.com/B
 | Linux x86\_64, Debian or Ubuntu | `Bridge-linux-amd64.deb` |
 | Linux x86\_64, other distributions | `Bridge-linux-amd64.AppImage` |
 
-Windows and mobile builds are not part of the downloads. The release workflow does not produce them.
+The v0.3.0 downloads exclude Windows, mobile and the [Bridge Native runtime](../native/install-and-run.md). You only need the runtime for Bridge Native agents and Agent Link.
 
 {% hint style="warning" %}
 The desktop builds are **unsigned**. The macOS build has an ad-hoc signature only and is not notarized, and the Linux packages are not signed. Check the file against `SHA256SUMS.txt` if you want to be sure it is the file the release published.
