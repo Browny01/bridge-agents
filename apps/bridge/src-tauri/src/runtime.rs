@@ -124,7 +124,11 @@ enum Probe {
 // Read the bounded rejection through EOF: a WebSocket library may return just the HTTP
 // headers if the error body arrives in a separate TCP segment.
 async fn probe(addr: SocketAddr) -> Probe {
-    timeout(Duration::from_secs(1), async {
+    probe_with_timeout(addr, Duration::from_secs(1)).await
+}
+
+async fn probe_with_timeout(addr: SocketAddr, limit: Duration) -> Probe {
+    timeout(limit, async {
         let Ok(mut stream) = TcpStream::connect(addr).await else { return Probe::Free };
         let req = format!("GET / HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n");
         let mut reply=Vec::new();
@@ -185,6 +189,20 @@ async fn verify(home: &Path, addr: SocketAddr) -> Result<(Url, String), String> 
     Ok((url, token))
 }
 
+async fn read_readiness(
+    mut stdout: impl tokio::io::AsyncRead + Unpin + Send + 'static,
+) -> std::io::Result<String> {
+    let mut line = String::new();
+    BufReader::new((&mut stdout).take(96))
+        .read_line(&mut line)
+        .await?;
+    // Only interpret the first line. Keep draining so later writes cannot block or break the runtime.
+    tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await;
+    });
+    Ok(line)
+}
+
 impl Manager {
     pub async fn shutdown(&self) {
         let mut state = self.state.lock().await;
@@ -203,11 +221,23 @@ impl Manager {
         if state.closing {
             return Err("Bridge is exiting".into());
         }
-        if state
-            .owned
-            .as_ref()
-            .is_some_and(|child| child.monitor.is_finished())
-        {
+        if let Some(child) = &state.owned {
+            // A busy runtime can miss a probe while a turn is in flight. Only replace
+            // an owned runtime after its monitor has actually observed exit.
+            if !child.monitor.is_finished() {
+                let addr = state.endpoint.ok_or("Missing managed runtime address")?;
+                if probe(addr).await == Probe::Native
+                    || probe_with_timeout(addr, Duration::from_secs(5)).await == Probe::Native
+                {
+                    return verify(&self.home, addr).await;
+                }
+                if !child.monitor.is_finished() {
+                    return Err(
+                        "Bridge Native is still running but did not respond. Retry in a moment."
+                            .into(),
+                    );
+                }
+            }
             state.owned = None;
             state.endpoint = None;
         }
@@ -231,9 +261,6 @@ impl Manager {
                 Probe::Occupied if addr == configured => port = 0,
                 _ => {}
             }
-        }
-        if let Some(child) = state.owned.take() {
-            child.shutdown().await;
         }
         state.endpoint = None;
         let (child, stdout) = self.launch(port)?;
@@ -282,21 +309,22 @@ impl Manager {
         let stdout = child.stdout.take().unwrap();
         let pipe = child.stdin.take();
         let (stop, rx) = oneshot::channel();
-        #[cfg(unix)]
+        #[cfg(all(test, unix))]
         let pid = child.id().unwrap() as i32;
         let monitor = tokio::spawn(async move {
             tokio::select! {
-                _=child.wait()=>{},
-                _=rx=>{
-                    drop(pipe);
-                    if timeout(Duration::from_secs(3),child.wait()).await.is_err() {
-                        let _=child.kill().await;
+                _ = child.wait() => return,
+                _ = rx => drop(pipe),
+            }
+            if timeout(Duration::from_secs(3), child.wait()).await.is_err() {
+                // Signal the group only while the unreaped leader reserves its PID.
+                #[cfg(unix)]
+                if let Some(pid) = child.id() {
+                    unsafe {
+                        libc::kill(-(pid as i32), libc::SIGKILL);
                     }
                 }
-            }
-            #[cfg(unix)]
-            unsafe {
-                libc::kill(-pid, libc::SIGKILL);
+                let _ = child.kill().await;
             }
         });
         Ok((
@@ -314,12 +342,8 @@ impl Manager {
         &self,
         stdout: tokio::process::ChildStdout,
     ) -> Result<(SocketAddr, (Url, String), bool), String> {
-        let mut line = String::new();
-        let error="Bridge Native failed to start. Check runtime.toml and Native home permissions, then retry.";
-        BufReader::new(stdout.take(96))
-            .read_line(&mut line)
-            .await
-            .map_err(|_| error)?;
+        let error = "Bridge Native failed to start. Check runtime.toml and Native home permissions, then retry.";
+        let line = read_readiness(stdout).await.map_err(|_| error)?;
         let owned = line != "BUSY\n";
         let addr = if owned {
             let addr = loopback(line.strip_prefix("READY ").ok_or(error)?)?;
@@ -502,6 +526,38 @@ mod tests {
             .parse()
             .unwrap();
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    }
+
+    #[tokio::test]
+    async fn slow_probe_keeps_the_same_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(manager) = fixture(dir.path()) else {
+            return;
+        };
+        fs::write(dir.path().join("runtime.toml"), "listen='127.0.0.1:0'").unwrap();
+        let url = manager.connect().await.unwrap().0;
+        let pid = manager.state.lock().await.owned.as_ref().unwrap().pid;
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+        let (reconnected, resumed) = tokio::join!(manager.connect(), async {
+            sleep(Duration::from_millis(1500)).await;
+            unsafe { libc::kill(pid, libc::SIGCONT) }
+        });
+        assert_eq!(resumed, 0);
+        assert_eq!(reconnected.unwrap().0, url);
+        assert_eq!(manager.state.lock().await.owned.as_ref().unwrap().pid, pid);
+        manager.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn output_after_readiness_is_drained() {
+        let (mut writer, reader) = tokio::io::duplex(64);
+        let ready = "READY 127.0.0.1:1234\n";
+        writer.write_all(ready.as_bytes()).await.unwrap();
+        assert_eq!(read_readiness(reader).await.unwrap(), ready);
+        timeout(Duration::from_secs(2), writer.write_all(&[0; 8192]))
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]
