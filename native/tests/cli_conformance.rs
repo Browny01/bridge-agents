@@ -56,6 +56,9 @@ fn case(id: &str) -> &'static Case {
 /// Shared scenario logic. Each CLI supplies its probe answers, its argument and isolation
 /// checks (ending with the transcript in ./transcript), and `reply`, `tool`, `malformed`.
 const COMMON: &str = r#"
+# Real CLIs resolve their working directory (realpath, pwd -P). It sits under the denied
+# runtime home, so the sandbox must still let them stat the directories above it.
+cwd=$(pwd -P); test -n "$cwd" && test "$(cd "$cwd" && pwd -P)" = "$cwd"
 test -z "${OPENAI_API_KEY:-}${ANTHROPIC_API_KEY:-}${XAI_API_KEY:-}${OPENROUTER_API_KEY:-}"
 # The prompt never travels in argv.
 case "$*" in *SENSITIVE*|*nonce*|*WAITFOREVER*) exit 10;; esac

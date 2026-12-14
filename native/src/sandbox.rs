@@ -203,6 +203,21 @@ pub fn seatbelt_profile(spec: &Spec) -> String {
     // The last matching rule wins: a step's own directory opens up under a denied root, and
     // denied paths inside it are denied again.
     for o in &spec.own {
+        // Metadata only (stat, readlink; no listing, no contents) of the denied directories
+        // above it: resolving the working directory walks them (`pwd -P` readlinks every
+        // component, Node's realpath lstats them), and without this the CLI cannot start.
+        let above: Vec<_> = o
+            .ancestors()
+            .skip(1)
+            .filter(|a| spec.deny.iter().any(|d| a.starts_with(d)))
+            .collect();
+        if !above.is_empty() {
+            s.push_str("(allow file-read-metadata");
+            for a in above.into_iter().rev() {
+                s.push_str(&format!(" (literal {})", sbpl_str(a)));
+            }
+            s.push_str(")\n");
+        }
         s.push_str(&format!(
             "(allow file-read* file-write* (subpath {}))\n",
             sbpl_str(o)
@@ -408,9 +423,15 @@ mod tests {
             own: vec![PathBuf::from("/rt/cli/step")],
             network: true,
         });
+        // The step can stat (not list or read) the denied directories above its own, which
+        // macOS `pwd -P` and realpath need; nothing above the denied root is mentioned.
         assert!(p.ends_with(
-            "(require-not (subpath \"/rt/cli/step\"))))\n(allow file-read* file-write* (subpath \"/rt/cli/step\"))\n"
+            "(require-not (subpath \"/rt/cli/step\"))))\n\
+             (allow file-read-metadata (literal \"/rt\") (literal \"/rt/cli\"))\n\
+             (allow file-read* file-write* (subpath \"/rt/cli/step\"))\n"
         ));
+        assert!(!p.contains("(literal \"/\")"));
+        assert!(!p.contains("file-read-data"));
     }
 
     #[cfg(target_os = "linux")]
