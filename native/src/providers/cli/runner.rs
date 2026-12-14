@@ -83,10 +83,13 @@ pub fn isolated(engine: &Engine, cli: &super::Cli, dir: &Path, args: &[&str]) ->
             "skills",
             "plugins",
             "hooks.json",
-            "config.toml",
         ] {
             deny.push(state.join(name))
         }
+    }
+    // login status loads config.toml even though exec supports --ignore-user-config.
+    if cli.id == "codex" && args != ["login", "status"] {
+        deny.push(state.join("config.toml"));
     }
     let mut write = vec![dir.to_owned(), PathBuf::from("/dev/null")];
     if cli.id == "opencode" {

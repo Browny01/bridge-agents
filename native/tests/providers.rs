@@ -119,3 +119,19 @@ async fn all_api_profiles_decode_streamed_native_calls() {
         assert_eq!(out.calls[0].args, r#"{"code":"1"}"#, "{id}");
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn symlinked_store_fails_closed() {
+    let d = tempfile::tempdir().unwrap();
+    let e = Engine::open(Config::load(d.path()).unwrap()).unwrap();
+    let other = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("secrets")).unwrap();
+    std::os::unix::fs::symlink(other.path(), d.path().join("secrets/providers")).unwrap();
+    assert!(
+        rpc(&e, "providers.save", &json!({"id":"openai","key":"fake"}))
+            .await
+            .is_err()
+    );
+    assert!(!other.path().join("openai").exists());
+}

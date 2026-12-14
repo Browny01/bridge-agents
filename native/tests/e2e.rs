@@ -966,3 +966,38 @@ async fn sidecar_without_git_keeps_memory_and_recovers_history() {
         token
     );
 }
+
+#[tokio::test]
+async fn provider_admin_requires_separate_token_and_does_not_return_keys() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path();
+    let port = free_port();
+    setup(home, &home.join("workspace"), port, json!([]));
+    let mut server = start(home);
+    let mut ws = connect(home, port).await;
+    let admin = std::fs::read_to_string(home.join("admin-token")).unwrap();
+    for (id, auth) in ["", admin.trim()].into_iter().enumerate() {
+        let frame = json!({"jsonrpc":"2.0","id":id,"adminToken":auth,"method":"providers.save","params":{"id":"openai","key":"fake-only-admin-fixture"}});
+        ws.send(Message::text(frame.to_string())).await.unwrap();
+        let msg = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        assert!(!msg.contains("fake-only-admin-fixture"));
+        let response: Value = serde_json::from_str(&msg).unwrap();
+        if id == 0 {
+            assert!(response["error"].is_object());
+            assert!(!home.join("secrets/providers/openai").exists());
+        } else {
+            assert_eq!(response["result"]["source"], "saved");
+        }
+    }
+    let info = call(&mut ws, 3, "runtime.describe", json!({}), &mut vec![]).await;
+    assert!(!info.to_string().contains("fake-only-admin-fixture"));
+    assert!(
+        info["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == "openai" && p["connected"] == true)
+    );
+    server.kill().unwrap();
+    server.wait().unwrap();
+}

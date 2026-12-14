@@ -1067,6 +1067,10 @@ impl Engine {
             }
             last_route = Some(route.clone());
             let (provider, model_cfg) = self.config.resolve(&route.model)?;
+            anyhow::ensure!(
+                provider.kind != crate::config::ProviderKind::Cli || limits.turn_usd.is_none(),
+                "CLI subscription cost is unknown. Cannot enforce a turn dollar limit"
+            );
             let effort = if takes_effort(&provider) {
                 route.effort.clone().or(provider.effort.clone())
             } else {
@@ -1189,14 +1193,14 @@ impl Engine {
                 computer: computer.clone(),
             };
             let resp = tokio::select! {
-                r = model::complete(&provider, req, &mut on_text) => r?,
+                r = model::complete_step(Some(self),&provider, req, &mut on_text) => r?,
                 _ = cancel.changed() => return Ok(Outcome::Cancelled),
             };
             let cost = model_cfg.cost(&resp.usage);
             let reply = self.journal.append(
                 session,
                 "assistant.message",
-                json!({ "text": resp.text, "calls": resp.calls, "replay": resp.replay, "usage": resp.usage, "cost": cost, "estimate": prompt_estimate, "model": route.model, "effort": effort, "stop": resp.stop }),
+                json!({ "text": resp.text, "calls": resp.calls, "replay": resp.replay, "usage": resp.usage, "cost": if provider.kind==crate::config::ProviderKind::Cli {None}else{Some(cost)}, "estimate": prompt_estimate, "model": route.model, "effort": effort, "stop": resp.stop }),
             )?;
             drop(reservation);
             if resp.calls.is_empty() {
@@ -1394,8 +1398,9 @@ impl Engine {
             effort,
             computer: None,
         };
-        let resp = model::complete(&provider, req, &mut |_: &str| {}).await?;
-        let cost = model_cfg.cost(&resp.usage);
+        let resp = model::complete_step(Some(self), &provider, req, &mut |_: &str| {}).await?;
+        let cost = (provider.kind != crate::config::ProviderKind::Cli)
+            .then(|| model_cfg.cost(&resp.usage));
         let estimate =
             context::tokens(prompt) + system.iter().map(|s| context::tokens(s)).sum::<u64>() + 20;
         let mut data =

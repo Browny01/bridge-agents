@@ -1,9 +1,20 @@
+pub use reply::complete;
 mod reply;
 mod runner;
 use super::*;
 use crate::engine::Engine;
 use runner::{Output, isolated, run};
 use std::{path::PathBuf, process::Command};
+
+fn private_dir() -> Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    Ok(builder.prefix("bridge-cli-").tempdir()?)
+}
 
 struct Cli {
     id: &'static str,
@@ -181,7 +192,7 @@ async fn probe(engine: &Engine, cli: &Cli) -> Result<Value> {
     if runner::find(cli.bin).is_none() {
         return Ok(json!({"installed":false}));
     }
-    let dir = tempfile::tempdir()?;
+    let dir = private_dir()?;
     let command = |args: &[&str]| isolated(engine, cli, dir.path(), args);
     let help = match cli.id {
         "codex" => vec!["exec", "--help"],
@@ -231,7 +242,7 @@ fn installer(name: &str, dir: &Path) -> Result<Command> {
     Ok(cmd)
 }
 async fn install(cli: &Cli) -> Result<String> {
-    let dir = tempfile::tempdir()?;
+    let dir = private_dir()?;
     let mut log = vec![cli.install()];
     let out = if let Some(package) = cli.package {
         let mut cmd = installer("npm", dir.path())?;

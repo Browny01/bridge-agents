@@ -127,11 +127,29 @@ pub async fn complete(
     req: Request<'_>,
     on_text: &mut (dyn FnMut(&str) + Send),
 ) -> Result<Response> {
+    complete_step(None, provider, req, on_text).await
+}
+
+pub async fn complete_step(
+    engine: Option<&crate::engine::Engine>,
+    provider: &ProviderConfig,
+    req: Request<'_>,
+    on_text: &mut (dyn FnMut(&str) + Send),
+) -> Result<Response> {
     let response = match provider.kind {
         ProviderKind::Openai => openai(provider, req, on_text).await,
         ProviderKind::Anthropic => anthropic(provider, req, on_text).await,
         ProviderKind::Responses => responses(provider, req, on_text).await,
-        ProviderKind::Cli => bail!("CLI requests require the Native engine sandbox"),
+        ProviderKind::Cli => {
+            let out = crate::providers::cli::complete(
+                engine.context("CLI requests require the Native engine sandbox")?,
+                &provider.id,
+                req,
+            )
+            .await?;
+            on_text(&out.text);
+            Ok(out)
+        }
         ProviderKind::Mock => {
             let (resp, delay) = mock(provider, req, on_text)?;
             if delay > 0 {
