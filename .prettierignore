@@ -9,5 +9,6 @@ playwright-report/
 apps/bridge/public/catalog/
 **/.wrangler/
 
-# GitBook-flavored Markdown (wiki/) uses {% %} blocks that Prettier would rewrite
+# Wiki Markdown (wiki/) uses JSX components that Prettier would reflow; the site is checked by its own build
 wiki/
+apps/wiki/

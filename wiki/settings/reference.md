@@ -6,7 +6,9 @@ description: Every section of Bridge's Settings, in the order they appear.
 
 Open Settings with `Ctrl/Cmd ,`, or from the sidebar. Settings is one rounded panel with a sidebar of sections and a search box at the top. Search matches section names and related words (for example "dark" finds Appearance). On a phone-sized window a section opens as its own page, with **All settings** to go back. `Esc` closes Settings.
 
-<figure><img src="../.gitbook/assets/settings-connections-light.png" alt="Settings: Connections page in light mode"><figcaption><p>Settings, Connections. The sidebar groups sections under Personal, Agents and Workspace.</p></figcaption></figure>
+![Settings: Connections page in light mode](../images/settings-connections-light.png)
+
+*Settings, Connections. The sidebar groups sections under Personal, Agents and Workspace.*
 
 Preferences such as Appearance are stored **per device**.
 
@@ -72,9 +74,11 @@ Edit the agent's memory. On Bridge Native you can also see history and undo chan
 
 Create, edit, pause, resume, run, cancel and delete routines, and see run history. See [Routines](../concepts/routines.md).
 
-{% hint style="info" %}
+<Callout type="info">
+
 Skills & tools, MCP servers, Memory, Routines & tasks, Usage and Diagnostics are management screens. They work for Hermes and Bridge Native connections and show "Connect an agent" for other platforms.
-{% endhint %}
+
+</Callout>
 
 ## Workspace
 
@@ -96,6 +100,6 @@ Shows an update panel (see [Quickstart](../getting-started/quickstart.md#updatin
 
 ## On a phone
 
-<figure><img src="../.gitbook/assets/settings-mobile-list-light.png" alt="Settings on a phone: a list of sections" width="320"><figcaption></figcaption></figure>
+![Settings on a phone: a list of sections](../images/settings-mobile-list-light.png)
 
 Mobile builds are a development port and are not part of the releases. The phone layout shown here is also used by narrow desktop windows.

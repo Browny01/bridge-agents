@@ -32,6 +32,8 @@ An optional nightly learner can consolidate memory (dropping exact repeats and m
 
 Hermes owns its own memory. In **Settings → Memory**, Bridge edits Hermes' built-in memory and lets you pick a memory provider. Provider-specific external memory setup is done in Hermes.
 
-{% hint style="info" %}
+<Callout type="info">
+
 Imported memory from Hermes or OpenClaw lands in one commit, so you can undo an import from **Settings → Memory → History**. See [Importing from Hermes and OpenClaw](../native/importing.md).
-{% endhint %}
+
+</Callout>

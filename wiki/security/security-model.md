@@ -4,9 +4,11 @@ description: What Bridge protects, how, and what it does not protect.
 
 # Security model
 
-{% hint style="warning" %}
+<Callout type="warn">
+
 Bridge is pre-release software. Do not use it with an untrusted agent host or highly sensitive work until its release gates are met. Release blockers listed in the repository's `SECURITY.md` include signed distribution, mobile credential storage and lifecycle, native-webview validation, supply-chain review and more.
-{% endhint %}
+
+</Callout>
 
 ## Principles
 
@@ -19,7 +21,7 @@ Bridge is pre-release software. Do not use it with an untrusted agent host or hi
 
 * Remote credentials use the system credential store (macOS Keychain, Linux Secret Service, iOS Keychain, Android Keystore) when **Remember** is on. They are never synchronized by Bridge.
 * Local Hermes connections authenticate again each time through Hermes' control socket.
-* Non-Hermes HTTP goes through the scoped `agent_fetch` command. See [Platforms overview](../platforms/overview.md#how-non-hermes-traffic-is-handled).
+* On desktop, OpenAI-compatible, A2A and Agent Link owner requests use the scoped native command `agent_fetch`. See [Platforms overview](../platforms/overview.md#how-non-hermes-traffic-is-handled).
 * Remote agent hosts require TLS. Plain `ws://` connections show a warning.
 
 ## Bridge Native
@@ -36,9 +38,11 @@ Bridge Native's gate is described in [Permissions and approvals](../concepts/per
 
 The gate was reviewed against its threat model on 2026-12-08. The findings and what was fixed, accepted or deferred are in [`docs/native/permission-gate-review.md`](https://github.com/Browny01/bridge-agents/blob/master/docs/native/permission-gate-review.md). That review covers the gate. It is not an external audit.
 
-{% hint style="info" %}
+<Callout type="info">
+
 Bridge Native's secret vault (`secrets/vault.toml`), OAuth tokens and runtime database are plain files with owner-only permissions. They are **not encrypted at rest**.
-{% endhint %}
+
+</Callout>
 
 ## Agent Link
 

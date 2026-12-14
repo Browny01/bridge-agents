@@ -41,7 +41,8 @@ packages/ui       Button primitives and accessible tooltips
 native/           Bridge Native runtime (Rust)
 crates/           bridge-pqsig (post-quantum update signatures)
 docs/             Design notes, release checklist, native design
-wiki/             This wiki (GitBook)
+wiki/             This wiki (Markdown, published with Fumadocs)
+apps/wiki/        The Fumadocs site that builds and deploys the wiki
 ```
 
 ## Before a pull request
@@ -75,4 +76,12 @@ Implement `AgentProvider` from `@bridge/core`. For HTTP platforms, subclass `Loc
 
 ## Editing this wiki
 
-The wiki lives in `wiki/` and is written in GitBook-flavored Markdown. `.gitbook.yaml` at the repository root points GitBook at `./wiki/`, and `wiki/SUMMARY.md` defines the table of contents. Add a page by creating the file and adding it to `SUMMARY.md`. Only document what the code does today, and mark anything unverified as such.
+The wiki lives in `wiki/` as Markdown, and the repository is its single source of truth. It is published at [wiki.bridge-agents.com](https://wiki.bridge-agents.com) by a [Fumadocs](https://fumadocs.dev) site in `apps/wiki/`.
+
+* **Add a page.** Create the `.md` file in the matching folder and add it to `wiki/SUMMARY.md`. The summary decides the sidebar groups and their order. A page needs a first `# Heading`, which becomes its title, and a one-line `description` in the frontmatter.
+* **Use components for callouts, tabs and steps.** Write `<Callout type="info">`, `<Tabs items={["A", "B"]}>` with `<Tab value="A">`, and `<Steps>` with `<Step>`. Leave a blank line after each opening tag and before each closing tag. Images go in `wiki/images/` and are referenced with a relative path such as `../images/chat-dark.png`.
+* **Link with relative `.md` paths** such as `[Undo](../concepts/undo.md)`. The build rewrites them to site URLs and fails on a missing page.
+* **Preview locally.** Run `npm ci` and then `npm run dev` inside `apps/wiki`, and open the address it prints. Edits to `wiki/` reload automatically. `npm run build` produces the static site in `apps/wiki/out`.
+* **Deploy.** A pull request that changes `wiki/` or `apps/wiki/` runs a build check. After it merges to `master`, the `wiki` workflow deploys the site to `wiki.bridge-agents.com` on Cloudflare Workers, when the Cloudflare repository secrets are set.
+
+Only document what the code does today, and mark anything unverified as such.

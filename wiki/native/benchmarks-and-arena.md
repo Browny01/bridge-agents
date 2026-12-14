@@ -6,9 +6,11 @@ description: How Bridge Native is measured, and how to run the Arena yourself.
 
 Bridge Native is designed to use few tokens. The **Arena** is the measurement rig in the repository (`packages/arena`) built to test that, and this page explains what it is, what it has and has not shown, and how to run it.
 
-{% hint style="warning" %}
+<Callout type="warn">
+
 **There are no live Arena results yet.** The Arena has run against mock servers only. No published number compares Bridge Native with Hermes or OpenClaw on real models. The targets on this page are goals, not measurements.
-{% endhint %}
+
+</Callout>
 
 ## What the Arena does
 

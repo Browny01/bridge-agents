@@ -6,7 +6,9 @@ description: What Bridge Native is and how it is built.
 
 Bridge Native is Bridge's own agent runtime: one local-first service that Bridge Desktop (and, in the design, mobile and a browser site) connect to. It is written in Rust and is open source in the `native/` folder of the repository.
 
-<figure><img src="../.gitbook/assets/native-logo-light.png" alt="Bridge Native listed in Settings with the Bridge logo"><figcaption><p>Bridge Native appears in Settings → Connections with the Bridge logo.</p></figcaption></figure>
+![Bridge Native listed in Settings with the Bridge logo](../images/native-logo-light.png)
+
+*Bridge Native appears in Settings → Connections with the Bridge logo.*
 
 ## Key ideas
 
@@ -36,6 +38,4 @@ Bridge Native speaks OpenAI Chat Completions (and compatible servers such as Ope
 
 ## Next
 
-{% content-ref url="../native/install-and-run.md" %}
-[install-and-run.md](../native/install-and-run.md)
-{% endcontent-ref %}
+* [Install and run Bridge Native](../native/install-and-run.md)

@@ -37,8 +37,10 @@ The launcher (`acp_spawn`, `acp_send`, `acp_close` in the desktop host) is delib
 * Frames and lines are capped at 4 MiB.
 * On Unix the process group is killed on disconnect, when the handle is dropped and when the app exits. On Linux the direct child also gets a kill signal if Bridge crashes.
 
-{% hint style="info" %}
+<Callout type="info">
+
 **Not yet verified:** a real Muse Code model turn with tool calls and permission requests (it needs your `muse login`), and launches on Windows and macOS.
-{% endhint %}
+
+</Callout>
 
 Muse Code's ACP guide: [meta-models.github.io/muse-code-sdk/next/guides/editors-acp/](https://meta-models.github.io/muse-code-sdk/next/guides/editors-acp/).
