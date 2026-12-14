@@ -176,6 +176,7 @@ pub fn isolated(engine: &Engine, cli: &super::Cli, dir: &Path, args: &[&str]) ->
             deny,
             write,
             network: true,
+            own: vec![],
         },
         program.to_str().context("Invalid CLI path")?,
         args,

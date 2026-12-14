@@ -2342,6 +2342,7 @@ impl CellHost {
             write,
             deny,
             network: !self.gk.is_tainted(),
+            own: vec![],
         };
         let mut c = if self.fx.unsandboxed {
             let mut c = Command::new(program);

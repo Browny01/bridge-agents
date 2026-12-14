@@ -132,7 +132,7 @@ pub fn runtime_address(url: &reqwest::Url) -> bool {
 /// this, a home directory reached through a symlink (`/home` → `/var/home` on Fedora Atomic,
 /// `/tmp` → `/private/tmp` on macOS) resolved targets to the real path while the protected list
 /// kept the symlinked one, so with the workspace set to the home folder `~/.ssh` was writable.
-fn real_prefix(p: &Path) -> PathBuf {
+pub(crate) fn real_prefix(p: &Path) -> PathBuf {
     let normal = normalize(p);
     let mut existing = normal.clone();
     let mut rest = Vec::new();
