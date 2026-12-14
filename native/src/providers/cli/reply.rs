@@ -477,7 +477,7 @@ async fn step(
     transcript: &str,
 ) -> Result<(Events, String)> {
     let id = cli.id;
-    let dir = private_dir()?;
+    let dir = private_dir(&engine.config.home)?;
     // Declared after `dir`, so it runs while the directory still exists: also when the step is
     // cancelled mid-run, after the process group has been stopped.
     let mut login = LoginGuard(cli, dir.path().to_owned(), true);

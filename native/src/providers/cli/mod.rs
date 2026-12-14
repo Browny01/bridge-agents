@@ -1,20 +1,11 @@
 pub use reply::complete;
+pub use runner::private_dir;
 mod reply;
 mod runner;
 use super::*;
 use crate::engine::Engine;
 use runner::{Output, isolated, run};
 use std::{path::PathBuf, process::Command};
-
-fn private_dir() -> Result<tempfile::TempDir> {
-    let mut builder = tempfile::Builder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(fs::Permissions::from_mode(0o700));
-    }
-    Ok(builder.prefix("bridge-cli-").tempdir()?)
-}
 
 struct Cli {
     id: &'static str,
@@ -269,7 +260,8 @@ async fn probe(engine: &Engine, cli: &Cli) -> Result<Value> {
     let saved = cli.id == "grok-build"
         && grok_saved(&cli.state(&dirs::home_dir().context("No home directory")?));
     // Give concurrent invocations separate XDG roots and startup locks.
-    let dirs = [private_dir()?, private_dir()?, private_dir()?];
+    let home = &engine.config.home;
+    let dirs = [private_dir(home)?, private_dir(home)?, private_dir(home)?];
     let help = match cli.id {
         "codex" => vec!["exec", "--help"],
         "opencode" => vec!["run", "--help"],
@@ -337,8 +329,8 @@ fn installer(name: &str, dir: &Path) -> Result<Command> {
         .env("NO_COLOR", "1");
     Ok(cmd)
 }
-async fn install(cli: &Cli) -> Result<String> {
-    let dir = private_dir()?;
+async fn install(engine: &Engine, cli: &Cli) -> Result<String> {
+    let dir = private_dir(&engine.config.home)?;
     let mut log = vec![cli.install()];
     let out = if let Some(package) = cli.package {
         let mut cmd = installer("npm", dir.path())?;
@@ -460,7 +452,7 @@ pub async fn manage(
         "providers.probe" => probe(engine, cli).await,
         "providers.install" => {
             ensure!(runner::find(cli.bin).is_none(), "Already installed");
-            let log = install(cli).await?;
+            let log = install(engine, cli).await?;
             let mut result = probe(engine, cli).await?;
             result["log"] = json!(log);
             Ok(result)

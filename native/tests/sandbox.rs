@@ -208,3 +208,51 @@ fn fails_closed_when_landlock_is_unavailable() {
     );
     assert!(!marker.exists());
 }
+
+/// Two CLI steps run at once: neither the other step's sandbox nor an agent's shell (even one
+/// whose workspace holds the runtime home) can read a step's copy of its login.
+#[test]
+fn a_steps_login_copy_is_private_to_that_step() {
+    if !available() {
+        return;
+    }
+    use bridge_native::gate::Gate;
+    use bridge_native::providers::cli::private_dir;
+    let (_d, root) = scratch();
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let a = private_dir(&home).unwrap();
+    let b = private_dir(&home).unwrap();
+    let (a, b) = (a.path().to_owned(), b.path().to_owned());
+    std::fs::create_dir_all(a.join("grok")).unwrap();
+    std::fs::write(a.join("grok/auth.json"), "TOKEN").unwrap();
+    // The CLI step's sandbox, as `runner::isolated` builds it.
+    let mut deny = Gate::new(b.clone(), &home).protected;
+    deny.push(home.clone());
+    let step = Spec {
+        write: vec![PathBuf::from("/dev/null")],
+        deny,
+        own: vec![b.clone()],
+        network: false,
+    };
+    let (ap, bp) = (a.display(), b.display());
+    assert!(!ok(&sh(&step, &format!("cat {ap}/grok/auth.json"))));
+    assert!(!ok(&sh(
+        &step,
+        &format!("ls {}", home.join("cli").display())
+    )));
+    let o = sh(&step, &format!("echo x > {bp}/mine && cat {bp}/mine"));
+    assert!(ok(&o), "{}", String::from_utf8_lossy(&o.stderr));
+    // An agent's shell whose workspace contains the runtime home.
+    let mut write = vec![root.clone()];
+    write.extend(bridge_native::sandbox::default_writable());
+    let agent = Spec {
+        write,
+        deny: Gate::new(root.clone(), &home).protected,
+        own: vec![],
+        network: false,
+    };
+    assert!(!ok(&sh(&agent, &format!("cat {ap}/grok/auth.json"))));
+    assert!(!ok(&sh(&agent, &format!("echo x > {bp}/planted"))));
+    assert!(!b.join("planted").exists());
+}

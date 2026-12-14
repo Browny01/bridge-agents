@@ -105,6 +105,8 @@ fn default_protected(home: &Path, runtime_home: &Path) -> Vec<PathBuf> {
         "snapshots",
         "session-locks",
         "service.log",
+        // CLI providers' per-step scratch directories, which hold copies of their logins.
+        crate::providers::CLI_SCRATCH,
     ] {
         v.push(real_prefix(&runtime_home.join(p)));
     }

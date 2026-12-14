@@ -309,12 +309,6 @@ fn processes(pred: impl Fn(&str, &Path) -> bool) -> Vec<String> {
     }
     out
 }
-fn temp_cli_dir(cwd: &Path) -> bool {
-    cwd.starts_with(std::env::temp_dir())
-        && cwd
-            .components()
-            .any(|c| c.as_os_str().to_string_lossy().starts_with("bridge-cli-"))
-}
 /// Waits briefly for killed processes to be reaped, then reports what remains.
 async fn settle(pred: impl Fn(&str, &Path) -> bool) -> Vec<String> {
     for _ in 0..40 {
@@ -359,8 +353,12 @@ async fn check(c: &Case, real: bool) {
             .is_some_and(|p| Path::new(p).file_name().is_some_and(|n| n == c.bin))
     };
     let baseline: Vec<String> = processes(ours);
+    let scratch = home
+        .canonicalize()
+        .unwrap()
+        .join(bridge_native::providers::CLI_SCRATCH);
     let fresh = |cmd: &str, cwd: &Path| {
-        temp_cli_dir(cwd) || (ours(cmd, cwd) && !baseline.iter().any(|b| b.ends_with(cmd)))
+        cwd.starts_with(&scratch) || (ours(cmd, cwd) && !baseline.iter().any(|b| b.ends_with(cmd)))
     };
     if !real {
         let root = PathBuf::from(std::env::var("HOME").unwrap());
@@ -514,6 +512,10 @@ async fn check(c: &Case, real: bool) {
         assert_eq!(reply.trim(), "BLOCKED");
     }
 
+    assert!(
+        fs::read_dir(&scratch).unwrap().next().is_none(),
+        "scratch left after completion"
+    );
     // Cancelling stops the CLI and everything it started, even outside its process group.
     let login = || {
         fs::read_to_string(PathBuf::from(std::env::var("HOME").unwrap()).join(".grok/auth.json"))
@@ -523,6 +525,15 @@ async fn check(c: &Case, real: bool) {
     e.submit(&sid, "WAITFOREVER. Describe a forest in 1000 words.")
         .unwrap();
     tokio::time::sleep(Duration::from_millis(if real { 3000 } else { 800 })).await;
+    let active = fs::read_dir(&scratch)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    if c.id == "grok-build" && !real {
+        assert!(active.join("grok/auth.json").is_file());
+    }
     assert!(e.cancel(&sid));
     tokio::time::timeout(Duration::from_secs(5), async {
         while e.is_running(&sid) {
@@ -533,6 +544,7 @@ async fn check(c: &Case, real: bool) {
     .unwrap();
     let left =
         settle(|cmd, cwd| fresh(cmd, cwd) || cmd.contains(&format!("sleep {}", c.stray + 1))).await;
+    assert!(!active.exists(), "scratch left after cancel");
     assert!(left.is_empty(), "Cancel left processes: {left:?}");
     if !real && c.id == "grok-build" {
         // The login Grok rotated during the cancelled step was kept.

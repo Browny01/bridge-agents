@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 use std::{fs, io::ErrorKind, path::Path};
 
 pub mod cli;
+/// The folder under the runtime home that holds CLI providers' per-step scratch directories.
+pub const CLI_SCRATCH: &str = "cli";
 struct Api {
     id: &'static str,
     label: &'static str,

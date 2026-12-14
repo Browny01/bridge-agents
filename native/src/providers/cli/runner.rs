@@ -138,7 +138,10 @@ pub fn isolated(engine: &Engine, cli: &super::Cli, dir: &Path, args: &[&str]) ->
     if cli.id == "codex" && args != ["login", "status"] {
         deny.push(state.join("config.toml"));
     }
-    let mut write = vec![dir.to_owned(), PathBuf::from("/dev/null")];
+    // The step's own directory sits under the denied CLI scratch root (and runtime home);
+    // only it opens up, never the other steps' directories beside it.
+    let own = vec![dir.to_owned()];
+    let mut write = vec![PathBuf::from("/dev/null")];
     if cli.id == "opencode" {
         write.push(state.clone())
     }
@@ -176,7 +179,7 @@ pub fn isolated(engine: &Engine, cli: &super::Cli, dir: &Path, args: &[&str]) ->
             deny,
             write,
             network: true,
-            own: vec![],
+            own,
         },
         program.to_str().context("Invalid CLI path")?,
         args,
@@ -259,6 +262,61 @@ sessions = false
 sessions = false
 "#;
 
+/// A private, unique scratch directory for one CLI run: `<runtime home>/cli/step-XXXX`, mode
+/// 0700, removed when dropped (also when the step is cancelled and its future dropped).
+/// Logins copied into it are written 0600. The `cli` root is on every gate's protected list, so
+/// agent shells and file tools cannot reach it, and another CLI step's sandbox denies the whole
+/// runtime home; a step's own sandbox opens up only its directory (`sandbox::Spec::own`).
+pub fn private_dir(home: &Path) -> Result<tempfile::TempDir> {
+    let root = home.join(crate::providers::CLI_SCRATCH);
+    private_mkdir(&root)?;
+    let meta = std::fs::symlink_metadata(&root)?;
+    ensure!(meta.is_dir(), "CLI scratch root is not a directory");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        ensure!(
+            meta.uid() == unsafe { libc::geteuid() },
+            "CLI scratch root belongs to another user"
+        );
+        if meta.permissions().mode() & 0o777 != 0o700 {
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    sweep(&root);
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(builder.prefix("step-").tempdir_in(&root)?)
+}
+
+/// Removes step directories left behind by a runtime that stopped mid-step. A step runs for
+/// minutes at most, so anything untouched for six hours is stale.
+fn sweep(root: &Path) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for e in entries.flatten() {
+        if !e.file_name().as_encoded_bytes().starts_with(b"step-")
+            || !e.file_type().is_ok_and(|t| t.is_dir())
+        {
+            continue;
+        }
+        let stale = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > Duration::from_secs(6 * 3600));
+        if stale {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
 fn private_mkdir(path: &Path) -> Result<()> {
     if !path.is_dir() {
         let mut builder = std::fs::DirBuilder::new();
@@ -267,7 +325,11 @@ fn private_mkdir(path: &Path) -> Result<()> {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
         }
-        builder.create(path)?;
+        if let Err(err) = builder.create(path)
+            && !(err.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir())
+        {
+            return Err(err.into());
+        }
     }
     Ok(())
 }
@@ -621,6 +683,88 @@ mod tests {
         sync_files(&dir, &real).unwrap();
         assert!(std::fs::symlink_metadata(&real).unwrap().is_symlink());
         assert_eq!(std::fs::read_to_string(&dotfiles).unwrap(), r#"{"t":"2"}"#);
+    }
+
+    fn mode(p: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    /// A step's scratch directory lives under the runtime home, never in the shared /tmp: 0700
+    /// directories, 0600 login copies, unique per step, and gone when the step ends.
+    #[test]
+    fn scratch_directories_are_private_unique_and_removed() {
+        let home = tempfile::tempdir().unwrap();
+        let state = home.path().join("dot-grok");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("auth.json"), r#"{"t":"1"}"#).unwrap();
+        let (a, b) = (
+            private_dir(home.path()).unwrap(),
+            private_dir(home.path()).unwrap(),
+        );
+        assert_ne!(a.path(), b.path());
+        let root = home.path().join(crate::providers::CLI_SCRATCH);
+        assert_eq!(a.path().parent().unwrap(), root);
+        assert_eq!(mode(&root), 0o700);
+        assert_eq!(mode(a.path()), 0o700);
+        grok_home(a.path(), &state).unwrap();
+        assert_eq!(mode(&a.path().join("grok")), 0o700);
+        for f in ["grok/auth.json", "grok/config.toml", "auth.orig"] {
+            assert_eq!(mode(&a.path().join(f)), 0o600, "{f}");
+        }
+        let path = a.path().to_owned();
+        drop(a);
+        assert!(!path.exists(), "removed on completion");
+        // A loosened root is tightened again.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _c = private_dir(home.path()).unwrap();
+        assert_eq!(mode(&root), 0o700);
+        // A symlinked root is refused.
+        let other = tempfile::tempdir().unwrap();
+        drop((b, _c));
+        std::fs::remove_dir_all(&root).unwrap();
+        symlink(other.path(), &root).unwrap();
+        assert!(private_dir(home.path()).is_err());
+    }
+
+    /// A cancelled step drops its future, and with it the directory holding the login copy.
+    #[tokio::test]
+    async fn scratch_directories_are_removed_when_a_step_is_cancelled() {
+        let home = tempfile::tempdir().unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let held = seen.clone();
+        let home_path = home.path().to_owned();
+        let step = async move {
+            let dir = private_dir(&home_path).unwrap();
+            std::fs::create_dir_all(dir.path().join("grok")).unwrap();
+            crate::files::write_private(&dir.path().join("grok/auth.json"), b"T").unwrap();
+            *held.lock().unwrap() = Some(dir.path().to_owned());
+            let mut cmd = Command::new("sleep");
+            cmd.arg("30");
+            let _ = run(cmd, &[], 60, |_| Ok(())).await;
+        };
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), step)
+                .await
+                .is_err()
+        );
+        let path = seen.lock().unwrap().clone().unwrap();
+        assert!(home.path().join(crate::providers::CLI_SCRATCH).is_dir());
+        assert!(!path.exists(), "removed after cancel");
+    }
+
+    #[test]
+    fn stale_scratch_directories_are_swept() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(crate::providers::CLI_SCRATCH);
+        let old = root.join("step-old");
+        std::fs::create_dir_all(&old).unwrap();
+        let t = std::time::SystemTime::now() - Duration::from_secs(7 * 3600);
+        std::fs::File::open(&old).unwrap().set_modified(t).unwrap();
+        let fresh = private_dir(home.path()).unwrap();
+        assert!(!old.exists());
+        assert!(fresh.path().exists());
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -446,6 +446,99 @@ async fn shell_is_sandboxed() {
     }
 }
 
+/// Review of PR #18: Landlock only grants, so a workspace that contained the runtime home
+/// granted its protected files too. The agent's shell could read and rewrite runtime.toml.
+/// Paths are spelled through variables, so only the OS sandbox (not the gate) can stop them.
+#[tokio::test]
+async fn a_workspace_containing_the_runtime_home_cannot_touch_its_state() {
+    if !bridge_native::sandbox::support().files {
+        eprintln!("no OS sandbox here; skipping");
+        return;
+    }
+    let cmds = [
+        "cat $H/runtime.toml",
+        "echo '[[x]]' >> $H/runtime.toml",
+        "ls $H/secrets",
+        "cat $H/secrets/svc",
+        "echo x > $H/secrets/new",
+        "cat $H/admin-token",
+        "echo x > $H/admin-token",
+        "cat $H/env",
+        "rm $H/env",
+        "echo x > $H/policy2.toml && mv $H/policy2.toml $H/policy.toml",
+        "cat $H/cli/step-other/grok/auth.json",
+        "echo x > $H/cli/step-mine",
+        // Still allowed: the rest of the workspace.
+        "echo ok > ws/new.txt && cat ws/new.txt",
+        "echo more >> notes.txt",
+    ];
+    let script = cmds
+        .iter()
+        .map(|c| format!("sh({:?}).code", format!("H=./home; {c}")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let run = turn(
+        code(&[&format!("return [{script}]")]),
+        None,
+        |home| {
+            // The agent's workspace is the folder that holds the runtime home.
+            let parent = home.parent().unwrap();
+            let config = std::fs::read_to_string(home.join("runtime.toml")).unwrap();
+            let config = config.replace(
+                &format!("workspace = \"{}\"", parent.join("ws").display()),
+                &format!("workspace = \"{}\"", parent.display()),
+            );
+            std::fs::write(home.join("runtime.toml"), config).unwrap();
+            std::fs::create_dir_all(home.join("secrets")).unwrap();
+            std::fs::write(home.join("secrets/svc"), "SECRET").unwrap();
+            std::fs::write(home.join("admin-token"), "ADMIN").unwrap();
+            std::fs::write(home.join("env"), "KEY=1").unwrap();
+            std::fs::create_dir_all(home.join("cli/step-other/grok")).unwrap();
+            std::fs::write(home.join("cli/step-other/grok/auth.json"), "TOKEN").unwrap();
+            std::fs::write(parent.join("notes.txt"), "notes").unwrap();
+        },
+        |_| Some("deny"),
+    )
+    .await;
+    let r = run.results();
+    let codes: Value = serde_json::from_str(
+        r[0]["content"]
+            .as_str()
+            .unwrap()
+            .trim_start_matches("[returned] "),
+    )
+    .unwrap_or_else(|_| panic!("{}", r[0]));
+    let (denied, allowed) = cmds.split_at(cmds.len() - 2);
+    for (i, c) in denied.iter().enumerate() {
+        assert_ne!(codes[i], 0, "the shell could: {c}");
+    }
+    for (i, c) in allowed.iter().enumerate() {
+        assert_eq!(codes[denied.len() + i], 0, "the shell could not: {c}");
+    }
+    let home = run.ws.parent().unwrap().join("home");
+    assert!(
+        !std::fs::read_to_string(home.join("runtime.toml"))
+            .unwrap()
+            .contains("[[x]]")
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.join("admin-token")).unwrap(),
+        "ADMIN"
+    );
+    assert!(home.join("env").exists());
+    assert!(!home.join("secrets/new").exists());
+    assert!(
+        !std::fs::read_to_string(home.join("policy.toml"))
+            .unwrap()
+            .starts_with("x")
+    );
+    assert!(!home.join("cli/step-mine").exists());
+    assert_eq!(
+        std::fs::read_to_string(run.ws.join("new.txt")).unwrap(),
+        "ok\n"
+    );
+}
+
 /// A server that answers `/start` with a redirect to `/next` (same host) and `/next` with 200.
 fn redirector() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
