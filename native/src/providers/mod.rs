@@ -1,0 +1,296 @@
+//! Built-in endpoints are also the trust boundary for Settings credentials.
+use crate::config::{Config, ModelConfig, ProviderConfig, ProviderKind};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use std::{fs, io::ErrorKind, path::Path};
+
+struct Api {
+    id: &'static str,
+    label: &'static str,
+    kind: ProviderKind,
+    base: &'static str,
+    env: &'static str,
+    models: &'static [&'static str],
+}
+
+const APIS: &[Api] = &[
+    Api {
+        id: "openrouter",
+        label: "OpenRouter",
+        kind: ProviderKind::Openai,
+        base: "https://openrouter.ai/api/v1",
+        env: "OPENROUTER_API_KEY",
+        models: &[
+            "openrouter/auto",
+            "anthropic/claude-sonnet-4.5",
+            "openai/gpt-5",
+        ],
+    },
+    Api {
+        id: "openai",
+        label: "OpenAI",
+        kind: ProviderKind::Responses,
+        base: "https://api.openai.com/v1",
+        env: "OPENAI_API_KEY",
+        models: &["gpt-5.4", "gpt-5-mini", "gpt-4.1"],
+    },
+    Api {
+        id: "anthropic",
+        label: "Anthropic",
+        kind: ProviderKind::Anthropic,
+        base: "https://api.anthropic.com",
+        env: "ANTHROPIC_API_KEY",
+        models: &["claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"],
+    },
+    Api {
+        id: "xai",
+        label: "xAI",
+        kind: ProviderKind::Openai,
+        base: "https://api.x.ai/v1",
+        env: "XAI_API_KEY",
+        models: &["grok-4.3", "grok-4-fast-reasoning"],
+    },
+];
+
+fn managed(p: &ProviderConfig) -> Option<&'static Api> {
+    APIS.iter().find(|a| {
+        a.id == p.id
+            && a.kind == p.kind
+            && p.auth.is_none()
+            && p.base_url
+                .as_deref()
+                .unwrap_or(match p.kind {
+                    ProviderKind::Anthropic => "https://api.anthropic.com",
+                    _ => "https://api.openai.com/v1",
+                })
+                .trim_end_matches('/')
+                == a.base
+    })
+}
+
+pub fn merge(c: &mut Config) {
+    for a in APIS {
+        if !c.providers.iter().any(|p| p.id == a.id) {
+            c.providers.push(ProviderConfig {
+                id: a.id.into(),
+                kind: a.kind.clone(),
+                base_url: Some(a.base.into()),
+                api_key_env: Some(a.env.into()),
+                auth: None,
+                effort: None,
+                models: vec![],
+            });
+        }
+    }
+    for p in &mut c.providers {
+        if let Some(a) = managed(p) {
+            p.api_key_env.get_or_insert(a.env.into());
+            for id in a.models {
+                if !p.models.iter().any(|m| m.id == *id) {
+                    p.models.push(ModelConfig {
+                        id: id.to_string(),
+                        context: 128000,
+                        max_output: 8192,
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn path(home: &Path, a: &Api, create: bool) -> Result<std::path::PathBuf> {
+    let mut path = home.to_owned();
+    for part in ["secrets", "providers"] {
+        path.push(part);
+        if create {
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            if let Err(e) = builder.create(&path)
+                && e.kind() != ErrorKind::AlreadyExists
+            {
+                return Err(e.into());
+            }
+        }
+        match fs::symlink_metadata(&path) {
+            Ok(m) => ensure!(m.is_dir(), "Invalid credential directory"),
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        }
+        #[cfg(unix)]
+        if create {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    path.push(a.id);
+    if let Ok(m) = fs::symlink_metadata(&path) {
+        ensure!(m.is_file(), "Invalid credential file");
+    }
+    Ok(path)
+}
+
+pub fn credential(home: &Path, p: &ProviderConfig) -> Result<(Option<String>, &'static str)> {
+    if let Some(a) = managed(p) {
+        match fs::read_to_string(path(home, a, false)?) {
+            Ok(key) => {
+                ensure!(!key.trim().is_empty(), "Empty saved key");
+                return Ok((Some(key.trim().into()), "saved"));
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if let Some(var) = &p.api_key_env {
+        if let Ok(value) = std::env::var(var)
+            && !value.trim().is_empty()
+        {
+            return Ok((Some(value.trim().into()), "environment"));
+        }
+        if let Ok(file) = fs::read_to_string(home.join("env")) {
+            for line in file.lines().map(str::trim) {
+                if let Some((k, v)) = line.strip_prefix("export ").unwrap_or(line).split_once('=')
+                    && k.trim() == var
+                {
+                    let key = v.trim().trim_matches(['"', '\'']);
+                    if !key.is_empty() {
+                        return Ok((Some(key.into()), "environment"));
+                    }
+                }
+            }
+        }
+    }
+    Ok((None, "missing"))
+}
+
+pub fn describe(c: &Config, p: &ProviderConfig) -> Value {
+    let a = managed(p);
+    let source = credential(&c.home, p)
+        .map(|(_, s)| s)
+        .unwrap_or("storage error");
+    let connected = if p.auth.as_deref() == Some("chatgpt") {
+        c.home.join("secrets/chatgpt.json").is_file()
+    } else {
+        p.api_key_env.is_none() || matches!(source, "saved" | "environment")
+    };
+    json!({"id":p.id,"name":a.map(|a|a.label).unwrap_or(&p.id),"kind":format!("{:?}",p.kind).to_lowercase(),"managed":a.is_some(),"connected":connected,"source":source,"models":p.models.iter().map(|m|&m.id).collect::<Vec<_>>()})
+}
+
+async fn test(a: &Api, key: &str) -> Result<Value> {
+    let suffix = match a.id {
+        "anthropic" => "/v1/models",
+        "openrouter" => "/key",
+        _ => "/models",
+    };
+    let req = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(15))
+        .build()?
+        .get(format!("{}{suffix}", a.base));
+    let req = if a.id == "anthropic" {
+        req.header("anthropic-version", "2023-06-01")
+            .header("x-api-key", key)
+    } else {
+        req.bearer_auth(key)
+    };
+    let res = req
+        .send()
+        .await
+        .map_err(|_| anyhow::anyhow!("Unable to contact provider"))?;
+    ensure!(
+        res.status().is_success(),
+        "Credential check failed ({})",
+        res.status()
+    );
+    let data: Value = res.json().await.context("Invalid provider response")?;
+    ensure!(
+        data["data"].is_array() || (a.id == "openrouter" && data["data"].is_object()),
+        "Unexpected provider response"
+    );
+    let ids: Vec<_> = data["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v["id"].as_str())
+        .filter(|s| !s.contains(key))
+        .take(500)
+        .collect();
+    Ok(json!({"models":ids}))
+}
+
+pub async fn rpc(engine: &crate::engine::Engine, method: &str, args: &Value) -> Result<Value> {
+    let c = &engine.config;
+    let j = &engine.journal;
+    if method == "providers.list" {
+        let mut rows = vec![];
+        for p in &c.providers {
+            let mut row = describe(c, p);
+            row["selected"] = json!(j.preference(&format!("provider.{}", p.id))?);
+            rows.push(row);
+        }
+        return Ok(json!({"defaultModel":engine.default_model()?,"providers":rows}));
+    }
+    let id = args["id"].as_str().context("Missing provider")?;
+    let p = c
+        .providers
+        .iter()
+        .find(|p| p.id == id)
+        .context("Unknown provider")?;
+    let model = args["model"].as_str().unwrap_or("").trim();
+    ensure!(
+        model.len() <= 256 && !model.starts_with('-') && !model.contains(char::is_control),
+        "Invalid model"
+    );
+    if method == "providers.setDefault" {
+        ensure!(
+            !model.is_empty() && describe(c, p)["connected"] == true,
+            "Connect this provider and choose a model first"
+        );
+        let selection = format!("{id}/{model}");
+        c.resolve(&selection)?;
+        j.set_preference("defaultModel", &selection)?;
+        return Ok(json!({}));
+    }
+    let a = managed(p).context("This provider is configured in runtime.toml")?;
+    let key = args["key"].as_str().unwrap_or("").trim();
+    ensure!(
+        key.len() <= 8192 && !key.contains(char::is_whitespace),
+        "Invalid API key"
+    );
+    match method {
+        "providers.test" => {
+            let value = if key.is_empty() {
+                credential(&c.home, p)?.0.context("Enter an API key")?
+            } else {
+                key.into()
+            };
+            return test(a, &value).await;
+        }
+        "providers.save" => {
+            if !key.is_empty() || args["migrate"] == true {
+                let value = if key.is_empty() {
+                    credential(&c.home, p)?.0.context("No environment key")?
+                } else {
+                    key.into()
+                };
+                crate::files::write_private(&path(&c.home, a, true)?, value.as_bytes())?;
+            }
+            if !model.is_empty() {
+                j.set_preference(&format!("provider.{id}"), model)?;
+            }
+        }
+        "providers.remove" => {
+            if let Err(e) = fs::remove_file(path(&c.home, a, false)?)
+                && e.kind() != ErrorKind::NotFound
+            {
+                return Err(e.into());
+            }
+        }
+        _ => bail!("Unknown provider method"),
+    }
+    Ok(describe(c, p))
+}

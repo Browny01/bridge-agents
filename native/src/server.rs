@@ -22,8 +22,11 @@ use tokio_tungstenite::tungstenite::http::StatusCode;
 pub const PROTOCOL: &str = "bridge-native-v1";
 
 pub fn load_or_create_token(home: &Path) -> Result<String> {
-    let path = home.join("token");
-    if let Ok(t) = std::fs::read_to_string(&path)
+    private_token(&home.join("token"))
+}
+
+fn private_token(path: &Path) -> Result<String> {
+    if let Ok(t) = std::fs::read_to_string(path)
         && t.trim().len() >= 32
     {
         return Ok(t.trim().to_string());
@@ -33,7 +36,7 @@ pub fn load_or_create_token(home: &Path) -> Result<String> {
         uuid::Uuid::new_v4().simple(),
         uuid::Uuid::new_v4().simple()
     );
-    crate::files::write_private(&path, token.as_bytes())?;
+    crate::files::write_private(path, token.as_bytes())?;
     Ok(token)
 }
 
@@ -65,6 +68,7 @@ pub async fn serve_bound(engine: Arc<Engine>, listener: TcpListener, sidecar: bo
     let addr = listener.local_addr()?;
     crate::gate::set_runtime_port(addr.port());
     let token = load_or_create_token(&engine.config.home)?;
+    private_token(&engine.config.home.join("admin-token"))?;
     let link =
         crate::agent_link::AgentLink::open(&engine.config.home, engine.config.agent_link.clone())?;
     match crate::agent_link::start(link.clone()).await {
@@ -205,6 +209,7 @@ async fn connection(
     token: String,
     link: Arc<crate::agent_link::AgentLink>,
 ) -> Result<()> {
+    let local = stream.peer_addr()?.ip().is_loopback();
     let mut peek = [0u8; 24];
     if let Ok(Ok(n)) =
         tokio::time::timeout(std::time::Duration::from_secs(5), stream.peek(&mut peek)).await
@@ -272,7 +277,20 @@ async fn connection(
         let id = req.get("id").cloned().unwrap_or(Value::Null);
         let method = req["method"].as_str().unwrap_or("").to_string();
         let params = req.get("params").cloned().unwrap_or(json!({}));
-        let reply = if method == "events.subscribe" {
+        let reply = if method.starts_with("providers.") {
+            if local
+                && std::fs::read_to_string(engine.config.home.join("admin-token")).is_ok_and(
+                    |token| {
+                        token.trim().len() >= 32
+                            && ct_eq(token.trim(), req["adminToken"].as_str().unwrap_or(""))
+                    },
+                )
+            {
+                crate::providers::rpc(&engine, &method, &params).await
+            } else {
+                Err(anyhow!("Local provider administration required"))
+            }
+        } else if method == "events.subscribe" {
             subscribe(&engine, &params, out_tx.clone()).map(|(handle, reply)| {
                 subscriptions.push(handle);
                 reply
@@ -958,7 +976,9 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
             "protocol": PROTOCOL,
             "seq": j.last_seq()?,
             "journal": j.id()?,
-            "providers": engine.config.providers.iter().map(|p| json!({"id": p.id, "kind": format!("{:?}", p.kind).to_lowercase(), "models": p.models.iter().map(|m| &m.id).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+            "providerManagement":true,
+            "defaultModel":engine.default_model()?,
+            "providers": engine.config.providers.iter().map(|p|crate::providers::describe(&engine.config,p)).collect::<Vec<_>>(),
             "memoryHistory": engine.memory.history_available,
             "sandbox": crate::sandbox::support(),
             "desktop": crate::desktop::support(),

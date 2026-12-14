@@ -696,15 +696,15 @@ export class BridgeNativeProvider implements AgentProvider {
   }
 
   async models(): Promise<ModelCatalog> {
-    const d = await this.rpc.call<{ providers: { id: string; models: string[] }[] }>(
-      'runtime.describe',
-    );
+    const d = await this.rpc.call<{
+      providers: { id: string; name?: string; connected?: boolean; models: string[] }[];
+    }>('runtime.describe');
     return {
       providers: d.providers.map((p) => ({
         id: p.id,
-        name: p.id,
+        name: p.name ?? p.id,
         models: p.models,
-        connected: true,
+        connected: p.connected ?? true,
       })),
     };
   }

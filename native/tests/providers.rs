@@ -1,0 +1,121 @@
+use bridge_native::{
+    config::{Config, ProviderKind},
+    engine::Engine,
+    model::{Request, complete},
+    providers::{credential, rpc},
+};
+use serde_json::json;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+#[tokio::test]
+async fn saved_keys_are_private_write_only_and_bound_to_official_endpoints() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = Config::load(d.path()).unwrap();
+    let p = &mut c.providers[0];
+    p.api_key_env = Some("BRIDGE_FIXTURE_LEGACY".into());
+    std::fs::write(
+        d.path().join("env"),
+        "export BRIDGE_FIXTURE_LEGACY='legacy-key'",
+    )
+    .unwrap();
+    let engine = Engine::open(c).unwrap();
+    let p = &engine.config.providers[0];
+    assert_eq!(credential(d.path(), p).unwrap().0.unwrap(), "legacy-key");
+    for key in ["first-key", "replacement-key"] {
+        let row = rpc(
+            &engine,
+            "providers.save",
+            &json!({"id":"openrouter","key":key}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(row["source"], "saved");
+        assert!(!row.to_string().contains(key));
+        assert_eq!(credential(d.path(), p).unwrap().0.unwrap(), key);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = d.path().join("secrets/providers/openrouter");
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                path.parent()
+                    .unwrap()
+                    .metadata()
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+        }
+    }
+    let mut custom = p.clone();
+    custom.base_url = Some("https://example.org".into());
+    assert_eq!(
+        credential(d.path(), &custom).unwrap().0.unwrap(),
+        "legacy-key"
+    );
+    rpc(&engine, "providers.remove", &json!({"id":"openrouter"}))
+        .await
+        .unwrap();
+    assert_eq!(credential(d.path(), p).unwrap().0.unwrap(), "legacy-key");
+    assert!(
+        rpc(&engine, "providers.save", &json!({"id":"../env","key":"x"}))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn all_api_profiles_decode_streamed_native_calls() {
+    let d = tempfile::tempdir().unwrap();
+    let c = Config::load(d.path()).unwrap();
+    for id in ["openrouter", "openai", "anthropic", "xai"] {
+        let (mut p, _) = c.resolve(&format!("{id}/vendor/nested")).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        p.base_url = Some(format!("http://{}", listener.local_addr().unwrap()));
+        p.api_key_env = None;
+        let events = match p.kind {
+            ProviderKind::Anthropic => vec![
+                json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":"run","id":"a"}}),
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"code\":\"1\"}"}}),
+                json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}),
+            ],
+            ProviderKind::Responses => vec![
+                json!({"type":"response.output_item.done","item":{"type":"function_call","call_id":"a","name":"run","arguments":"{\"code\":\"1\"}"}}),
+                json!({"type":"response.completed","response":{"status":"completed"}}),
+            ],
+            _ => vec![
+                json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"run","arguments":"{\"code\":"}}]}}]}),
+                json!({"choices":[{"finish_reason":"tool_calls","delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"1\"}"}}]}}]}),
+            ],
+        };
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.read_exact(&mut [0; 32]).await.unwrap();
+            let stream = events
+                .iter()
+                .map(|v| format!("data: {v}\n\n"))
+                .collect::<String>();
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{stream}",stream.len()).as_bytes()).await.unwrap();
+        });
+        let out = complete(
+            &p,
+            Request {
+                home: d.path(),
+                system: &[],
+                messages: &[],
+                tools: &[],
+                model: "vendor/nested",
+                max_tokens: 50,
+                cache_key: "fixture",
+                effort: None,
+                computer: None,
+            },
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.calls[0].args, r#"{"code":"1"}"#, "{id}");
+    }
+}

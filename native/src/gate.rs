@@ -35,6 +35,9 @@ fn default_protected(home: &Path, runtime_home: &Path) -> Vec<PathBuf> {
         ".hermes/.env",
         ".hermes/auth.json",
         ".codex/auth.json",
+        ".grok",
+        ".local/share/opencode",
+        ".config/opencode",
         ".claude/.credentials.json",
         ".npmrc",
         ".pypirc",
@@ -69,6 +72,20 @@ fn default_protected(home: &Path, runtime_home: &Path) -> Vec<PathBuf> {
     .iter()
     .map(|p| real_prefix(&home.join(p)))
     .collect();
+    for (var, suffix) in [
+        ("CODEX_HOME", "auth.json"),
+        ("CLAUDE_CONFIG_DIR", ".credentials.json"),
+        ("GROK_HOME", ""),
+        ("XDG_DATA_HOME", "opencode"),
+        ("XDG_CONFIG_HOME", "opencode"),
+    ] {
+        if let Some(dir) = std::env::var_os(var)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        {
+            v.push(real_prefix(&dir.join(suffix)));
+        }
+    }
     // The runtime's own state; agent workspaces may still live under the runtime home.
     for p in [
         "runtime.db",
@@ -76,6 +93,7 @@ fn default_protected(home: &Path, runtime_home: &Path) -> Vec<PathBuf> {
         "runtime.db-shm",
         "token",
         "a2a-token",
+        "admin-token",
         "runtime.toml",
         "blobs",
         "secrets",
