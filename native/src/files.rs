@@ -28,10 +28,14 @@ pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()
         opts.mode(0o600);
     }
     let mut f = opts.open(&tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
+    let written = f.write_all(bytes).and_then(|()| f.sync_all());
     drop(f);
-    std::fs::rename(&tmp, path)
+    // A failed write must not leave a partly written secret behind under the temporary name.
+    written
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
 }
 
 /// The MIME type for a file name, from its extension.

@@ -136,7 +136,9 @@ pub async fn complete_step(
     req: Request<'_>,
     on_text: &mut (dyn FnMut(&str) + Send),
 ) -> Result<Response> {
-    let response = match provider.kind {
+    // A cut-off or malformed tool call is not rejected here. The engine returns it to the model
+    // as a tool error so the model can retry, exactly as it did before built-in providers.
+    match provider.kind {
         ProviderKind::Openai => openai(provider, req, on_text).await,
         ProviderKind::Anthropic => anthropic(provider, req, on_text).await,
         ProviderKind::Responses => responses(provider, req, on_text).await,
@@ -157,23 +159,7 @@ pub async fn complete_step(
             }
             Ok(resp)
         }
-    }?;
-    if provider.kind != ProviderKind::Mock {
-        for call in &response.calls {
-            anyhow::ensure!(
-                !matches!(
-                    response.stop.as_str(),
-                    "" | "length" | "incomplete" | "max_tokens"
-                ) && !call.id.is_empty()
-                    && !call.name.is_empty()
-                    && serde_json::from_str::<Value>(&call.args).is_ok_and(
-                        |v| v.is_object() && (call.name != "run" || v["code"].is_string())
-                    ),
-                "Incomplete model tool call"
-            );
-        }
     }
-    Ok(response)
 }
 
 fn api_key(provider: &ProviderConfig, home: &std::path::Path) -> Result<Option<String>> {
