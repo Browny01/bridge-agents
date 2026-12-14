@@ -63,6 +63,11 @@ fn denied_paths_inside_a_write_root_stay_denied() {
     };
     let w = ws.display();
     for (script, what) in [
+        (
+            format!("touch {w}/new"),
+            "create directly in a split parent",
+        ),
+        (format!("truncate -s 0 {w}/secret"), "truncate by path"),
         (format!("cat {w}/secret"), "read a denied file"),
         (format!("echo x >> {w}/secret"), "append to a denied file"),
         (format!(": > {w}/secret"), "truncate a denied file"),
@@ -138,7 +143,6 @@ fn symlinks_never_lead_into_denied_paths() {
     std::os::unix::fs::symlink(ws.join("home/secrets"), ws.join("src/link")).unwrap();
     std::os::unix::fs::symlink(ws.join("home/secrets/k"), ws.join("filelink")).unwrap();
     let spec = Spec {
-        // Granted through a symlinked spelling of the workspace, too.
         write: vec![ws.clone()],
         deny: vec![ws.join("home/secrets")],
         network: false,

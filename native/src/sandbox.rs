@@ -5,7 +5,7 @@
 //!   command starts. Reads are allowed everywhere except protected paths; writes only in the
 //!   workspace, temp and caches; TCP connections can be blocked (kernel 6.7+).
 //! - macOS: Seatbelt through `/usr/bin/sandbox-exec`, with the same rules.
-//! - Elsewhere, or on kernels without Landlock: no OS sandbox (reported by `runtime.describe`).
+//! - Linux refuses sandboxed commands without Landlock ABI 3 or later (file truncation).
 //!
 //! Children never inherit the runtime's environment, which holds model API keys.
 
@@ -71,7 +71,7 @@ pub fn support() -> Support {
     #[cfg(target_os = "linux")]
     {
         let abi = landlock_abi();
-        if abi >= 1 {
+        if abi >= 3 {
             return Support {
                 kind: "landlock",
                 files: true,
@@ -159,6 +159,9 @@ pub fn command(spec: &Spec, program: &str, args: &[&str]) -> Result<Command> {
                 .args(args);
             c
         }
+        #[cfg(target_os = "linux")]
+        _ => bail!(UNENFORCED),
+        #[cfg(not(target_os = "linux"))]
         _ => {
             let mut c = Command::new(program);
             c.args(args);
@@ -299,7 +302,8 @@ fn open_exact(path: &Path) -> Result<Option<(std::os::fd::OwnedFd, bool)>> {
     Ok(Some((fd, kind == libc::S_IFDIR)))
 }
 
-const UNENFORCED: &str = "the Landlock sandbox could not be enforced on this kernel";
+#[cfg(target_os = "linux")]
+const UNENFORCED: &str = "the Landlock sandbox could not be enforced (requires ABI 3 or newer to protect against truncation)";
 
 /// Entry point of `bridge __sandbox SPEC -- PROGRAM ARGS…` (Linux). Any failure to establish
 /// the rules refuses to run the program (the caller sees exit code 126 and the reason).
@@ -339,9 +343,15 @@ pub fn enter(args: &[String]) -> Result<std::convert::Infallible> {
             .collect();
         grants(own, &inside, &mut write);
     }
-    let abi = ABI::V5;
+    // Request only rights this kernel supports so a partial filesystem ruleset is an error.
+    let abi = match landlock_abi() {
+        3 => ABI::V3,
+        4 => ABI::V4,
+        5.. => ABI::V5,
+        _ => bail!(UNENFORCED),
+    };
     let mut ruleset = Ruleset::default().handle_access(AccessFs::from_all(abi))?;
-    if !spec.network {
+    if !spec.network && abi >= ABI::V4 {
         ruleset = ruleset.handle_access(AccessNet::ConnectTcp)?;
     }
     let mut ruleset = ruleset.create()?;
@@ -361,7 +371,7 @@ pub fn enter(args: &[String]) -> Result<std::convert::Infallible> {
         }
     }
     let status = ruleset.restrict_self()?;
-    if status.ruleset == RulesetStatus::NotEnforced {
+    if status.ruleset != RulesetStatus::FullyEnforced {
         bail!(UNENFORCED);
     }
     let err = Command::new(program).args(&args[3..]).exec();

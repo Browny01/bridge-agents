@@ -47,7 +47,9 @@ An experimental CLI is used only after you click **Enable** on its row, on this 
 
 - **Claude Code:** `claude -p --tools "" --json-schema …` with `--safe-mode`, `--strict-mcp-config` and an empty MCP config, no session persistence and stream-JSON events. The step fails unless the session's only tool is the schema tool and it has no MCP servers. Its plugins, skills, agents, commands, hooks, settings and `CLAUDE.md` are unreadable. On macOS it may use its own keychain login.
 - **OpenCode v2:** always `--standalone`, so no background service is used or started, with a private config directory (your global plugins and MCP servers do not load) and its data directory left in place for its saved accounts. A generated primary agent denies every permission, so the model is offered no tools. OpenCode cannot enforce a schema, so Native extracts and validates the JSON reply and asks once for a repair before failing the step.
-- **Grok Build:** a private `GROK_HOME` with a generated config that turns off every Claude Code, Cursor and Codex import, a private leader socket and `--tools ""`, `--no-subagents`, `--no-memory`, `--no-plan`, `--disable-web-search`. The cached login is copied in and written back only if Grok refreshed it, the refreshed file is a regular file that keeps the original's fields, and the saved login has not changed since (so a login you renewed meanwhile is kept). The copy sits in the step's temporary directory, which another agent's shell on the same account can read while the step runs (Linux's sandbox cannot hide a folder inside a writable `/tmp`). That is one reason Grok stays disabled. Grok's `models` command exits 0 when signed out, so status reads its output and the saved login instead.
+- **Grok Build:** a private `GROK_HOME` with a generated config that turns off every Claude Code, Cursor and Codex import, a private leader socket and `--tools ""`, `--no-subagents`, `--no-memory`, `--no-plan`, `--disable-web-search`. The cached login is copied in and written back only if Grok refreshed it, the refreshed file is a regular file that keeps the original's fields, and the saved login has not changed since (so a login you renewed meanwhile is kept). Grok's `models` command exits 0 when signed out, so status reads its output and the saved login instead.
+
+Native creates a unique directory under `<Native home>/cli/` for each step (0700, with Native-written files at 0600). Each CLI sandbox can access only its own directory there. Agent shells and file tools cannot access the scratch tree. Dropping the step removes the directory and login copies on completion or cancellation. After a crash, the next CLI run clears step directories untouched for six hours. Unsandboxed programs running as the same user are outside this boundary.
 
 Anything a step starts, including processes that leave its process group, is stopped when the step ends or is cancelled: Linux and macOS match processes by their private working directory. A daemon that moves to another directory before it detaches is not found that way.
 
@@ -127,11 +129,13 @@ Every action a cell takes is checked against `~/.bridge-native/policy.toml`. Edi
 - sends and secret use need your approval, whatever the policy says;
 - shell commands run with no network access.
 
-**Sandbox.** `sh` and `py` run under Landlock on Linux (5.13+; network blocking needs 6.7+) and Seatbelt on macOS.
+**Sandbox.** `sh` and `py` run under Landlock on Linux (ABI 3+, normally Linux 6.2 or newer, with TCP blocking from 6.7) and Seatbelt on macOS.
 
 - They can read everything except credential stores and the runtime's own files.
 - They can write only to the workspace, temp folders and package caches. Add more with `[sandbox] writable` in `policy.toml`.
 - They never see the runtime's environment, so model API keys stay out of reach.
+
+Linux refuses sandboxed commands if it cannot enforce file protection, including protection against truncation. When a writable folder contains a protected path, Native grants access to existing siblings along the path. The shell cannot list those parent folders or create, remove or rename entries directly in them, even if the protected file does not exist yet. Existing sibling files remain editable and unprotected subfolders still allow new files. Keep the workspace separate from the runtime home for full access at the workspace root.
 
 **Secrets.** `bridge secret set github --host api.github.com` stores a value that cells use as `secret("github")`.
 

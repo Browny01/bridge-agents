@@ -70,11 +70,13 @@ Once a conversation has read web content (or other untrusted content such as unt
 
 ## Sandbox
 
-`sh` and `py` run under Landlock on Linux (5.13 or newer, network blocking needs 6.7 or newer) and Seatbelt on macOS.
+`sh` and `py` run under Landlock on Linux (ABI 3 or newer, normally Linux 6.2 or newer, with TCP blocking from 6.7) and Seatbelt on macOS.
 
 * They can read everything except credential stores and the runtime's own files.
 * They can write only to the workspace, temp folders and package caches. Add more with `[sandbox] writable` in `policy.toml`.
 * They never see the runtime's environment, so model API keys stay out of reach.
+
+Linux refuses sandboxed commands if it cannot enforce file protection, including protection against truncation. When a writable folder contains a protected path, Native grants access to existing siblings along the path. The shell cannot list those parent folders or create, remove or rename entries directly in them, even if the protected file does not exist yet. Existing sibling files remain editable and unprotected subfolders still allow new files. Keep the workspace separate from the runtime home for full access at the workspace root.
 
 ## Secrets
 
