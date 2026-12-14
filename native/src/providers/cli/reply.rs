@@ -300,7 +300,21 @@ pub async fn complete(engine: &Engine, id: &str, req: Request<'_>) -> Result<Res
         &[]
     };
     let out = run(cmd, input, 180, |line| events.push(id, line)).await?;
-    ensure!(out.ok, "CLI exited unsuccessfully");
+    if !out.ok {
+        // Do not surface stderr itself. It can contain account details and prompts.
+        let reason = if out.stderr.contains("Permission denied")
+            || out.stderr.contains("Read-only file system")
+        {
+            "The CLI could not initialize inside the filesystem sandbox"
+        } else if out.stderr.contains("unknown feature")
+            || out.stderr.contains("unexpected argument")
+        {
+            "Installed CLI lacks required tool restrictions"
+        } else {
+            "CLI exited unsuccessfully"
+        };
+        bail!("{reason}");
+    }
     events.finish(
         req.tools.iter().any(|t| t.name == "run"),
         (transcript.len() as u64).div_ceil(3),

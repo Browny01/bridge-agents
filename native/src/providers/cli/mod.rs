@@ -162,6 +162,7 @@ fn auth(id: &str, out: &Output) -> &'static str {
     let data = serde_json::from_str::<Value>(&out.stdout).unwrap_or_default();
     let text = format!("{} {}", out.stdout, out.stderr).to_lowercase();
     match id {
+        "codex" if text.contains("not logged in") => "Sign in required",
         "codex" if out.ok && text.contains("logged in") => "Signed in",
         "claude-code" if out.ok && data["loggedIn"] == true => "Signed in",
         "claude-code" if data["loggedIn"] == false => "Sign in required",
@@ -192,8 +193,8 @@ async fn probe(engine: &Engine, cli: &Cli) -> Result<Value> {
     if runner::find(cli.bin).is_none() {
         return Ok(json!({"installed":false}));
     }
-    let dir = private_dir()?;
-    let command = |args: &[&str]| isolated(engine, cli, dir.path(), args);
+    // Give concurrent invocations separate XDG roots and startup locks.
+    let dirs = [private_dir()?, private_dir()?, private_dir()?];
     let help = match cli.id {
         "codex" => vec!["exec", "--help"],
         "opencode" => vec!["run", "--help"],
@@ -206,13 +207,29 @@ async fn probe(engine: &Engine, cli: &Cli) -> Result<Value> {
         _ => vec!["--leader-socket", "leader.sock", "models"],
     };
     let (version, help, login) = tokio::join!(
-        run(command(&["--version"])?, &[], 10, |_| Ok(())),
-        run(command(&help)?, &[], 10, |_| Ok(())),
-        run(command(&login)?, &[], 12, |_| Ok(()))
+        run(
+            isolated(engine, cli, dirs[0].path(), &["--version"])?,
+            &[],
+            15,
+            |_| Ok(())
+        ),
+        run(
+            isolated(engine, cli, dirs[1].path(), &help)?,
+            &[],
+            15,
+            |_| Ok(())
+        ),
+        run(
+            isolated(engine, cli, dirs[2].path(), &login)?,
+            &[],
+            20,
+            |_| Ok(())
+        )
     );
     let version = version.ok().filter(|o| o.ok).and_then(|o| {
         o.stdout
             .split_whitespace()
+            .map(|s| s.trim_start_matches('v'))
             .find(|s| s.contains('.') && s.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
             .map(String::from)
     });
@@ -275,6 +292,26 @@ async fn install(cli: &Cli) -> Result<String> {
         .await?
     };
     // Installer output can include registry credentials and private filesystem paths.
+    for line in out.stdout.lines().chain(out.stderr.lines()).take(1000) {
+        if let Some(code) = line.strip_prefix("npm error code ").filter(|code| {
+            code.len() <= 24
+                && code
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        }) {
+            log.push(format!("npm error code {code}"));
+        }
+        if let Some(amount) = line
+            .strip_prefix("added ")
+            .and_then(|s| s.split_whitespace().next())
+            .and_then(|n| n.parse::<usize>().ok())
+        {
+            log.push(format!("npm added {amount} packages"));
+        }
+        if log.len() >= 12 {
+            break;
+        }
+    }
     log.push(format!(
         "Installer {} ({} output lines)",
         if out.ok {

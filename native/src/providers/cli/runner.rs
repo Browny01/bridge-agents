@@ -31,6 +31,9 @@ pub fn search_path() -> std::ffi::OsString {
         }
     }
     dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
+    // Desktop services often see an inactive mise shim before a working system
+    // install. A shim is still useful when there is no directly installed binary.
+    dirs.sort_by_key(|p| p.ends_with("mise/shims"));
     std::env::join_paths(dirs).unwrap_or_default()
 }
 
@@ -95,6 +98,23 @@ pub fn isolated(engine: &Engine, cli: &super::Cli, dir: &Path, args: &[&str]) ->
     if cli.id == "opencode" {
         write.push(state.clone())
     }
+    if cli.id == "codex" && args.first() == Some(&"exec") && !args.contains(&"--help") {
+        // Only the CLI's pre-existing scratch and lock locations. Granting the
+        // entire parent under Landlock would also make hooks and config writable.
+        for name in [
+            "tmp",
+            ".tmp",
+            "thread-writer-locks",
+            "auth.lock",
+            "auth.json.lock",
+            ".sqlite-maintenance.lock",
+        ] {
+            let child = state.join(name);
+            if child.exists() && !child.is_symlink() {
+                write.push(child)
+            }
+        }
+    }
     for w in &write {
         let w = w.canonicalize().unwrap_or_else(|_| w.clone());
         ensure!(
@@ -133,7 +153,8 @@ pub fn isolated(engine: &Engine, cli: &super::Cli, dir: &Path, args: &[&str]) ->
                 "XDG_DATA_HOME",
                 state.parent().context("Invalid OpenCode state")?,
             )
-            .env("OPENCODE_DISABLE_AUTOUPDATE", "true"),
+            .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
+            .env("OPENCODE_DISABLE_MODELS_FETCH", "1"),
     };
     Ok(cmd)
 }

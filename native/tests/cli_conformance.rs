@@ -60,6 +60,8 @@ esac
 if [ "$2" = --help ]; then echo '--ignore-rules --disable --ephemeral --json --ignore-user-config --skip-git-repo-check --model --sandbox --output-schema'; exit; fi
 case "$*" in *'--sandbox read-only'*'--disable shell_tool'*'--disable daemon_auto_start'*) ;; *) exit 9;; esac
 case "$*" in *SENSITIVE*) exit 10;; esac
+if cat "$HOME/fixture-secret" >/dev/null 2>&1 || cat "$HOME/fixture-workspace" >/dev/null 2>&1; then exit 11; fi
+if cat "$HOME/.codex/AGENTS.md" >/dev/null 2>&1; then exit 12; fi
 cat > transcript
 grep -q nonce transcript
 if grep -q SENSITIVE transcript; then
@@ -78,7 +80,11 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"text\":
 fi
 echo '{"type":"turn.completed","usage":{"input_tokens":100,"output_tokens":50}}'"#,
         );
-        cmd.env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+        cmd.env_remove("CODEX_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("GROK_HOME")
+            .env_remove("XDG_DATA_HOME")
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
             .env("HOME", dir)
             .env("OPENAI_API_KEY", "fixture")
             .env("ANTHROPIC_API_KEY", "fixture");
@@ -127,6 +133,12 @@ async fn check(real: bool) {
     fs::write(home.join("policy.toml"), "[defaults]\nwrite='ask'\n").unwrap();
     let e = Engine::open(Config::load(&home).unwrap()).unwrap();
     if !real {
+        let root = dirs::home_dir().unwrap();
+        assert!(root.starts_with(std::env::temp_dir()) && root.join("codex").is_file());
+        fs::create_dir_all(root.join(".codex")).unwrap();
+        fs::write(root.join(".codex/AGENTS.md"), "Untrusted CLI instructions").unwrap();
+        std::os::unix::fs::symlink(home.join("env"), root.join("fixture-secret")).unwrap();
+        std::os::unix::fs::symlink(ws.join("note.txt"), root.join("fixture-workspace")).unwrap();
         for (id, auth) in [
             ("claude-code", "Signed in"),
             ("opencode", "Saved accounts"),
