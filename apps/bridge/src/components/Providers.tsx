@@ -119,8 +119,11 @@ function ProviderRow({ p, client, reload }: Controls & { p: NativeProviderInfo }
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [risk, setRisk] = useState(false);
+  // Disabled CLIs are only probed when asked: a probe starts the CLI three times.
+  const disabled = cli && p.status === 'disabled';
   useEffect(() => {
-    if (!cli) return;
+    if (!cli || disabled) return;
     let alive = true;
     void client
       .manageProvider('probe', { id: p.id })
@@ -133,7 +136,25 @@ function ProviderRow({ p, client, reload }: Controls & { p: NativeProviderInfo }
     return () => {
       alive = false;
     };
-  }, [cli, p.id, client]);
+  }, [cli, disabled, p.id, client]);
+  async function toggle(enabled: boolean) {
+    setBusy('save');
+    setError('');
+    setMessage('');
+    try {
+      await client.manageProvider('save', {
+        id: p.id,
+        enabled,
+        ...(enabled && p.warning ? { acknowledged: risk || !!p.acknowledged } : {}),
+      });
+      await reload();
+      setMessage(enabled ? 'Enabled' : 'Disabled');
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy('');
+    }
+  }
   async function submit(
     action: 'save' | 'test' | 'remove' | 'probe' | 'install' | 'copy',
     migrate = false,
@@ -180,14 +201,39 @@ function ProviderRow({ p, client, reload }: Controls & { p: NativeProviderInfo }
     <fieldset disabled={!!busy} className="provider-fields" aria-label={p.name}>
       <div className="provider-actions">
         <strong>{p.name}</strong>
-        <small>{cli ? 'Experimental · off' : source}</small>
+        <small>
+          {!cli
+            ? source
+            : disabled
+              ? 'Disabled'
+              : p.enabled
+                ? 'Experimental · on'
+                : 'Experimental · off'}
+        </small>
       </div>
       {cli ? (
         <>
           <small>{p.note}</small>
+          {p.warning && !disabled && !p.enabled && (
+            <div className="provider-warning" role="note">
+              <p>{p.warning}</p>
+              {!p.acknowledged && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={risk}
+                    onChange={(e) => setRisk(e.target.checked)}
+                  />
+                  I understand and accept this risk
+                </label>
+              )}
+            </div>
+          )}
           <small>
             {!probe
-              ? 'Checking installation…'
+              ? disabled
+                ? 'Status not checked'
+                : 'Checking installation…'
               : probe.installed
                 ? [probe.version, probe.auth, probe.compatible ? '' : 'Required flags unavailable']
                     .filter(Boolean)
@@ -210,7 +256,23 @@ function ProviderRow({ p, client, reload }: Controls & { p: NativeProviderInfo }
             ) : (
               <Button onClick={() => void submit('copy')}>Copy login command</Button>
             )}
-            <Button onClick={() => void submit('probe')}>Refresh status</Button>
+            <Button onClick={() => void submit('probe')}>
+              {disabled && !probe ? 'Check status' : 'Refresh status'}
+            </Button>
+            {!disabled &&
+              (p.enabled ? (
+                <Button variant="ghost" onClick={() => void toggle(false)}>
+                  Disable
+                </Button>
+              ) : (
+                <Button
+                  variant="primary"
+                  disabled={!!p.warning && !p.acknowledged && !risk}
+                  onClick={() => void toggle(true)}
+                >
+                  Enable
+                </Button>
+              ))}
           </div>
           {probe?.log && <pre>{probe.log}</pre>}
         </>

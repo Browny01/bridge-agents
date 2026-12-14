@@ -25,7 +25,12 @@ struct Cli {
     models: &'static [&'static str],
     flags: &'static [&'static str],
     note: &'static str,
+    /// `experimental` (opt-in, real conformance passed) or `disabled`.
+    status: &'static str,
+    /// Shown before enabling; enabling then requires an explicit acknowledgement.
+    warning: Option<&'static str>,
 }
+pub const CLAUDE_WARNING: &str = "Anthropic's terms don't allow using a Claude Pro or Max subscription login in third-party apps. Using it here could get your Anthropic account limited, and you take that risk. The Anthropic API provider with an API key is the safe option.";
 const GROK_URL: &str = "https://x.ai/cli/unified/install.sh";
 const CLIS: &[Cli] = &[
     Cli {
@@ -47,6 +52,8 @@ const CLIS: &[Cli] = &[
             "--model",
         ],
         note: "Requires verified tool isolation. Subscription costs are unknown.",
+        status: "experimental",
+        warning: None,
     },
     Cli {
         id: "claude-code",
@@ -60,11 +67,16 @@ const CLIS: &[Cli] = &[
             "--json-schema",
             "--safe-mode",
             "--strict-mcp-config",
+            "--mcp-config",
             "--no-session-persistence",
+            "--disable-slash-commands",
             "--output-format",
+            "--verbose",
             "--model",
         ],
-        note: "Disabled pending a decision on Anthropic subscription terms.",
+        note: "Uses your Claude Code login. The Anthropic API provider is the safe option.",
+        status: "experimental",
+        warning: Some(CLAUDE_WARNING),
     },
     Cli {
         id: "grok-build",
@@ -72,7 +84,7 @@ const CLIS: &[Cli] = &[
         bin: "grok",
         package: None,
         login: "grok login",
-        models: &["grok-4.3", "grok-code-fast-1"],
+        models: &["grok-4.6", "grok-4.5"],
         flags: &[
             "--leader-socket",
             "--tools",
@@ -80,11 +92,14 @@ const CLIS: &[Cli] = &[
             "--json-schema",
             "--no-subagents",
             "--no-memory",
+            "--no-plan",
             "--disable-web-search",
             "--output-format",
             "--model",
         ],
-        note: "Tool, MCP and background leader isolation remain unverified.",
+        note: "Disabled until a signed-in conformance run verifies its reply events.",
+        status: "disabled",
+        warning: None,
     },
     Cli {
         id: "opencode",
@@ -92,9 +107,21 @@ const CLIS: &[Cli] = &[
         bin: "opencode",
         package: Some("@opencode/cli"),
         login: "opencode auth login",
-        models: &["openai/gpt-5.4", "anthropic/claude-sonnet-4-6"],
-        flags: &["--standalone", "--format", "--file", "--agent", "--model"],
-        note: "Requires v2. Saved accounts do not guarantee model access or tool isolation.",
+        models: &[
+            "openrouter/~anthropic/claude-haiku-latest",
+            "openrouter/~openai/gpt-mini-latest",
+        ],
+        flags: &[
+            "--standalone",
+            "--archived",
+            "--format",
+            "--file",
+            "--agent",
+            "--model",
+        ],
+        note: "Requires v2. Saved accounts do not guarantee model access.",
+        status: "experimental",
+        warning: None,
     },
 ];
 
@@ -156,9 +183,53 @@ pub fn describe(p: &ProviderConfig) -> Value {
     let Ok(cli) = lookup(&p.id) else {
         return json!({"id":p.id,"models":[],"connected":false});
     };
-    json!({"id":cli.id,"kind":"cli","name":cli.name,"models":cli.models,"connected":false,"experimental":true,"login":cli.login,"install":cli.install(),"note":cli.note})
+    json!({"id":cli.id,"kind":"cli","name":cli.name,"models":cli.models,"connected":false,"experimental":true,"status":cli.status,"warning":cli.warning,"login":cli.login,"install":cli.install(),"note":cli.note})
 }
-fn auth(id: &str, out: &Output) -> &'static str {
+
+fn flag(engine: &Engine, cli: &Cli, key: &str) -> Result<Option<bool>> {
+    Ok(engine
+        .journal
+        .preference(&format!("provider.{}.{key}", cli.id))?
+        .map(|v| v == "1"))
+}
+fn status(engine: &Engine, cli: &Cli) -> &'static str {
+    if engine.config.conformance_clis.iter().any(|c| c == cli.id) {
+        "experimental"
+    } else {
+        cli.status
+    }
+}
+/// Whether turns may use this CLI. Acknowledgements persist even while disabled.
+fn enabled(engine: &Engine, cli: &Cli) -> Result<bool> {
+    if status(engine, cli) == "disabled" {
+        return Ok(false);
+    }
+    let on = flag(engine, cli, "enabled")?
+        .unwrap_or(cli.id == "codex" && engine.config.experimental_codex);
+    Ok(on && (cli.warning.is_none() || flag(engine, cli, "acknowledged")? == Some(true)))
+}
+/// Per-user state for `providers.list`.
+pub fn settings(engine: &Engine, p: &ProviderConfig) -> Result<Value> {
+    let Ok(cli) = lookup(&p.id) else {
+        return Ok(json!({}));
+    };
+    let on = enabled(engine, cli)?;
+    let status = status(engine, cli);
+    Ok(
+        json!({"status":status,"enabled":on,"connected":on,"acknowledged":flag(engine,cli,"acknowledged")?==Some(true)}),
+    )
+}
+
+/// Grok prints its model list and exits 0 even when signed out, so the cached login must
+/// also hold something before the CLI counts as signed in.
+fn grok_saved(state: &Path) -> bool {
+    fs::read_to_string(state.join("auth.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.as_object().map(|o| !o.is_empty()))
+        .unwrap_or(false)
+}
+fn auth(id: &str, out: &Output, saved: bool) -> &'static str {
     let data = serde_json::from_str::<Value>(&out.stdout).unwrap_or_default();
     let text = format!("{} {}", out.stdout, out.stderr).to_lowercase();
     match id {
@@ -175,10 +246,12 @@ fn auth(id: &str, out: &Output) -> &'static str {
         }
         "grok-build"
             if out.ok
+                && saved
                 && !text.contains("not authenticated")
-                && text.lines().any(|s| s.trim_start().starts_with("grok-")) =>
+                && !text.contains("not signed in")
+                && text.lines().any(|s| s.contains("grok-")) =>
         {
-            "Models available"
+            "Signed in"
         }
         _ if ["not logged in", "not authenticated", "not signed in"]
             .iter()
@@ -193,6 +266,8 @@ async fn probe(engine: &Engine, cli: &Cli) -> Result<Value> {
     if runner::find(cli.bin).is_none() {
         return Ok(json!({"installed":false}));
     }
+    let saved = cli.id == "grok-build"
+        && grok_saved(&cli.state(&dirs::home_dir().context("No home directory")?));
     // Give concurrent invocations separate XDG roots and startup locks.
     let dirs = [private_dir()?, private_dir()?, private_dir()?];
     let help = match cli.id {
@@ -202,8 +277,11 @@ async fn probe(engine: &Engine, cli: &Cli) -> Result<Value> {
     };
     let login = match cli.id {
         "codex" => vec!["login", "status"],
-        "opencode" => vec!["auth", "list", "--format", "json"],
+        // Without --standalone, OpenCode waits on (or starts) its background service.
+        "opencode" => vec!["auth", "list", "--standalone", "--format", "json"],
         "claude-code" => vec!["auth", "status"],
+        // A private socket keeps `models` off any shared leader. The ACP authenticate
+        // path is avoided because it opens a browser when signed out.
         _ => vec!["--leader-socket", "leader.sock", "models"],
     };
     let (version, help, login) = tokio::join!(
@@ -226,6 +304,7 @@ async fn probe(engine: &Engine, cli: &Cli) -> Result<Value> {
             |_| Ok(())
         )
     );
+    runner::sync_login(cli, dirs[2].path())?;
     let version = version.ok().filter(|o| o.ok).and_then(|o| {
         o.stdout
             .split_whitespace()
@@ -244,7 +323,7 @@ async fn probe(engine: &Engine, cli: &Cli) -> Result<Value> {
             })
         });
     Ok(
-        json!({"installed":true,"version":version.as_deref().unwrap_or("Version unknown"),"compatible":compatible,"auth":login.map(|o|auth(cli.id,&o)).unwrap_or("Unknown")}),
+        json!({"installed":true,"version":version.as_deref().unwrap_or("Version unknown"),"compatible":compatible,"auth":login.map(|o|auth(cli.id,&o,saved)).unwrap_or("Unknown")}),
     )
 }
 
@@ -329,9 +408,55 @@ pub async fn manage(
     p: &ProviderConfig,
     method: &str,
     model: &str,
+    args: &Value,
 ) -> Result<Value> {
     let cli = lookup(&p.id)?;
+    let set = |key: &str, on: bool| {
+        engine.journal.set_preference(
+            &format!("provider.{}.{key}", cli.id),
+            if on { "1" } else { "0" },
+        )
+    };
     match method {
+        // Only reachable over the local admin connection, like every providers.* method.
+        "providers.save" if args["enabled"].is_boolean() => {
+            let on = args["enabled"] == true;
+            if on {
+                ensure!(
+                    status(engine, cli) != "disabled",
+                    "{} is disabled. {}",
+                    cli.name,
+                    cli.note
+                );
+                if cli.warning.is_some() {
+                    if args["acknowledged"] == true {
+                        set("acknowledged", true)?;
+                    }
+                    ensure!(
+                        flag(engine, cli, "acknowledged")? == Some(true),
+                        "Confirm the warning before enabling {}",
+                        cli.name
+                    );
+                }
+            }
+            set("enabled", on)?;
+            if !model.is_empty() {
+                engine
+                    .journal
+                    .set_preference(&format!("provider.{}", cli.id), model)?;
+            }
+            settings(engine, p)
+        }
+        "providers.setDefault" => {
+            ensure!(
+                !model.is_empty() && enabled(engine, cli)?,
+                "Enable this CLI and choose a model first"
+            );
+            let selection = format!("{}/{model}", cli.id);
+            engine.config.resolve(&selection)?;
+            engine.journal.set_preference("defaultModel", &selection)?;
+            Ok(json!({}))
+        }
         "providers.probe" => probe(engine, cli).await,
         "providers.install" => {
             ensure!(runner::find(cli.bin).is_none(), "Already installed");
@@ -360,12 +485,12 @@ mod tests {
             stdout: "You are not authenticated.".into(),
             stderr: String::new(),
         };
-        assert_eq!(auth("grok-build", &out), "Sign in required");
-        assert_eq!(auth("codex", &out), "Sign in required");
+        assert_eq!(auth("grok-build", &out, true), "Sign in required");
+        assert_eq!(auth("codex", &out, false), "Sign in required");
         out.stdout = "{}".into();
-        assert_eq!(auth("opencode", &out), "Unknown");
+        assert_eq!(auth("opencode", &out, false), "Unknown");
         out.stdout = r#"{"loggedIn":true}"#.into();
-        assert_eq!(auth("claude-code", &out), "Signed in");
+        assert_eq!(auth("claude-code", &out, false), "Signed in");
         assert!(lookup("npm").is_err());
     }
 }

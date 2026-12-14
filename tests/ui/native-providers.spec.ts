@@ -4,9 +4,16 @@ import { connectNative, openSettings } from './native-fixture';
 test('local credentials, default model, fallback and experimental CLI setup', async ({ page }) => {
   let defaultModel = 'openrouter/openrouter/auto';
   const saved = new Set<string>(),
-    installed = new Set<string>();
+    installed = new Set<string>(),
+    enabled = new Set<string>(),
+    acknowledged = new Set<string>();
+  const probes: string[] = [];
+  const saves: Record<string, unknown>[] = [];
   const apis = ['openrouter', 'openai', 'anthropic', 'xai'];
   const clis = ['codex', 'claude-code', 'grok-build', 'opencode'];
+  // The runtime's text (CLAUDE_WARNING in native/src/providers/cli/mod.rs).
+  const warning =
+    "Anthropic's terms don't allow using a Claude Pro or Max subscription login in third-party apps. Using it here could get your Anthropic account limited, and you take that risk. The Anthropic API provider with an API key is the safe option.";
   await connectNative(page, {
     'providers.list': () => ({
       defaultModel,
@@ -25,15 +32,27 @@ test('local credentials, default model, fallback and experimental CLI setup', as
           name: id,
           kind: 'cli',
           models: ['model'],
-          connected: false,
+          connected: enabled.has(id),
+          enabled: enabled.has(id),
+          acknowledged: acknowledged.has(id),
+          status: id === 'grok-build' ? 'disabled' : 'experimental',
+          warning: id === 'claude-code' ? warning : null,
           login: id + ' login',
           install: 'npm install ' + id,
         })),
       ],
     }),
     'providers.test': () => ({ models: ['vendor/nested'] }),
-    'providers.save': ({ id }) => {
-      saved.add(String(id));
+    'providers.save': (params) => {
+      const id = String(params.id);
+      if (typeof params.enabled === 'boolean') {
+        saves.push(params);
+        if (params.acknowledged === true) acknowledged.add(id);
+        if (params.enabled) enabled.add(id);
+        else enabled.delete(id);
+        return { enabled: params.enabled };
+      }
+      saved.add(id);
       return {};
     },
     'providers.remove': ({ id }) => {
@@ -44,12 +63,15 @@ test('local credentials, default model, fallback and experimental CLI setup', as
       defaultModel = id + '/' + model;
       return {};
     },
-    'providers.probe': ({ id }) => ({
-      installed: installed.has(String(id)),
-      version: '2.0',
-      auth: 'Signed in',
-      compatible: true,
-    }),
+    'providers.probe': ({ id }) => (
+      probes.push(String(id)),
+      {
+        installed: installed.has(String(id)),
+        version: '2.0',
+        auth: 'Signed in',
+        compatible: true,
+      }
+    ),
     'providers.install': ({ id }) => {
       installed.add(String(id));
       return { installed: true, version: '2.0', auth: 'Sign in required', log: 'installed' };
@@ -75,7 +97,7 @@ test('local credentials, default model, fallback and experimental CLI setup', as
   expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(
     'fixture-private-key',
   );
-  for (const id of clis) {
+  for (const id of clis.filter((id) => id !== 'grok-build')) {
     const row = page.getByRole('group', { name: id, exact: true });
     await row.getByRole('button', { name: 'Install' }).click();
     await expect(row.getByText(/Sign in required/)).toBeVisible();
@@ -83,6 +105,40 @@ test('local credentials, default model, fallback and experimental CLI setup', as
     await expect(row.getByText(/Signed in/)).toBeVisible();
     await expect(row.getByText('Experimental · off')).toBeVisible();
   }
+  // Disabled CLIs are not started when the page opens; they are probed on request only.
+  const grok = page.getByRole('group', { name: 'grok-build', exact: true });
+  await expect(grok.getByText('Disabled', { exact: true })).toBeVisible();
+  await expect(grok.getByText('Status not checked')).toBeVisible();
+  expect(probes).not.toContain('grok-build');
+  await expect(grok.getByRole('button', { name: 'Enable' })).toHaveCount(0);
+  await grok.getByRole('button', { name: 'Check status' }).click();
+  await expect(grok.getByRole('button', { name: 'Install' })).toBeVisible();
+  expect(probes.filter((id) => id === 'grok-build')).toHaveLength(1);
+
+  // Claude Code: a clear warning and an explicit confirmation before it can be enabled.
+  const claude = page.getByRole('group', { name: 'claude-code', exact: true });
+  await expect(claude.getByRole('note')).toContainText(warning);
+  await expect(claude.getByRole('note')).toContainText('API key');
+  const enable = claude.getByRole('button', { name: 'Enable' });
+  await expect(enable).toBeDisabled();
+  await claude.getByLabel('I understand and accept this risk').check();
+  await enable.click();
+  await expect(claude.getByText('Experimental · on')).toBeVisible();
+  expect(saves).toContainEqual({ id: 'claude-code', enabled: true, acknowledged: true });
+  await claude.getByRole('button', { name: 'Disable' }).click();
+  await expect(claude.getByText('Experimental · off')).toBeVisible();
+  // The acknowledgement persists: the warning stays visible, the checkbox does not return.
+  await expect(claude.getByRole('note')).toContainText(warning);
+  await expect(claude.getByLabel('I understand and accept this risk')).toHaveCount(0);
+  await expect(claude.getByRole('button', { name: 'Enable' })).toBeEnabled();
+
+  // Experimental CLIs without a warning enable directly and become selectable defaults.
+  const opencode = page.getByRole('group', { name: 'opencode', exact: true });
+  await opencode.getByRole('button', { name: 'Enable' }).click();
+  await expect(opencode.getByText('Experimental · on')).toBeVisible();
+  await expect(
+    page.getByRole('combobox', { name: 'Provider', exact: true }).locator('option[value=opencode]'),
+  ).toBeEnabled();
 });
 test('older Native runtimes do not expose credential fields', async ({ page }) => {
   await connectNative(page);

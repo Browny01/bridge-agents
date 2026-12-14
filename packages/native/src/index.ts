@@ -297,6 +297,12 @@ export type NativeProviderInfo = {
   login?: string;
   install?: string;
   note?: string;
+  /** CLI providers: `experimental` (opt-in) or `disabled`. */
+  status?: string;
+  /** CLI providers that must be acknowledged before they can be enabled. */
+  warning?: string | null;
+  enabled?: boolean;
+  acknowledged?: boolean;
 };
 export type NativeProviderList = { defaultModel: string; providers: NativeProviderInfo[] };
 export type Probe = {

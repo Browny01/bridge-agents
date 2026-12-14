@@ -46,3 +46,22 @@
 .provider-actions > :is(small, strong):first-child {
   margin-right: auto;
 }
+.provider-warning {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--danger);
+  border-radius: 8px;
+  font-size: 13px;
+}
+.provider-warning p {
+  margin: 0;
+}
+.provider-warning label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.provider-warning input[type='checkbox'] {
+  width: auto;
+}

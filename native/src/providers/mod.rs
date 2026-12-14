@@ -169,6 +169,56 @@ pub fn credential(home: &Path, p: &ProviderConfig) -> Result<(Option<String>, &'
     Ok((None, "missing"))
 }
 
+/// Provider error bodies explain most failures (unknown model, quota, bad request), but can
+/// echo credentials. Keep them, with anything key-like removed, on one bounded line.
+pub fn redact(body: &str) -> String {
+    redact_with(body, &[])
+}
+
+/// As [`redact`], and also removes each of `secrets` (the credentials this request was sent
+/// with) wherever they appear, however the provider quoted them.
+pub fn redact_with(body: &str, secrets: &[String]) -> String {
+    use std::sync::LazyLock;
+    static PATTERNS: LazyLock<[regex::Regex; 5]> = LazyLock::new(|| {
+        [
+            // `Authorization: Token x`, `"authorization":"Bearer x"`: the whole value.
+            regex::Regex::new(
+                r#"(?i)(\bauthorization\b"?\s*[:=]\s*["']?)(?:[a-z-]+\s+)?[^\s"',;&}]+"#,
+            )
+            .unwrap(),
+            // `Bearer x` anywhere else.
+            regex::Regex::new(r#"(?i)\b(bearer|basic)\s+[^\s"',;&]+"#).unwrap(),
+            // Labelled secrets, including prefixed names (`OPENROUTER_API_KEY=x`), quoted
+            // values with spaces and URL query parameters.
+            regex::Regex::new(
+                r#"(?i)(\b(?:[a-z0-9]+[_-])*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|password|passwd|credentials?|key)\b"?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s"',;&}]+)"#,
+            )
+            .unwrap(),
+            // Credentials inside a URL: `https://user:pass@host`.
+            regex::Regex::new(r"(://)[^/\s:@]+:[^/\s@]+@").unwrap(),
+            // Vendor key prefixes, JWTs, and any long opaque token.
+            regex::Regex::new(
+                r"(?:\b(?:sk|rk|pk|xai|gsk|sess|ghp|gho|ghu|ghs|github_pat|hf|nvapi|xox[abp]|AIza)[-_][A-Za-z0-9_\-]{8,}|\bAKIA[0-9A-Z]{16}\b|\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]*|\b[A-Za-z0-9_\-]{40,})",
+            )
+            .unwrap(),
+        ]
+    });
+    let mut flat = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    for secret in secrets.iter().map(|s| s.trim()).filter(|s| s.len() >= 6) {
+        flat = flat.replace(secret, "[redacted]");
+    }
+    let flat = PATTERNS[0].replace_all(&flat, "${1}[redacted]");
+    let flat = PATTERNS[1].replace_all(&flat, "$1 [redacted]");
+    let flat = PATTERNS[2].replace_all(&flat, "${1}[redacted]");
+    let flat = PATTERNS[3].replace_all(&flat, "${1}[redacted]@");
+    let flat = PATTERNS[4].replace_all(&flat, "[redacted]");
+    const CAP: usize = 500;
+    match flat.char_indices().nth(CAP) {
+        Some((i, _)) => format!("{}…", &flat[..i]),
+        None => flat.into_owned(),
+    }
+}
+
 pub fn describe(c: &Config, p: &ProviderConfig) -> Value {
     if p.kind == ProviderKind::Cli {
         return cli::describe(p);
@@ -206,11 +256,14 @@ async fn test(a: &Api, key: &str) -> Result<Value> {
         .send()
         .await
         .map_err(|_| anyhow::anyhow!("Unable to contact provider"))?;
-    ensure!(
-        res.status().is_success(),
-        "Credential check failed ({})",
-        res.status()
-    );
+    let status = res.status();
+    if !status.is_success() {
+        let body = redact_with(&res.text().await.unwrap_or_default(), &[key.to_string()]);
+        bail!(
+            "Credential check failed ({status}){}{body}",
+            if body.is_empty() { "" } else { ": " }
+        );
+    }
     let data: Value = res.json().await.context("Invalid provider response")?;
     ensure!(
         data["data"].is_array() || (a.id == "openrouter" && data["data"].is_object()),
@@ -235,6 +288,12 @@ pub async fn rpc(engine: &crate::engine::Engine, method: &str, args: &Value) -> 
         for p in &c.providers {
             let mut row = describe(c, p);
             row["selected"] = json!(j.preference(&format!("provider.{}", p.id))?);
+            if p.kind == ProviderKind::Cli
+                && let (Some(row), Value::Object(extra)) =
+                    (row.as_object_mut(), cli::settings(engine, p)?)
+            {
+                row.extend(extra);
+            }
             rows.push(row);
         }
         return Ok(json!({"defaultModel":engine.default_model()?,"providers":rows}));
@@ -251,7 +310,7 @@ pub async fn rpc(engine: &crate::engine::Engine, method: &str, args: &Value) -> 
         "Invalid model"
     );
     if p.kind == ProviderKind::Cli {
-        return cli::manage(engine, p, method, model).await;
+        return cli::manage(engine, p, method, model, args).await;
     }
     if method == "providers.setDefault" {
         ensure!(
@@ -301,4 +360,73 @@ pub async fn rpc(engine: &crate::engine::Engine, method: &str, args: &Value) -> 
         _ => bail!("Unknown provider method"),
     }
     Ok(describe(c, p))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{redact, redact_with};
+    #[test]
+    fn error_bodies_keep_the_reason_but_not_secrets() {
+        let body = r#"{"error":{"message":"Model gpt-9 not found","api_key":"abc123secret","hint":"Authorization: Bearer sk-proj-AAAAAAAAAAAAAAAAAAAA"}}"#;
+        let out = redact(body);
+        assert!(out.contains("Model gpt-9 not found"), "{out}");
+        for leak in ["abc123secret", "sk-proj", "AAAAAAAA"] {
+            assert!(!out.contains(leak), "{out}");
+        }
+        let out = redact("invalid key xai-0123456789abcdefghij and token=plain-secret-value");
+        assert!(
+            !out.contains("xai-0123") && !out.contains("plain-secret"),
+            "{out}"
+        );
+        assert!(out.starts_with("invalid key [redacted]"), "{out}");
+        // Ordinary words that contain "key" or "token" survive.
+        assert_eq!(
+            redact("monkey: 1, max_tokens: 2"),
+            "monkey: 1, max_tokens: 2"
+        );
+        // Header schemes other than Bearer, prefixed variable names, quoted values with spaces,
+        // URL credentials and query keys, JWTs.
+        for (body, leak) in [
+            ("Authorization: Token tok-12345-plain", "tok-12345"),
+            (
+                r#"{"authorization":"ApiKey plain-secret-1"}"#,
+                "plain-secret-1",
+            ),
+            ("OPENROUTER_API_KEY=plainvalue123 set", "plainvalue123"),
+            (r#"{"password": "my secret pass phrase"}"#, "pass phrase"),
+            ("see https://user:hunter2@api.example.com/v1", "hunter2"),
+            ("GET /v1/models?key=AbCdEf123456&alt=json", "AbCdEf123456"),
+            (
+                "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl",
+                "c2lnbmF0dXJl",
+            ),
+            (
+                "AKIAABCDEFGHIJKLMNOP is not allowed",
+                "AKIAABCDEFGHIJKLMNOP",
+            ),
+        ] {
+            let out = redact(body);
+            assert!(!out.contains(leak), "{body} -> {out}");
+        }
+        // The rest of the message stays useful.
+        assert_eq!(
+            redact("quota exceeded for ?key=AbCdEf123456&alt=json"),
+            "quota exceeded for ?key=[redacted]&alt=json"
+        );
+        // A credential this request was sent with is removed even when nothing marks it.
+        let out = redact_with(
+            "Incorrect key provided: hunter-two. Expected hunter-two or Bearer hunter-two",
+            &[
+                "Bearer hunter-two".into(),
+                "hunter-two".into(),
+                "abc".into(),
+            ],
+        );
+        assert!(!out.contains("hunter"), "{out}");
+        // Very short values are ignored, so ordinary words are not wiped out.
+        assert_eq!(redact_with("an abc here", &["abc".into()]), "an abc here");
+        let long = redact(&"word ".repeat(400));
+        assert!(long.chars().count() <= 501 && long.ends_with('…'));
+        assert_eq!(redact("  a\n\n b "), "a b");
+    }
 }

@@ -32,14 +32,33 @@ Use `runtime.toml` for custom endpoints, model prices, compute tiers and hard bu
 
 **Install** runs the displayed npm command or the official Grok HTTPS script as your user. Review the command first. It can change executable links or shell configuration. If installation fails, use the displayed command in your terminal. Copy the login command, sign in there, then **Refresh status**. Each CLI owns its credentials.
 
-| CLI         | Login                 | Availability                                                       |
-| ----------- | --------------------- | ------------------------------------------------------------------ |
-| Codex       | `codex login`         | Experimental, off by default                                       |
-| Claude Code | `claude auth login`   | Disabled pending review of Anthropic subscription terms            |
-| Grok Build  | `grok login`          | Disabled pending MCP and background leader isolation               |
-| OpenCode v2 | `opencode auth login` | Disabled pending tool isolation and structured output verification |
+| CLI         | Login                 | Availability                                                                     |
+| ----------- | --------------------- | -------------------------------------------------------------------------------- |
+| Codex       | `codex login`         | Experimental, off by default                                                     |
+| Claude Code | `claude auth login`   | Experimental, off by default. Enabling needs a confirmed warning (below)         |
+| OpenCode v2 | `opencode auth login` | Experimental, off by default                                                     |
+| Grok Build  | `grok login`          | Disabled until a signed-in conformance run verifies its reply events (see below) |
 
-Saved CLI model choices are preferences only. The experimental Codex adapter can be exercised with `cargo test --locked --test cli_conformance -- --ignored` from `native/` on a logged-in test machine. This uses real subscription quota and the Codex model must be available to your login (ChatGPT accounts reject some API-only models). On 2026-12-14 the sandboxed Codex 0.177.4 run initialized and reached the API but stopped at the account's usage limit, so the approval and Undo flow has not passed with the real binary yet. Native sends the folded transcript on each step and treats structured calls as proposals under its usual approval, checkpoint and Undo policies. CLI dollar costs are unknown, so hard dollar limits block these requests.
+An experimental CLI is used only after you click **Enable** on its row, on this computer. Enabled CLIs can be chosen under **Default model** or as an agent's model, such as `opencode/openrouter/~anthropic/claude-haiku-latest`. Disabled CLIs are not started when the page opens; **Check status** probes them on request.
+
+**Claude Code warning.** Anthropic's terms don't allow using a Claude Pro or Max subscription login in third-party apps. Using it in Bridge could get your Anthropic account limited, and you take that risk. The Anthropic API provider with an API key is the safe option. Bridge shows this before enabling and requires a ticked confirmation, which it remembers. Enabling, like all provider administration, works only over the local admin connection, and the runtime refuses Claude Code steps unless it is enabled and acknowledged. API keys are never passed to the CLI, so billing cannot silently switch to an API account.
+
+**How a CLI step runs.** The CLI acts only as the model. Native sends the folded transcript on each step, through stdin or an owner-only file and never on the command line, and accepts only a structured reply whose calls are proposals under Native's usual approval, checkpoint and Undo policies. Each step runs under the OS sandbox with a cleared environment in a fresh private directory. The CLI's own tools, MCP servers, plugins, skills, hooks, memory, sub-agents and web search are off, and any CLI tool event, unexpected event or malformed reply fails the step:
+
+- **Claude Code:** `claude -p --tools "" --json-schema …` with `--safe-mode`, `--strict-mcp-config` and an empty MCP config, no session persistence and stream-JSON events. The step fails unless the session's only tool is the schema tool and it has no MCP servers. Its plugins, skills, agents, commands, hooks, settings and `CLAUDE.md` are unreadable. On macOS it may use its own keychain login.
+- **OpenCode v2:** always `--standalone`, so no background service is used or started, with a private config directory (your global plugins and MCP servers do not load) and its data directory left in place for its saved accounts. A generated primary agent denies every permission, so the model is offered no tools. OpenCode cannot enforce a schema, so Native extracts and validates the JSON reply and asks once for a repair before failing the step.
+- **Grok Build:** a private `GROK_HOME` with a generated config that turns off every Claude Code, Cursor and Codex import, a private leader socket and `--tools ""`, `--no-subagents`, `--no-memory`, `--no-plan`, `--disable-web-search`. The cached login is copied in and written back only if Grok refreshed it, the refreshed file is a regular file that keeps the original's fields, and the saved login has not changed since (so a login you renewed meanwhile is kept). The copy sits in the step's temporary directory, which another agent's shell on the same account can read while the step runs (Linux's sandbox cannot hide a folder inside a writable `/tmp`). That is one reason Grok stays disabled. Grok's `models` command exits 0 when signed out, so status reads its output and the saved login instead.
+
+Anything a step starts, including processes that leave its process group, is stopped when the step ends or is cancelled: Linux and macOS match processes by their private working directory. A daemon that moves to another directory before it detaches is not found that way.
+
+CLI dollar costs are unknown, so hard dollar limits block these requests.
+
+**Conformance tests.** `cargo test --locked --test cli_conformance` runs scripted CLIs through deny, approve, Undo, OS-denied reads, malformed replies, tool events, cancellation with no leftover processes, and a prompt over 128 KiB. The real-binary tests are ignored by default and use your login and quota or credits: `cargo test --locked --test cli_conformance -- --ignored --exact real_opencode` (also `real_claude_code`, `real_grok_build`, `real_codex`). `BRIDGE_CONFORMANCE_MODEL` overrides the model. Results on 2026-12-14:
+
+- OpenCode 2.5.1: passed 3 of 3 runs with `openrouter/~anthropic/claude-haiku-latest`. With `openrouter/~openai/gpt-mini-latest` it passed 1 of 4: that model often answers in text instead of proposing the Native call.
+- Grok Build 1.0.112: the probe reports **Sign in required** on the test machine, so no step could run. Grok stays disabled until a signed-in run passes. `conformance_clis = ["grok-build"]` in `runtime.toml` unlocks it for that run only.
+- Claude Code 2.1.346: not yet run with the real binary. A manual sandbox-equivalent check confirmed that `--tools ""` with `--json-schema` leaves only the schema tool and returns `structured_output`. It stays experimental regardless.
+- Codex 0.177.4: earlier runs stopped at the account's usage limit, so the approval and Undo flow has not passed with the real binary yet.
 
 ## Runtime settings
 

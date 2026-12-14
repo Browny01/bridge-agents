@@ -10,6 +10,10 @@ pub struct Config {
     pub listen: String,
     #[serde(default)]
     pub experimental_codex: bool,
+    /// Development only: CLI adapters to treat as experimental although they are disabled,
+    /// for conformance runs. Enabling them still needs the local admin opt-in.
+    #[serde(default)]
+    pub conformance_clis: Vec<String>,
     #[serde(default)]
     pub providers: Vec<ProviderConfig>,
     #[serde(default)]

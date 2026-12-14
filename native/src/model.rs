@@ -243,10 +243,42 @@ impl Sse {
     }
 }
 
+/// The credentials a request carries (credential headers and key query parameters), so an
+/// error body that echoes one back can be scrubbed whatever shape the provider gave it.
+fn request_secrets(builder: &reqwest::RequestBuilder) -> Vec<String> {
+    let Some(req) = builder.try_clone().and_then(|b| b.build().ok()) else {
+        return vec![];
+    };
+    let mut out = vec![];
+    for (name, value) in req.headers() {
+        let name = name.as_str();
+        if value.is_sensitive()
+            || name == "authorization"
+            || name == "x-api-key"
+            || name.ends_with("api-key")
+        {
+            let value = value.to_str().unwrap_or_default().trim();
+            out.push(value.to_string());
+            // Without the scheme: `Bearer abc` is often echoed as just `abc`.
+            if let Some((_, token)) = value.split_once(' ') {
+                out.push(token.trim().to_string());
+            }
+        }
+    }
+    for (name, value) in req.url().query_pairs() {
+        if name.to_ascii_lowercase().contains("key") || name.to_ascii_lowercase().contains("token")
+        {
+            out.push(value.into_owned());
+        }
+    }
+    out
+}
+
 /// Sends a model request. Connection failures, rate limits and overload are tried again up
 /// to 3 more times with backoff; nothing has streamed yet, so a retry is invisible.
 async fn send(builder: reqwest::RequestBuilder) -> Result<reqwest::Response> {
     const RETRIES: u32 = 3;
+    let secrets = request_secrets(&builder);
     let mut n = 0;
     loop {
         let attempt = builder
@@ -261,7 +293,13 @@ async fn send(builder: reqwest::RequestBuilder) -> Result<reqwest::Response> {
                     .get("retry-after")
                     .and_then(|v| v.to_str().ok())
                     .map(String::from);
-                let error = anyhow::anyhow!("model API returned {status}");
+                let body = resp.text().await.unwrap_or_default();
+                let body = crate::providers::redact_with(&body, &secrets);
+                let error = if body.is_empty() {
+                    anyhow::anyhow!("model API returned {status}")
+                } else {
+                    anyhow::anyhow!("model API returned {status}: {body}")
+                };
                 if !transient(status) {
                     return Err(error);
                 }
@@ -993,6 +1031,28 @@ fn mock(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_credentials_are_collected_for_redaction() {
+        let client = reqwest::Client::new();
+        let mut key = reqwest::header::HeaderValue::from_static("Bearer tok-abc-123");
+        key.set_sensitive(true);
+        let b = client
+            .post("https://api.example.com/v1/chat?key=urlkey-456&alt=json")
+            .header("authorization", key)
+            .header("x-api-key", "xkey-789")
+            .header("content-type", "application/json");
+        let secrets = request_secrets(&b);
+        for want in [
+            "Bearer tok-abc-123",
+            "tok-abc-123",
+            "xkey-789",
+            "urlkey-456",
+        ] {
+            assert!(secrets.iter().any(|s| s == want), "{want} in {secrets:?}");
+        }
+        assert!(!secrets.iter().any(|s| s.contains("json") || s == "json"));
+    }
 
     #[test]
     fn sse_splits_lines_across_chunks() {
