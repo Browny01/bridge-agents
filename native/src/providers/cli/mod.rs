@@ -108,8 +108,8 @@ const CLIS: &[Cli] = &[
         package: Some("@opencode/cli"),
         login: "opencode auth login",
         models: &[
-            "openrouter/~openai/gpt-mini-latest",
             "openrouter/~anthropic/claude-haiku-latest",
+            "openrouter/~openai/gpt-mini-latest",
         ],
         flags: &[
             "--standalone",
@@ -304,6 +304,7 @@ async fn probe(engine: &Engine, cli: &Cli) -> Result<Value> {
             |_| Ok(())
         )
     );
+    runner::sync_login(cli, dirs[2].path())?;
     let version = version.ok().filter(|o| o.ok).and_then(|o| {
         o.stdout
             .split_whitespace()

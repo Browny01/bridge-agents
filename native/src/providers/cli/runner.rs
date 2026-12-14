@@ -66,6 +66,8 @@ pub fn isolated(engine: &Engine, cli: &super::Cli, dir: &Path, args: &[&str]) ->
     let allowed = match cli.id {
         "codex" => state.join("auth.json"),
         "claude-code" => state.join(".credentials.json"),
+        // Grok gets a private GROK_HOME with a copy of its login (see `grok_home`).
+        "grok-build" => PathBuf::new(),
         _ => state.clone(),
     };
     let allowed = allowed.canonicalize().unwrap_or(allowed);
@@ -108,22 +110,10 @@ pub fn isolated(engine: &Engine, cli: &super::Cli, dir: &Path, args: &[&str]) ->
     };
     deny.extend(foreign.iter().map(|p| home.join(p)));
     if cli.id == "grok-build" {
-        // Its own login stays readable. Config (MCP servers, hooks, plugins, skills,
-        // instructions, memory) does not.
-        for name in [
-            "config.toml",
-            "AGENTS.md",
-            "hooks",
-            "installed-plugins",
-            "plugins",
-            "skills",
-            "memory",
-            "mcp_credentials.json",
-            "managed_config.toml",
-            "settings_cache.json",
-        ] {
-            deny.push(state.join(name))
-        }
+        // Grok refuses to start when its config is unreadable, so the real home is denied
+        // whole and a private one stands in.
+        deny.push(state.clone());
+        grok_home(dir, &state)?;
     }
     for agent in engine.journal.agents()? {
         let workspace = PathBuf::from(agent.workspace);
@@ -151,20 +141,6 @@ pub fn isolated(engine: &Engine, cli: &super::Cli, dir: &Path, args: &[&str]) ->
     let mut write = vec![dir.to_owned(), PathBuf::from("/dev/null")];
     if cli.id == "opencode" {
         write.push(state.clone())
-    }
-    if cli.id == "grok-build" {
-        // Token refresh and the CLI's own logs. Sessions stay in the private directory.
-        for name in [
-            "auth.json",
-            "auth.json.lock",
-            "auth.json.commit.lock",
-            "logs",
-        ] {
-            let child = state.join(name);
-            if child.exists() && !child.is_symlink() {
-                write.push(child)
-            }
-        }
     }
     if cli.id == "codex" && args.first() == Some(&"exec") && !args.contains(&"--help") {
         // Only the CLI's pre-existing scratch and lock locations, plus the
@@ -207,14 +183,8 @@ pub fn isolated(engine: &Engine, cli: &super::Cli, dir: &Path, args: &[&str]) ->
     // Grok and OpenCode locate their login through GROK_HOME and XDG_DATA_HOME, so they get an
     // empty private HOME where no compatibility configs exist.
     let private_home = matches!(cli.id, "grok-build" | "opencode");
-    if private_home && !dir.join("home").is_dir() {
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(dir.join("home"))?;
+    if private_home {
+        private_mkdir(&dir.join("home"))?;
     }
     // API keys in the environment would silently switch billing away from the CLI login.
     cmd.env_clear()
@@ -244,7 +214,7 @@ pub fn isolated(engine: &Engine, cli: &super::Cli, dir: &Path, args: &[&str]) ->
             cmd.env("CLAUDE_CONFIG_DIR", state)
         }
         "claude-code" => &mut cmd,
-        "grok-build" => cmd.env("GROK_HOME", state),
+        "grok-build" => cmd.env("GROK_HOME", dir.join("grok")),
         _ => cmd
             .env(
                 "XDG_DATA_HOME",
@@ -256,6 +226,85 @@ pub fn isolated(engine: &Engine, cli: &super::Cli, dir: &Path, args: &[&str]) ->
             .env("OPENCODE_DISABLE_LSP_DOWNLOAD", "1"),
     };
     Ok(cmd)
+}
+
+/// Settings for the private GROK_HOME: no marketplace or update installs, and none of the
+/// Claude Code or Cursor content Grok imports by default (skills, rules, agents, MCP servers,
+/// hooks, sessions).
+const GROK_CONFIG: &str = r#"[cli]
+auto_update = false
+
+[marketplace]
+default_skills_installs_purged = true
+official_marketplace_auto_installed = true
+
+[compat.claude]
+skills = false
+rules = false
+agents = false
+mcps = false
+hooks = false
+sessions = false
+
+[compat.cursor]
+skills = false
+rules = false
+agents = false
+mcps = false
+hooks = false
+sessions = false
+
+[compat.codex]
+sessions = false
+"#;
+
+fn private_mkdir(path: &Path) -> Result<()> {
+    if !path.is_dir() {
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(path)?;
+    }
+    Ok(())
+}
+
+/// A private GROK_HOME holding only the generated config and a copy of the cached login.
+fn grok_home(dir: &Path, state: &Path) -> Result<()> {
+    let private = dir.join("grok");
+    private_mkdir(&private)?;
+    crate::files::write_private(&private.join("config.toml"), GROK_CONFIG.as_bytes())?;
+    if let Ok(auth) = std::fs::read(state.join("auth.json")) {
+        crate::files::write_private(&private.join("auth.json"), &auth)?;
+        crate::files::write_private(&dir.join("auth.orig"), &auth)?;
+    }
+    Ok(())
+}
+
+/// If Grok refreshed its login copy while the original stayed unchanged, the refreshed login
+/// replaces the original, so a rotated refresh token is never lost.
+pub fn sync_login(cli: &super::Cli, dir: &Path) -> Result<()> {
+    if cli.id != "grok-build" {
+        return Ok(());
+    }
+    let real = cli
+        .state(&dirs::home_dir().context("No home directory")?)
+        .join("auth.json");
+    let (Ok(orig), Ok(now)) = (
+        std::fs::read(dir.join("auth.orig")),
+        std::fs::read(dir.join("grok/auth.json")),
+    ) else {
+        return Ok(());
+    };
+    if now != orig
+        && serde_json::from_slice::<serde_json::Value>(&now).is_ok_and(|v| v.is_object())
+        && std::fs::read(&real).is_ok_and(|current| current == orig)
+    {
+        crate::files::write_private(&real, &now)?;
+    }
+    Ok(())
 }
 
 /// The invocation's process group plus anything that left it (`setsid`, daemons such as a

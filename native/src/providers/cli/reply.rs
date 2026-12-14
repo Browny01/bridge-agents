@@ -474,7 +474,9 @@ async fn step(
     } else {
         &[]
     };
-    let out = run(cmd, input, 180, |line| events.push(id, line)).await?;
+    let out = run(cmd, input, 180, |line| events.push(id, line)).await;
+    super::runner::sync_login(cli, dir.path())?;
+    let out = out?;
     if !out.ok {
         // Do not surface stderr itself. It can contain account details and prompts.
         let reason = if out.stderr.contains("Permission denied")
