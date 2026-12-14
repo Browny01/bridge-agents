@@ -39,7 +39,7 @@ Use `runtime.toml` for custom endpoints, model prices, compute tiers and hard bu
 | Grok Build  | `grok login`          | Disabled pending MCP and background leader isolation               |
 | OpenCode v2 | `opencode auth login` | Disabled pending tool isolation and structured output verification |
 
-Saved CLI model choices are preferences only. The experimental Codex adapter can be exercised with `cargo test --locked --test cli_conformance -- --ignored` from `native/` on a logged-in test machine. This uses real subscription quota. Native sends the folded transcript on each step and treats structured calls as proposals under its usual approval, checkpoint and Undo policies. CLI dollar costs are unknown, so hard dollar limits block these requests.
+Saved CLI model choices are preferences only. The experimental Codex adapter can be exercised with `cargo test --locked --test cli_conformance -- --ignored` from `native/` on a logged-in test machine. This uses real subscription quota and the Codex model must be available to your login (ChatGPT accounts reject some API-only models). On 2026-12-14 the sandboxed Codex 0.177.4 run initialized and reached the API but stopped at the account's usage limit, so the approval and Undo flow has not passed with the real binary yet. Native sends the folded transcript on each step and treats structured calls as proposals under its usual approval, checkpoint and Undo policies. CLI dollar costs are unknown, so hard dollar limits block these requests.
 
 ## Runtime settings
 

@@ -59,7 +59,9 @@ impl Events {
         match (id, kind) {
             ("codex", "thread.started" | "turn.started") => {}
             ("codex", "item.completed" | "item.started") => match v["item"]["type"].as_str() {
-                Some("reasoning") => {}
+                // Non-fatal notices, such as the intentionally blocked global AGENTS.md.
+                // Fatal failures arrive as top-level error or turn.failed events.
+                Some("reasoning" | "error") => {}
                 Some("agent_message") => {
                     if kind == "item.completed" {
                         ensure!(self.reply.is_none(), "Multiple assistant outputs");

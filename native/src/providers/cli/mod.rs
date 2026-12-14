@@ -34,7 +34,7 @@ const CLIS: &[Cli] = &[
         bin: "codex",
         package: Some("@openai/codex"),
         login: "codex login",
-        models: &["gpt-5.4", "gpt-5.3-codex"],
+        models: &["gpt-6.2-sol", "gpt-6-luna"],
         flags: &[
             "--json",
             "--ephemeral",

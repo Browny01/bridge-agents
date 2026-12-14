@@ -99,9 +99,11 @@ pub fn isolated(engine: &Engine, cli: &super::Cli, dir: &Path, args: &[&str]) ->
         write.push(state.clone())
     }
     if cli.id == "codex" && args.first() == Some(&"exec") && !args.contains(&"--help") {
-        // Only the CLI's pre-existing scratch and lock locations. Granting the
-        // entire parent under Landlock would also make hooks and config writable.
+        // Only the CLI's pre-existing scratch and lock locations, plus the
+        // installation ID it opens read-write at startup. Granting the entire
+        // parent under Landlock would also make hooks and config writable.
         for name in [
+            "installation_id",
             "tmp",
             ".tmp",
             "thread-writer-locks",

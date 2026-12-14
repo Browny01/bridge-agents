@@ -62,6 +62,7 @@ case "$*" in *'--sandbox read-only'*'--disable shell_tool'*'--disable daemon_aut
 case "$*" in *SENSITIVE*) exit 10;; esac
 if cat "$HOME/fixture-secret" >/dev/null 2>&1 || cat "$HOME/fixture-workspace" >/dev/null 2>&1; then exit 11; fi
 if cat "$HOME/.codex/AGENTS.md" >/dev/null 2>&1; then exit 12; fi
+echo '{"type":"item.completed","item":{"type":"error","message":"Failed to read global AGENTS.md"}}'
 cat > transcript
 grep -q nonce transcript
 if grep -q SENSITIVE transcript; then
@@ -129,7 +130,7 @@ async fn check(real: bool) {
     fs::create_dir_all(&home).unwrap();
     fs::write(ws.join("note.txt"), "before").unwrap();
     fs::write(home.join("env"), "FIXTURE_ONLY=private").unwrap();
-    fs::write(home.join("runtime.toml"),format!("experimental_codex=true\n[[agents]]\nid='default'\nname='Assistant'\nmodel='codex/gpt-5.4'\nworkspace='{}'\n",ws.display())).unwrap();
+    fs::write(home.join("runtime.toml"),format!("experimental_codex=true\n[[agents]]\nid='default'\nname='Assistant'\nmodel='codex/gpt-6-luna'\nworkspace='{}'\n",ws.display())).unwrap();
     fs::write(home.join("policy.toml"), "[defaults]\nwrite='ask'\n").unwrap();
     let e = Engine::open(Config::load(&home).unwrap()).unwrap();
     if !real {
