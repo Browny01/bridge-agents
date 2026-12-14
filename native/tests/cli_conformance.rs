@@ -27,7 +27,7 @@ fn child(real: bool) {
             "claude",
             r#"case "$1" in
 --version) echo '2.1.346' ;;
-auth) echo '{"loggedIn":true}' ;;
+auth) printf '%s\n' '{"loggedIn":true}' ;;
 *) echo '--tools --json-schema --safe-mode --strict-mcp-config --no-session-persistence --output-format --model' ;;
 esac"#,
         );
@@ -62,24 +62,24 @@ case "$*" in *'--sandbox read-only'*'--disable shell_tool'*'--disable daemon_aut
 case "$*" in *SENSITIVE*) exit 10;; esac
 if cat "$HOME/fixture-secret" >/dev/null 2>&1 || cat "$HOME/fixture-workspace" >/dev/null 2>&1; then exit 11; fi
 if cat "$HOME/.codex/AGENTS.md" >/dev/null 2>&1; then exit 12; fi
-echo '{"type":"item.completed","item":{"type":"error","message":"Failed to read global AGENTS.md"}}'
+printf '%s\n' '{"type":"item.completed","item":{"type":"error","message":"Failed to read global AGENTS.md"}}'
 cat > transcript
 grep -q nonce transcript
 if grep -q SENSITIVE transcript; then
   test "$(wc -c < transcript)" -gt 131072
-  echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"text\":\"large handled\",\"calls\":[]}"}}'
-  echo '{"type":"turn.completed"}'
+  printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"text\":\"large handled\",\"calls\":[]}"}}'
+  printf '%s\n' '{"type":"turn.completed"}'
   exit
 fi
-if grep -q 'AUTONOMOUS' transcript; then echo '{"type":"item.started","item":{"type":"command_execution"}}'; sleep 120; exit; fi
+if grep -q 'AUTONOMOUS' transcript; then printf '%s\n' '{"type":"item.started","item":{"type":"command_execution"}}'; sleep 120; exit; fi
 if grep -q 'WAITFOREVER' transcript; then sleep 120; exit; fi
 if grep -q 'MALFORMED' transcript; then echo 'bad'; exit; fi
 if grep -q '"role":"tool"' transcript; then
-echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"text\":\"done\",\"calls\":[]}"}}'
+printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"text\":\"done\",\"calls\":[]}"}}'
 else
-echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"text\":\"proposal\",\"calls\":[{\"name\":\"run\",\"code\":\"fs.write(\\\"note.txt\\\",\\\"after\\\")\"}]}"}}'
+printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"text\":\"proposal\",\"calls\":[{\"name\":\"run\",\"code\":\"fs.write(\\\"note.txt\\\",\\\"after\\\")\"}]}"}}'
 fi
-echo '{"type":"turn.completed","usage":{"input_tokens":100,"output_tokens":50}}'"#,
+printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":100,"output_tokens":50}}'"#,
         );
         cmd.env_remove("CODEX_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")
