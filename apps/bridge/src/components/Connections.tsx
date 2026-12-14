@@ -2,15 +2,11 @@ import { Fragment, useState, type FormEvent } from 'react';
 import {
   Bot,
   Cloud,
-  Code,
   ExternalLink,
   Laptop,
-  Network,
   Radio,
   ShieldCheck,
   Trash2,
-  Waypoints,
-  Inbox,
   type LucideIcon,
 } from 'lucide-react';
 import { Badge, Button, IconButton } from '@bridge/ui';
@@ -28,33 +24,60 @@ import { acpUnavailable } from '../lib/acp-transport';
 import { AgentLinkSetup } from './AgentLinkSetup';
 import { Group } from './settings-ui';
 import { BridgeNativeIcon } from './Brand';
+import { logoUrl, platformLogos, type LogoMark } from './platformLogos';
 
-const icons: Record<string, LucideIcon> = {
-  hermes: Bot,
-  openclaw: Waypoints,
-  ollama: Laptop,
-  lmstudio: Laptop,
+/** Neutral icons for rows without an official mark (see platformLogos.ts). */
+const fallbackIcons: Record<string, LucideIcon> = {
   'openai-compatible': Cloud,
-  a2a: Network,
-  'muse-code': Code,
-  xai: Cloud,
-  'meta-model-api': Cloud,
-  'grok-bot': Inbox,
-  'openai-dots': Inbox,
-  'muse-app': Inbox,
 };
 
-/** A row's leading tile. Bridge Native shows the Bridge app icon itself, edge to edge. */
+function Mark({ mark }: { mark: LogoMark }) {
+  const url = logoUrl(mark.file);
+  if (mark.mode !== 'mono')
+    return <img className="platform-mark" src={url} alt="" draggable={false} />;
+  const mask = `url("${url}")`;
+  return (
+    <span
+      className="platform-mark"
+      style={{ WebkitMaskImage: mask, maskImage: mask, backgroundColor: mark.color }}
+    />
+  );
+}
+
+/**
+ * A row's leading tile: the platform's official mark, or a neutral icon when there is none.
+ * App icons (Bridge Native, Muse Code) fill the tile edge to edge.
+ */
 function RowIcon({ platform, fallback }: { platform?: string; fallback: LucideIcon }) {
   if (platform === 'bridge-native')
     return (
-      <span className="s-row-icon s-row-icon-logo">
+      <span className="s-row-icon s-row-icon-logo" data-logo="bridge-native" aria-hidden="true">
         <BridgeNativeIcon />
       </span>
     );
-  const Icon = icons[platform ?? ''] ?? fallback;
+  const marks = platformLogos[platform ?? ''];
+  if (marks?.length === 1 && marks[0]!.mode === 'tile')
+    return (
+      <span className="s-row-icon s-row-icon-logo" data-logo={platform} aria-hidden="true">
+        <img src={logoUrl(marks[0]!.file)} alt="" draggable={false} />
+      </span>
+    );
+  if (marks)
+    return (
+      <span
+        className="s-row-icon platform-logo"
+        data-logo={platform}
+        data-marks={marks.length}
+        aria-hidden="true"
+      >
+        {marks.map((m) => (
+          <Mark key={m.file} mark={m} />
+        ))}
+      </span>
+    );
+  const Icon = fallbackIcons[platform ?? ''] ?? fallback;
   return (
-    <span className="s-row-icon">
+    <span className="s-row-icon" data-logo="fallback" aria-hidden="true">
       <Icon size={18} strokeWidth={1.5} aria-hidden="true" />
     </span>
   );
@@ -358,9 +381,7 @@ export function Connections() {
       )}
       <Group title="This computer">
         <div className="s-row">
-          <span className="s-row-icon">
-            <Laptop size={18} strokeWidth={1.5} aria-hidden="true" />
-          </span>
+          <RowIcon platform="hermes" fallback={Laptop} />
           <div className="s-row-copy">
             <span>Local Hermes</span>
             <small>Use the running gateway on this computer</small>
