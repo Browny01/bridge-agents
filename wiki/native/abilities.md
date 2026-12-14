@@ -22,8 +22,10 @@ Each agent has its own Chromium profile in `~/.bridge-native/browser/<agent>/`, 
 
 For apps with no API, command line or website, each agent gets its own screen.
 
-{% tabs %}
-{% tab title="Linux" %}
+<Tabs items={["Linux", "macOS"]}>
+
+<Tab value="Linux">
+
 A private virtual desktop: TigerVNC's `Xvnc`, its own D-Bus session with the accessibility bus, and a window manager if one is installed. It does not touch your screen or mouse. Apps the agent opens run with their own home folder (`~/.bridge-native/desktop/<agent>/home`), so settings and sign-ins persist and stay separate from yours. It starts on first use and stops after 60 idle minutes (`[desktop] idle_minutes`), never while you are watching or have control.
 
 On Debian or Ubuntu:
@@ -33,12 +35,16 @@ sudo apt-get install tigervnc-standalone-server at-spi2-core dbus tesseract-ocr 
 ```
 
 `bridge desktop status` lists what is missing.
-{% endtab %}
 
-{% tab title="macOS" %}
+</Tab>
+
+<Tab value="macOS">
+
 The agent uses your main display, with screenshots and Quartz mouse and keyboard events. Allow Bridge Native in **System Settings → Privacy & Security → Screen Recording** and **Accessibility**. Every conversation asks once before it uses your screen, and the agent stops when you move the mouse.
-{% endtab %}
-{% endtabs %}
+
+</Tab>
+
+</Tabs>
 
 Windows are read through accessibility (AT-SPI on Linux). Apps without an accessibility tree are read with OCR (needs `tesseract`).
 

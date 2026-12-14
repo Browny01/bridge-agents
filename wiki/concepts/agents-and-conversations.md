@@ -40,9 +40,11 @@ You can attach images and files to messages, start a conversation with a differe
 
 The panel on the right has tabs for the agent (name, description, instructions and model), its screen (when the platform provides one) and its routines.
 
-{% hint style="info" %}
+<Callout type="info">
+
 Model changes apply to **new** conversations, not ones already in progress.
-{% endhint %}
+
+</Callout>
 
 ## Related
 

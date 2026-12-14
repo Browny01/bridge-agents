@@ -10,11 +10,11 @@ Bridge's original code is MIT licensed and public on [GitHub](https://github.com
 
 ## Do I need Hermes to use Bridge?
 
-No. Hermes was the first backend, but Bridge also connects to Bridge Native, OpenClaw, Ollama, LM Studio, any OpenAI-compatible server, A2A agents and Muse Code. See [Platforms overview](../platforms/overview.md).
+No. Hermes was the first backend, but Bridge also connects to Bridge Native, OpenClaw, Ollama, LM Studio, OpenAI-compatible servers, A2A agents and Muse Code. See [Platforms overview](../platforms/overview.md).
 
 ## Do I need Bridge Native?
 
-No. It is Bridge's own optional runtime. Without it you can still use every other platform.
+No. It is Bridge's own optional runtime. Since v0.3.1 it ships inside the desktop app, but you only use it if you choose Bridge Native. You also need it for [Agent Link](../platforms/agent-link.md). Other adapters work independently. Bridge Native still needs a model provider key of your own.
 
 ## What platforms does Bridge run on?
 
@@ -30,11 +30,11 @@ The auto-updater is off in unsigned builds. Download a newer release and install
 
 ## Can Grok Bot, OpenAI Dots or Muse talk to Bridge?
 
-Yes, through [Agent Link](../platforms/agent-link.md), but they check in rather than being messaged, and you must publish Agent Link with your own HTTPS tunnel. It has not yet been verified against a live Grok Bot, Dot or Muse agent. Whether OpenAI Dots can use a custom connector is unverified.
+Bridge offers experimental [Agent Link](../platforms/agent-link.md) support. The agent must check in through your public HTTPS tunnel. It has not yet been verified against a live Grok Bot, Dot or Muse agent. Whether OpenAI Dots can use a custom connector is unverified.
 
 ## What is the difference between "Grok (xAI API)" and "Grok Bot"?
 
-Grok (xAI API) is the model, called with your API key. Grok Bot is the always-on agent app, which Bridge reaches only through Agent Link. The same applies to Muse Spark (model) and Muse (app).
+Grok (xAI API) is the model, called with your API key. Grok Bot is the always-on agent app, which would have to check in through Agent Link. The same applies to Muse Spark (model) and Muse (app).
 
 ## Where are my conversations stored?
 

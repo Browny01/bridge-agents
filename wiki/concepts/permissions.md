@@ -30,9 +30,11 @@ Each effect can be:
 
 "Always allow" writes a rule into `policy.toml` that you can read and remove. A policy whose examples do not hold is rejected as a whole, and until it is fixed only reads are allowed.
 
-{% hint style="info" %}
+<Callout type="info">
+
 Approval cards that wait too long expire as **deny**. Staged sends that nobody cancels go out when their undo window ends. Routine runs that need approval wait for the `approval_minutes` limit (30 by default) and then stop safely.
-{% endhint %}
+
+</Callout>
 
 ## Your computer and network are opt-in
 
@@ -51,9 +53,11 @@ not_match = ["http://localhost:8080/"]
 
 The `[defaults]` table sets the decision for each effect (`read`, `write`, `exec`, `fetch`, `send`, `secret`, `memory`, `tool`, `routine`, `computer`, `agent`) and holds `undo_seconds` (60 by default) and `approval_minutes` (30 by default). Setting `mode = "required"` under `[sandbox]` refuses shell commands when the OS sandbox is unavailable.
 
-{% hint style="info" %}
+<Callout type="info">
+
 Shell (`exec`) rules match the command's text. They steer an honest agent but are not a security boundary. The OS sandbox is.
-{% endhint %}
+
+</Callout>
 
 ## Prompt injection
 

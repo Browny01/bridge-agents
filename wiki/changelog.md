@@ -4,7 +4,34 @@ description: What changed in each Bridge release.
 
 # Changelog
 
-Release downloads and full notes are on the [GitHub releases page](https://github.com/Browny01/bridge-agents/releases). Both releases are unsigned, pre-1.0 builds.
+Release downloads and full notes are on the [GitHub releases page](https://github.com/Browny01/bridge-agents/releases). All releases so far (v0.2.0, v0.3.0 and v0.3.1) are unsigned, pre-1.0 builds. The macOS builds are not notarized, so the first launch needs right-click → **Open**, and the Linux packages are not signed.
+
+## v0.3.1
+
+Bridge Native is now bundled in the app. This is the first release where you do not install the runtime yourself.
+
+Bundled runtime:
+
+* The macOS and Linux downloads include the Bridge Native runtime as a Tauri sidecar (`bridge-runtime`). See [Install and run Bridge Native](native/install-and-run.md).
+* On launch, Bridge reuses a healthy runtime already listening at `127.0.0.1:9150`. Otherwise it starts the bundled one on a random localhost port.
+* The bundled runtime listens on localhost only and shuts down when you quit Bridge. A crash leaves no orphan runtime processes.
+* It keeps the same sandbox and approval defaults as a runtime you start yourself. Its token is kept in a file readable only by you (mode 0600).
+* **Settings → Connections** shows **Bridge Native, Included with Bridge**.
+* You still need your own provider key or model provider. Real model calls do not work without one.
+* To run your own runtime, `bridge serve` still works, and Bridge connects to a runtime that is already running.
+
+Bridge Native:
+
+* **Plan mode.** `/plan` drafts a plan and task list, and `/approve` lets the agent carry it out. See [Slash commands](native/slash-commands.md#plan-and-approve-a-task).
+* **Conversation history search.** The agent can use `history.search` and `history.read` to find and read your past chats, and `bridge history` searches them from a terminal. See [Command-line reference](native/cli.md).
+* **Per-step Undo** reverts the files a single step wrote. See [Undo](concepts/undo.md).
+* **Memory works without Git.** Without Git installed, per-step Undo is limited and Bridge shows a warning.
+* Uploads are no longer blocked while a shell command holds the workspace lock.
+* On macOS the app avoids triggering the developer-tools install popup.
+
+Still true in this release: the macOS build is not notarized, Linux packages are not signed, Windows and mobile are not included, the auto-updater is off, and Agent Link is off by default.
+
+Known follow-ups: there is no `/plan off` yet, `sh` is blocked in plan mode, `fs.write` can report "workspace busy" after 5 seconds, and Undo may collide with writes made by browser, MCP or desktop tools.
 
 ## v0.3.0
 
