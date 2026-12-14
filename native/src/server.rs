@@ -996,18 +996,20 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
                 .as_ref()
                 .map(|a| a.id.clone())
                 .unwrap_or_else(|| slug(&name, j));
-            let fallback_model = engine
-                .config
-                .agents
-                .first()
-                .map(|a| a.model.clone())
-                .unwrap_or_default();
+            let mut meta = merge_meta(existing.as_ref().map(|a| a.meta.clone()), &p["meta"]);
+            let model = match (p["model"].as_str(), &existing) {
+                (Some(value), _) if !value.is_empty() => {
+                    meta["modelSource"] = json!("explicit");
+                    value.to_owned()
+                }
+                (None, Some(a)) => a.model.clone(),
+                _ => {
+                    meta["modelSource"] = json!("default");
+                    engine.default_model()?
+                }
+            };
             let agent = Agent {
-                model: p["model"]
-                    .as_str()
-                    .map(String::from)
-                    .or(existing.as_ref().map(|a| a.model.clone()))
-                    .unwrap_or(fallback_model),
+                model,
                 workspace: p["workspace"]
                     .as_str()
                     .map(String::from)
@@ -1022,7 +1024,7 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
                     .map(String::from)
                     .or(existing.as_ref().map(|a| a.persona.clone()))
                     .unwrap_or_default(),
-                meta: merge_meta(existing.as_ref().map(|a| a.meta.clone()), &p["meta"]),
+                meta,
                 id,
                 name,
             };
@@ -1428,7 +1430,7 @@ fn merge_meta(old: Option<Value>, new: &Value) -> Value {
     let mut out = old.filter(|v| v.is_object()).unwrap_or_else(|| json!({}));
     if let Some(fields) = new.as_object() {
         for (k, v) in fields {
-            if v.is_null() {
+            if v.is_null() || matches!(k.as_str(), "modelSource" | "seedModel") {
                 continue;
             }
             // Changing the compute dial keeps the cheaper tiers set in runtime.toml.

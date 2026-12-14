@@ -224,28 +224,14 @@ impl<'a> Importer<'a> {
         if id.is_empty() || self.engine.journal.agent(&id).is_ok() {
             return Ok(());
         }
-        let model = self
-            .engine
-            .config
-            .agents
-            .first()
-            .map(|a| a.model.clone())
-            .or_else(|| {
-                self.engine
-                    .journal
-                    .agents()
-                    .ok()?
-                    .first()
-                    .map(|a| a.model.clone())
-            })
-            .context("no model configured to give imported agents")?;
+        let model = self.engine.default_model()?;
         self.engine.journal.upsert_agent(&Agent {
             id: id.clone(),
             name: name.to_string(),
             model,
             workspace: default_workspace(&id).to_string_lossy().to_string(),
             persona: persona.trim().to_string(),
-            meta: json!({ "description": format!("Imported from {}", self.source) }),
+            meta: json!({ "modelSource":"default","description": format!("Imported from {}", self.source) }),
         })?;
         self.engine
             .memory

@@ -690,6 +690,21 @@ impl Journal {
         )?)
     }
 
+    pub fn preference(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .db()
+            .query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get(0))
+            .optional()?)
+    }
+
+    pub fn set_preference(&self, key: &str, value: &str) -> Result<()> {
+        self.db().execute(
+            "INSERT OR REPLACE INTO meta(key,value) VALUES (?1,?2)",
+            [key, value],
+        )?;
+        Ok(())
+    }
+
     // ---- agents ----
 
     pub fn upsert_agent(&self, a: &Agent) -> Result<()> {
@@ -704,7 +719,9 @@ impl Journal {
     pub fn agents(&self) -> Result<Vec<Agent>> {
         let db = self.db();
         let mut stmt = db.prepare(
-            "SELECT id, name, model, workspace, persona, meta FROM agents ORDER BY name",
+            "SELECT id, name, CASE WHEN json_extract(meta,'$.modelSource')='default'
+             THEN coalesce((SELECT value FROM meta WHERE key='defaultModel'),model)
+             ELSE model END, workspace, persona, meta FROM agents ORDER BY name",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(Agent {
