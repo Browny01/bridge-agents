@@ -28,18 +28,18 @@ Native looks first in `<home>/secrets/providers/<id>`, then the service environm
 
 Use `runtime.toml` for custom endpoints, model prices, compute tiers and hard budgets. A custom endpoint must supply its own `api_key_env`. For the separate legacy ChatGPT provider, use `bridge login chatgpt`. Local administration requires the runtime's private `admin-token` as well as the normal WebSocket token. Keep both private.
 
-### Experimental CLI setup
+### CLI setup
 
 **Install** runs the displayed npm command or the official Grok HTTPS script as your user. Review the command first. It can change executable links or shell configuration. If installation fails, use the displayed command in your terminal. Copy the login command, sign in there, then **Refresh status**. Each CLI owns its credentials.
 
 | CLI         | Login                 | Availability                                                                     |
 | ----------- | --------------------- | -------------------------------------------------------------------------------- |
-| Codex       | `codex login`         | Experimental, off by default                                                     |
+| Codex       | `codex login`         | Supported, on by default                                                         |
 | Claude Code | `claude auth login`   | Experimental, off by default. Enabling needs a confirmed warning (below)         |
 | OpenCode v2 | `opencode auth login` | Experimental, off by default                                                     |
 | Grok Build  | `grok login`          | Disabled until a signed-in conformance run verifies its reply events (see below) |
 
-An experimental CLI is used only after you click **Enable** on its row, on this computer. Enabled CLIs can be chosen under **Default model** or as an agent's model, such as `opencode/openrouter/~anthropic/claude-haiku-latest`. Disabled CLIs are not started when the page opens; **Check status** probes them on request.
+Codex uses your existing login and can be turned off with **Disable**. Enabling it does not change your default model. An experimental CLI is used only after you click **Enable** on its row, on this computer. Enabled CLIs can be chosen under **Default model** or as an agent's model, such as `opencode/openrouter/~anthropic/claude-haiku-latest`. Disabled CLIs are not started when the page opens; **Check status** probes them on request.
 
 **Claude Code warning.** Anthropic's terms don't allow using a Claude Pro or Max subscription login in third-party apps. Using it in Bridge could get your Anthropic account limited, and you take that risk. The Anthropic API provider with an API key is the safe option. Bridge shows this before enabling and requires a ticked confirmation, which it remembers. Enabling, like all provider administration, works only over the local admin connection, and the runtime refuses Claude Code steps unless it is enabled and acknowledged. API keys are never passed to the CLI, so billing cannot silently switch to an API account.
 
@@ -60,7 +60,7 @@ CLI dollar costs are unknown, so hard dollar limits block these requests.
 - OpenCode 2.5.1: passed 3 of 3 runs with `openrouter/~anthropic/claude-haiku-latest`. With `openrouter/~openai/gpt-mini-latest` it passed 1 of 4: that model often answers in text instead of proposing the Native call.
 - Grok Build 1.0.112: the probe reports **Sign in required** on the test machine, so no step could run. Grok stays disabled until a signed-in run passes. `conformance_clis = ["grok-build"]` in `runtime.toml` unlocks it for that run only.
 - Claude Code 2.1.346: not yet run with the real binary. A manual sandbox-equivalent check confirmed that `--tools ""` with `--json-schema` leaves only the schema tool and returns `structured_output`. It stays experimental regardless.
-- Codex 0.177.4: earlier runs stopped at the account's usage limit, so the approval and Undo flow has not passed with the real binary yet.
+- Codex 0.177.4: passed with `gpt-6-luna`, including denial, approval and Undo, forbidden reads, and cancellation without leftover processes.
 
 ## Runtime settings
 

@@ -12,7 +12,7 @@ description: The runtime.toml settings that control Bridge Native.
 | --- | --- | --- |
 | `listen` | `127.0.0.1:9150` | Where the service listens |
 | `timezone` | the computer's | Time zone for routines and the agent's idea of today, such as `"Australia/Perth"` |
-| `experimental_codex` | `false` | Enables the experimental Codex CLI provider without the Settings toggle. **Disable** in Settings overrides it |
+| `codex_enabled` | `true` | Default for the Codex CLI provider. Settings overrides this value. The older `experimental_codex` key still works |
 | `conformance_clis` | `[]` | Development only: treats the listed disabled CLI providers (such as `"grok-build"`) as experimental so a local conformance run can enable them |
 
 ## [limits]

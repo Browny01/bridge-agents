@@ -46,6 +46,28 @@ async fn turn_error(e: &Engine, agent: &str) -> String {
 }
 
 #[tokio::test]
+async fn codex_is_supported_by_default_and_remembers_opt_out() {
+    let (dir, e) = engine("");
+    let codex = row(&e, "codex").await;
+    assert_eq!(codex["status"], "supported");
+    assert_eq!(codex["experimental"], false);
+    assert_eq!(codex["enabled"], true);
+    let selection = json!({"id":"codex","model":"gpt-6-luna"});
+    rpc(&e, "providers.setDefault", &selection).await.unwrap();
+    rpc(&e, "providers.save", &json!({"id":"codex","enabled":false}))
+        .await
+        .unwrap();
+    drop(e);
+    let e = Engine::open(Config::load(dir.path()).unwrap()).unwrap();
+    assert_eq!(row(&e, "codex").await["enabled"], false);
+    assert!(rpc(&e, "providers.setDefault", &selection).await.is_err());
+    for config in ["codex_enabled=false", "experimental_codex=false"] {
+        let (_d, e) = engine(config);
+        assert_eq!(row(&e, "codex").await["enabled"], false);
+    }
+}
+
+#[tokio::test]
 async fn a_disabled_cli_cannot_be_enabled_without_the_local_config_unlock() {
     let (_d, e) = engine("");
     let grok = row(&e, "grok-build").await;

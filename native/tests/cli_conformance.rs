@@ -330,7 +330,6 @@ async fn check(c: &Case, real: bool) {
     fs::write(home.join("env"), "FIXTURE_ONLY=private").unwrap();
     let model = std::env::var("BRIDGE_CONFORMANCE_MODEL").unwrap_or(c.model.into());
     let unlock = match c.id {
-        "codex" => "experimental_codex=true\n".to_string(),
         // Grok's adapter is disabled for users. Only a local runtime.toml can unlock it.
         "grok-build" => "conformance_clis=['grok-build']\n".to_string(),
         _ => String::new(),
@@ -398,7 +397,7 @@ async fn check(c: &Case, real: bool) {
     assert_eq!(r["compatible"], true, "{r}");
     assert_eq!(r["auth"], signed_in, "{} is not signed in: {r}", c.id);
 
-    // Turns are refused until the local admin enables the CLI.
+    // Experimental providers need the local admin to enable them first.
     let agent = e.agent("default").unwrap();
     let sid = e.journal.create_session("default").unwrap().id;
     if c.id != "codex" {

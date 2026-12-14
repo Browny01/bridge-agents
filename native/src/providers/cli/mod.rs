@@ -16,7 +16,7 @@ struct Cli {
     models: &'static [&'static str],
     flags: &'static [&'static str],
     note: &'static str,
-    /// `experimental` (opt-in, real conformance passed) or `disabled`.
+    /// `supported` (opt-out), `experimental` (opt-in) or `disabled`.
     status: &'static str,
     /// Shown before enabling; enabling then requires an explicit acknowledgement.
     warning: Option<&'static str>,
@@ -42,8 +42,8 @@ const CLIS: &[Cli] = &[
             "--skip-git-repo-check",
             "--model",
         ],
-        note: "Requires verified tool isolation. Subscription costs are unknown.",
-        status: "experimental",
+        note: "Uses your Codex CLI login. Subscription costs are unknown.",
+        status: "supported",
         warning: None,
     },
     Cli {
@@ -174,7 +174,7 @@ pub fn describe(p: &ProviderConfig) -> Value {
     let Ok(cli) = lookup(&p.id) else {
         return json!({"id":p.id,"models":[],"connected":false});
     };
-    json!({"id":cli.id,"kind":"cli","name":cli.name,"models":cli.models,"connected":false,"experimental":true,"status":cli.status,"warning":cli.warning,"login":cli.login,"install":cli.install(),"note":cli.note})
+    json!({"id":cli.id,"kind":"cli","name":cli.name,"models":cli.models,"connected":false,"experimental":cli.status != "supported","status":cli.status,"warning":cli.warning,"login":cli.login,"install":cli.install(),"note":cli.note})
 }
 
 fn flag(engine: &Engine, cli: &Cli, key: &str) -> Result<Option<bool>> {
@@ -184,7 +184,7 @@ fn flag(engine: &Engine, cli: &Cli, key: &str) -> Result<Option<bool>> {
         .map(|v| v == "1"))
 }
 fn status(engine: &Engine, cli: &Cli) -> &'static str {
-    if engine.config.conformance_clis.iter().any(|c| c == cli.id) {
+    if cli.status == "disabled" && engine.config.conformance_clis.iter().any(|c| c == cli.id) {
         "experimental"
     } else {
         cli.status
@@ -195,8 +195,8 @@ fn enabled(engine: &Engine, cli: &Cli) -> Result<bool> {
     if status(engine, cli) == "disabled" {
         return Ok(false);
     }
-    let on = flag(engine, cli, "enabled")?
-        .unwrap_or(cli.id == "codex" && engine.config.experimental_codex);
+    let on =
+        flag(engine, cli, "enabled")?.unwrap_or(cli.id == "codex" && engine.config.codex_enabled);
     Ok(on && (cli.warning.is_none() || flag(engine, cli, "acknowledged")? == Some(true)))
 }
 /// Per-user state for `providers.list`.
@@ -463,7 +463,7 @@ pub async fn manage(
                 .set_preference(&format!("provider.{}", cli.id), model)?;
             Ok(json!({}))
         }
-        _ => bail!("Experimental CLI unavailable"),
+        _ => bail!("CLI unavailable"),
     }
 }
 

@@ -297,7 +297,7 @@ export type NativeProviderInfo = {
   login?: string;
   install?: string;
   note?: string;
-  /** CLI providers: `experimental` (opt-in) or `disabled`. */
+  /** CLI providers: `supported` (opt-out), `experimental` (opt-in) or `disabled`. */
   status?: string;
   /** CLI providers that must be acknowledged before they can be enabled. */
   warning?: string | null;
