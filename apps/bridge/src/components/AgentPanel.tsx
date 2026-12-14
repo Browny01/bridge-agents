@@ -101,7 +101,11 @@ export function AgentPanel() {
         bot.id,
         {
           ...draft,
-          ...(sameModel ? { model: '', provider: '' } : {}),
+          ...(sameModel
+            ? { model: '', provider: '' }
+            : !draft.model && 'providerManagement' in provider
+              ? { useDefaultModel: true }
+              : {}),
           title: draft.title.trim() || bot.name,
         },
         useBridge.getState().profiles.find((p) => p.id === bot.id)?.appearanceRevision,

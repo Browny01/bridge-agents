@@ -285,6 +285,28 @@ function looks(o: Partial<BotCustomization>) {
   };
 }
 
+export type NativeProviderInfo = {
+  id: string;
+  name: string;
+  kind: string;
+  managed: boolean;
+  source: string;
+  connected: boolean;
+  models: string[];
+  selected?: string;
+  login?: string;
+  install?: string;
+  note?: string;
+};
+export type NativeProviderList = { defaultModel: string; providers: NativeProviderInfo[] };
+export type Probe = {
+  installed: boolean;
+  version?: string;
+  auth?: string;
+  compatible?: boolean;
+  log?: string;
+  models?: string[];
+};
 export class BridgeNativeProvider implements AgentProvider {
   readonly capabilities = {
     ...noCapabilities,
@@ -462,6 +484,20 @@ export class BridgeNativeProvider implements AgentProvider {
       ).lease,
   };
   private rpc = new RpcClient();
+  providerManagement = false;
+  listProviders() {
+    return this.rpc.call<NativeProviderList>('providers.list');
+  }
+  manageProvider(
+    action: 'save' | 'remove' | 'test' | 'probe' | 'install' | 'setDefault',
+    params: Record<string, unknown>,
+  ) {
+    return this.rpc.call<Partial<Probe>>(
+      'providers.' + action,
+      params,
+      action === 'install' ? 150000 : 30000,
+    );
+  }
   private listeners = new Set<(event: AgentEvent) => void>();
   private lastSeq?: number;
   private journal?: string;
@@ -484,7 +520,12 @@ export class BridgeNativeProvider implements AgentProvider {
 
   async connect() {
     await this.rpc.connect(this.factory);
-    const described = await this.rpc.call<{ seq: number; journal?: string }>('runtime.describe');
+    const described = await this.rpc.call<{
+      seq: number;
+      journal?: string;
+      providerManagement?: boolean;
+    }>('runtime.describe');
+    this.providerManagement = described.providerManagement === true;
     // A different journal (the runtime's home was replaced or restored) or one that is behind
     // what we saw: the `seq` we remember means nothing there. Start live and have Bridge reload,
     // instead of replaying from a number that would hide every new event.
@@ -656,7 +697,9 @@ export class BridgeNativeProvider implements AgentProvider {
   async describeProfile(id: string): Promise<Partial<BotCustomization>> {
     const agent = (await this.rpc.call<NativeAgent[]>('agents.list')).find((a) => a.id === id);
     if (!agent) throw new Error('That agent no longer exists.');
-    const { provider, model } = splitModel(agent.model);
+    const { provider, model } = splitModel(
+      agent.meta?.modelSource === 'default' ? '' : agent.model,
+    );
     const meta = agent.meta ?? {};
     return {
       title: agent.name,
@@ -686,7 +729,9 @@ export class BridgeNativeProvider implements AgentProvider {
         ? options.provider
           ? `${options.provider}/${options.model}`
           : options.model
-        : undefined,
+        : this.providerManagement && options.useDefaultModel
+          ? ''
+          : undefined,
       meta: looks(options),
     });
   }

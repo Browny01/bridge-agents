@@ -140,6 +140,18 @@ export function ModelPicker({
     cap = selected?.capabilities?.[model];
   return (
     <div className="model-inventory">
+      {backend &&
+        'providerManagement' in backend &&
+        !!backend.providerManagement &&
+        (provider || model) && (
+          <button
+            type="button"
+            className="button button-secondary"
+            onClick={() => onChange('', '')}
+          >
+            Use default
+          </button>
+        )}
       <Picker
         label="Connected provider"
         value={provider}

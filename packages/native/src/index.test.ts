@@ -449,3 +449,38 @@ describe('Bridge Native provider', () => {
     });
   });
 });
+
+it('honors provider availability and keeps nested model IDs and legacy catalogs', async () => {
+  const socket: WireSocket = {
+    send(text) {
+      const req = JSON.parse(text);
+      const result =
+        req.method === 'runtime.describe'
+          ? {
+              seq: 0,
+              providerManagement: true,
+              providers: [
+                { id: 'one', models: ['vendor/nested'], connected: false },
+                { id: 'legacy', models: [] },
+              ],
+            }
+          : req.method === 'agents.list'
+            ? [{ id: 'a', model: 'one/vendor/nested', meta: { modelSource: 'default' } }]
+            : {};
+      queueMicrotask(() =>
+        socket.onmessage?.(JSON.stringify({ jsonrpc: '2.0', id: req.id, result })),
+      );
+    },
+    onmessage: null,
+    onclose: null,
+    close() {},
+  };
+  const provider = new BridgeNativeProvider(async () => socket);
+  await provider.connect();
+  expect(provider.providerManagement).toBe(true);
+  expect((await provider.models()).providers).toMatchObject([
+    { connected: false, models: ['vendor/nested'] },
+    { connected: true },
+  ]);
+  expect(await provider.describeProfile('a')).toMatchObject({ model: '', provider: '' });
+});
