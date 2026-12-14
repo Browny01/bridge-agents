@@ -63,7 +63,9 @@ test('one-colour marks follow the text colour, so they stay visible in dark mode
   }
 });
 
-test('saved connections show a logo only when their platform is certain', async ({ page }) => {
+test('saved connections show a platform logo and name only when the platform is certain', async ({
+  page,
+}) => {
   // Paused, so Bridge lists them without trying to connect.
   const saved = [
     { id: 'c-ollama', name: 'Saved Ollama', provider: 'openai', platform: 'ollama' },
@@ -74,6 +76,7 @@ test('saved connections show a logo only when their platform is certain', async 
     { id: 'c-unknown-acp', name: 'Unknown coder', provider: 'acp', platform: 'other-cli' },
     { id: 'c-hermes', name: 'Remote Hermes', provider: 'hermes' },
     { id: 'c-a2a', name: 'Legacy A2A', provider: 'a2a' },
+    { id: 'c-mismatch', name: 'Mismatched', provider: 'openai', platform: 'muse-code' },
   ].map((c) => ({ url: 'http://127.0.0.1:9', ...c }));
   await page.addInitScript((configs) => {
     if (sessionStorage.getItem('seeded')) return;
@@ -84,16 +87,25 @@ test('saved connections show a logo only when their platform is certain', async 
   await connectNative(page);
   await openSettings(page, 'Connections');
   const rows = page.locator('.connection-row');
-  const expected: Record<string, string> = {
-    'Saved Ollama': 'ollama',
-    'Unknown server': 'fallback',
-    'Legacy server': 'fallback',
-    'Unknown link': 'fallback',
-    'Saved Dots': 'openai-dots',
-    'Unknown coder': 'fallback',
-    'Remote Hermes': 'hermes',
-    'Legacy A2A': 'a2a',
+  // Connection name → [logo, platform name in the subtitle].
+  const expected: Record<string, [string, string]> = {
+    'Saved Ollama': ['ollama', 'Ollama'],
+    'Unknown server': ['fallback', 'OpenAI-compatible API'],
+    'Legacy server': ['fallback', 'OpenAI-compatible API'],
+    'Unknown link': ['fallback', 'Agent Link'],
+    'Saved Dots': ['openai-dots', 'OpenAI Dots'],
+    'Unknown coder': ['fallback', 'ACP agent'],
+    'Remote Hermes': ['hermes', 'Hermes Agent'],
+    'Legacy A2A': ['a2a', 'A2A agent'],
+    Mismatched: ['fallback', 'OpenAI-compatible API'],
   };
-  for (const [name, logo] of Object.entries(expected))
-    await expectMark(rows.filter({ hasText: name }).locator('.s-row-icon'), logo);
+  for (const [name, [logo, label]] of Object.entries(expected)) {
+    const row = rows.filter({ has: page.getByText(name, { exact: true }) });
+    await expectMark(row.locator('.s-row-icon'), logo);
+    await expect(row.locator('.s-row-copy small')).toHaveText(new RegExp(`^${label} · `));
+  }
+  // The local Bridge Native connection keeps its name too.
+  await expect(rows.filter({ hasText: 'This computer' }).locator('.s-row-copy small')).toHaveText(
+    'Bridge Native · This computer',
+  );
 });

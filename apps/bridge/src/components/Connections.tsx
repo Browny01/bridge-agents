@@ -24,7 +24,13 @@ import { acpUnavailable } from '../lib/acp-transport';
 import { AgentLinkSetup } from './AgentLinkSetup';
 import { Group } from './settings-ui';
 import { BridgeNativeIcon } from './Brand';
-import { logoPlatform, logoUrl, platformLogos, type LogoMark } from './platformLogos';
+import {
+  logoPlatform,
+  logoUrl,
+  platformLogos,
+  savedConnectionLabel,
+  type LogoMark,
+} from './platformLogos';
 
 /** Neutral icons for rows without an official mark (see platformLogos.ts). */
 const fallbackIcons: Record<string, LucideIcon> = {
@@ -182,7 +188,6 @@ export function Connections() {
       local: true,
     });
   }
-  const label = (c: ConnectionConfig) => platformFor(c)?.name ?? 'Agent';
   const form = platform?.provider && (
     <div className="s-row-expand">
       <form className="connection-form" onSubmit={(e) => void submit(e)}>
@@ -335,7 +340,7 @@ export function Connections() {
                   <div className="s-row-copy">
                     <span>{c.name}</span>
                     <small>
-                      {label(c)} ·{' '}
+                      {savedConnectionLabel(c)} ·{' '}
                       {c.local
                         ? c.provider === 'native'
                           ? 'This computer'

@@ -1,8 +1,13 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { platforms } from '@bridge/agents';
-import { fallbackPlatforms, logoPlatform, platformLogos } from './platformLogos';
+import { platformFor, platforms } from '@bridge/agents';
+import {
+  fallbackPlatforms,
+  logoPlatform,
+  platformLogos,
+  savedConnectionLabel,
+} from './platformLogos';
 
 const dir = fileURLToPath(new URL('../../public/platforms/', import.meta.url));
 const files = readdirSync(dir).filter((f) => f.endsWith('.svg'));
@@ -75,5 +80,30 @@ describe('saved connection logos', () => {
     [{ provider: 'acp' }, undefined],
   ] as const)('%o → %s', (config, expected) => {
     expect(logoPlatform(config)).toBe(expected);
+  });
+});
+
+describe('saved connection labels', () => {
+  it('keep every connectable platform its own name', () => {
+    for (const p of platforms.filter((x) => x.provider))
+      expect(savedConnectionLabel({ provider: p.provider!, platform: p.id })).toBe(p.name);
+  });
+
+  it('keep the names legacy Hermes, Bridge Native and A2A connections had', () => {
+    for (const provider of ['hermes', 'native', 'a2a'] as const)
+      expect(savedConnectionLabel({ provider })).toBe(platformFor({ provider })?.name);
+  });
+
+  it.each([
+    [{ provider: 'openai' }, 'OpenAI-compatible API'],
+    [{ provider: 'openai', platform: 'gone' }, 'OpenAI-compatible API'],
+    [{ provider: 'openai', platform: 'muse-code' }, 'OpenAI-compatible API'],
+    [{ provider: 'link' }, 'Agent Link'],
+    [{ provider: 'link', platform: 'new-bot' }, 'Agent Link'],
+    [{ provider: 'acp' }, 'ACP agent'],
+    [{ provider: 'acp', platform: 'other-cli' }, 'ACP agent'],
+    [{ provider: 'a2a', platform: 'muse-code' }, 'A2A agent'],
+  ] as const)('give an uncertain %o the generic name %s', (config, expected) => {
+    expect(savedConnectionLabel(config)).toBe(expected);
   });
 });

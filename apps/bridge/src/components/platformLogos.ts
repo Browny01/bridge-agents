@@ -79,3 +79,19 @@ export function logoPlatform(config: Pick<ConnectionConfig, 'provider' | 'platfo
     return platforms.find((p) => p.id === config.platform && p.provider === config.provider)?.id;
   return onlyPlatform[config.provider];
 }
+
+/** What a saved connection is called when its platform is not certain. */
+const providerLabels: Record<ProviderKind, string> = {
+  native: 'Bridge Native',
+  hermes: 'Hermes Agent',
+  openai: 'OpenAI-compatible API',
+  a2a: 'A2A agent',
+  acp: 'ACP agent',
+  link: 'Agent Link',
+};
+
+/** The platform name in a saved connection's subtitle, resolved as strictly as its logo. */
+export function savedConnectionLabel(config: Pick<ConnectionConfig, 'provider' | 'platform'>) {
+  const id = logoPlatform(config);
+  return platforms.find((p) => p.id === id)?.name ?? providerLabels[config.provider] ?? 'Agent';
+}
