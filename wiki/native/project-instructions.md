@@ -38,6 +38,8 @@ bridge project forget [--agent ID]
 project_files = ["AGENTS.md", "CLAUDE.md", ".cursorrules"]
 ```
 
-{% hint style="info" %}
+<Callout type="info">
+
 This approval step exists because a project file can contain instructions from someone else (for example a repository you just cloned). Bridge Native never uses it until you have seen it.
-{% endhint %}
+
+</Callout>

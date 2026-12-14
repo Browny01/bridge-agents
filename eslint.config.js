@@ -9,6 +9,8 @@ export default ts.config(
       '**/gen/**',
       '**/.wrangler/**',
       'node_modules/**',
+      // The Fumadocs wiki is self-contained: it has its own dependencies, lint config and CI job.
+      'apps/wiki/**',
       // Injected into web pages by Bridge Native's browser driver (a single function expression).
       'native/src/browser.js',
     ],

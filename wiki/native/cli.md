@@ -6,10 +6,13 @@ description: Every bridge command and what it does.
 
 `bridge` is the Bridge Native command-line program. Every command accepts `--home DIR` before the command name to use a different state folder. `bridge help` prints the list below.
 
+The `--plan` flag, `/approve` and `bridge history` arrived in v0.3.1. They are not in v0.3.0.
+
 | Command | What it does |
 | --- | --- |
 | `bridge serve` | Run the service (WebSocket on the `listen` address from `runtime.toml`) |
-| `bridge chat [--agent ID] [--new] [--attach FILE]... MESSAGE` | Send a message and stream the reply in the terminal. Reuses the agent's last CLI session unless `--new`. Slash commands such as `/compact` work here too. |
+| `bridge chat [--agent ID] [--new] [--plan] [--attach FILE]... MESSAGE` | Send a message and stream the reply in the terminal. Reuses the agent's last CLI session unless `--new`. Use `/compact` to summarise earlier turns or `--plan` to [plan before acting](slash-commands.md#plan-and-approve-a-task). |
+| `bridge history [--agent ID] [--limit N] QUERY` | Search your messages and agent replies across agents, or restrict the search to one agent. The default is 10 results (range 1–100). |
 | `bridge token` | Print the pairing token for Bridge |
 | `bridge service install` / `bridge service uninstall` | Run in the background at login (systemd or launchd), or remove it |
 | `bridge login chatgpt` | Sign in with your ChatGPT subscription (device code) |
@@ -29,5 +32,7 @@ description: Every bridge command and what it does.
 | `bridge skills list` | Installed skills |
 | `bridge mcp list` / `tools NAME` / `login NAME` | MCP servers: list, show tools, sign in (OAuth) |
 | `bridge version` | Print the version |
+
+For example, `bridge history --agent default --limit 5 "staging server"` shows up to five matches with dates, conversation titles and snippets. Search indexes message text and excludes tool output.
 
 `bridge chat --attach FILE "message"` attaches a file (up to 25 MB each) to a message. Each file is saved in the agent's workspace under `uploads/`.

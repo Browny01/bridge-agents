@@ -5,6 +5,7 @@
   "type": "module",
   "workspaces": [
     "apps/*",
+    "!apps/wiki",
     "packages/*"
   ],
   "scripts": {

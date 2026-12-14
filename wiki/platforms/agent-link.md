@@ -12,9 +12,11 @@ None of these always-on agents can be messaged from outside:
 
 So Bridge lets them connect **in**. Bridge Native's **Agent Link** is an MCP server they call to check in, read your messages and reply.
 
-{% hint style="warning" %}
+<Callout type="warn">
+
 **Agent Link is off by default.** It needs Bridge Native, and you must publish it over public HTTPS with a tunnel you run yourself. Bridge never creates a tunnel. **Verification status:** Agent Link passes its own MCP conformance tests (initialize, `tools/list`, auth, limits), but it has not yet been connected from a real Grok Bot, OpenAI Dot or Muse agent.
-{% endhint %}
+
+</Callout>
 
 ## How it works
 
@@ -44,8 +46,10 @@ They only carry text. None of them runs commands or reads files.
 
 ## Set up
 
-{% stepper %}
-{% step %}
+<Steps>
+
+<Step>
+
 ### Turn Agent Link on
 
 Add this to `~/.bridge-native/runtime.toml`, then restart `bridge serve` (or the background service):
@@ -56,42 +60,57 @@ enabled = true
 # listen = "127.0.0.1:9151"      # loopback only
 # requests_per_minute = 60
 ```
-{% endstep %}
 
-{% step %}
+</Step>
+
+<Step>
+
 ### Publish it over HTTPS
 
 Point your tunnel at `127.0.0.1:9151` so that `https://<your tunnel>/mcp` reaches it. Grok Bot, Dots and Muse run in the cloud and cannot reach your computer directly.
-{% endstep %}
 
-{% step %}
+</Step>
+
+<Step>
+
 ### Connect in Bridge and create a link token
 
 In **Settings → Connections → Add an agent platform** choose **Grok Bot**, **OpenAI Dots** or **Muse (Meta AI app)**. Connect to Bridge Native's address (`http://127.0.0.1:9150`) with your pairing token (`bridge token`). Then use **Create link token** in the Agent Link panel. The token is shown once. Copy it.
 
 You can also manage tokens from a terminal: `bridge link status`, `bridge link token PLATFORM` and `bridge link revoke PLATFORM`, where PLATFORM is `grok-bot`, `openai-dots` or `muse-app`.
-{% endstep %}
 
-{% step %}
+</Step>
+
+<Step>
+
 ### Add the connector on the platform
 
-{% tabs %}
-{% tab title="Grok Bot" %}
-In Grok Bot open **Connect apps → Add custom connector**. Use the URL `https://<your tunnel>/mcp` and the header `Authorization: Bearer <link token>`. Then ask the Bot to check `bridge_inbox` regularly and answer with `bridge_reply`.
-{% endtab %}
+<Tabs items={["Grok Bot", "OpenAI Dots", "Muse"]}>
 
-{% tab title="OpenAI Dots" %}
+<Tab value="Grok Bot">
+
+In Grok Bot open **Connect apps → Add custom connector**. Use the URL `https://<your tunnel>/mcp` and the header `Authorization: Bearer <link token>`. Then ask the Bot to check `bridge_inbox` regularly and answer with `bridge_reply`.
+
+</Tab>
+
+<Tab value="OpenAI Dots">
+
 In ChatGPT add a custom connector (**Settings → Apps & Connectors**) with `https://<your tunnel>/mcp` and the link token as a Bearer token, if ChatGPT offers that option. Ask your Dot to check `bridge_inbox` and answer with `bridge_reply`.
 
 This is **unverified**: it is not confirmed that Dots can use a custom connector you add, or that ChatGPT accepts a static Bearer token.
-{% endtab %}
 
-{% tab title="Muse" %}
+</Tab>
+
+<Tab value="Muse">
+
 Ask Muse: "Build a custom MCP integration for `https://<your tunnel>/mcp` (Streamable HTTP) and save it as a skill." Enter the link token only in Muse's secure credential prompt, as a Bearer token. Then ask Muse to check `bridge_inbox` and answer with `bridge_reply`.
-{% endtab %}
-{% endtabs %}
-{% endstep %}
-{% endstepper %}
+
+</Tab>
+
+</Tabs>
+</Step>
+
+</Steps>
 
 ## Using it
 

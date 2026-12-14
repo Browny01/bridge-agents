@@ -25,6 +25,8 @@ On Hermes, **Settings → Skills & tools** also lists Hermes toolsets. You can s
 
 On Bridge Native, tools come from the host functions agents can call (files, shell, web, memory, browser, desktop, sub-agents), from skills, and from [MCP servers](mcp-servers.md). Each call is checked by the [permission gate](permissions.md).
 
-{% hint style="info" %}
+<Callout type="info">
+
 Management screens such as Skills & tools are available for Hermes and Bridge Native connections. Other platforms show a "Connect an agent" notice there.
-{% endhint %}
+
+</Callout>

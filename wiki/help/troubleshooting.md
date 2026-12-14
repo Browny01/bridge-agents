@@ -41,7 +41,7 @@ Bridge stores remembered remote credentials in the Secret Service (for example G
 <summary>Hermes: Bridge cannot find or attach to the gateway</summary>
 
 * Start Hermes through its normal gateway workflow first.
-* **Connect local Hermes** only works with a running default-home POSIX gateway. Custom Hermes homes and Windows local discovery are not supported yet. Use **Add remote connection** instead.
+* **Local Hermes → Connect** only works with a running default-home POSIX gateway. Custom Hermes homes and Windows local discovery are not supported yet. Use **Add an agent platform → Hermes Agent → Connect** instead.
 * Remote connections need the gateway's HTTPS origin and session token. TLS, reverse-proxy WebSocket upgrades and host access policy must already be set up. A loopback SSH tunnel may use HTTP.
 
 </details>
@@ -50,9 +50,9 @@ Bridge stores remembered remote credentials in the Secret Service (for example G
 
 <summary>Bridge Native: Connect fails</summary>
 
-* Check the service is running: `bridge serve` in a terminal, or `bridge service install` for the background service.
+* Bridge normally starts its bundled runtime for you (v0.3.1 and later). If you run your own, check it is running: `bridge serve` in a terminal, or `bridge service install` for the background service.
 * The address is `http://127.0.0.1:9150` unless you changed `listen` in `runtime.toml`.
-* Paste the pairing token printed by `bridge token`.
+* For manual connections, paste the pairing token printed by `bridge token`. **This computer** reads it automatically.
 * The browser preview cannot use secure connections. Use the desktop app.
 
 </details>

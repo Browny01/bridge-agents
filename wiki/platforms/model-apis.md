@@ -6,7 +6,7 @@ description: Use Grok and Muse Spark models through their APIs with your own key
 
 These two presets give you the **models**. They do not reach your always-on Grok Bot or your Muse agent. For those, use [Agent Link](agent-link.md).
 
-Both are OpenAI-compatible, so they are presets on Bridge's OpenAI-compatible provider. Keys go through `agent_fetch` into the system keychain. Usage is billed to your own account with each provider.
+Both are OpenAI-compatible, so they are presets on Bridge's OpenAI-compatible provider. On desktop, Bridge saves the key in the system credential store when **Remember** is enabled. Usage is billed to your own account with each provider.
 
 | Preset | Base URL | Key | Example model |
 | --- | --- | --- | --- |
@@ -15,20 +15,28 @@ Both are OpenAI-compatible, so they are presets on Bridge's OpenAI-compatible pr
 
 ## Set up
 
-{% tabs %}
-{% tab title="Grok (xAI API)" %}
+<Tabs items={["Grok (xAI API)", "Muse Spark (Meta Model API)"]}>
+
+<Tab value="Grok (xAI API)">
+
 1. Create an API key in the xAI console. Calls are billed to your xAI account.
 2. In **Settings → Connections → Add an agent platform**, choose **Grok (xAI API)** and enter the key.
-3. Each model the API lists (for example `grok-4.7`) appears as an agent.
-{% endtab %}
+3. Bridge shows up to 200 listed models as agents (for example `grok-4.7`).
 
-{% tab title="Muse Spark (Meta Model API)" %}
+</Tab>
+
+<Tab value="Muse Spark (Meta Model API)">
+
 1. Create a Model API key at [dev.meta.ai](https://dev.meta.ai). Calls are billed to your Meta developer account.
 2. In **Settings → Connections → Add an agent platform**, choose **Muse Spark (Meta Model API)** and enter the key.
-3. Each model the API lists (for example `muse-spark-1.3`) appears as an agent.
-{% endtab %}
-{% endtabs %}
+3. Bridge shows up to 200 listed models as agents (for example `muse-spark-1.3`).
 
-{% hint style="warning" %}
+</Tab>
+
+</Tabs>
+
+<Callout type="warn">
+
 Both presets are covered by tests that use the documented response format. Neither has been run live, because they need a paid key.
-{% endhint %}
+
+</Callout>

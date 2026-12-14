@@ -1037,7 +1037,8 @@ html[data-titlebar='true'] .settings-sidebar-top {
   border: 0;
   background: none;
 }
-.s-row-icon-logo > .bridge-native-icon {
+.s-row-icon-logo > .bridge-native-icon,
+.s-row-icon-logo > img {
   display: block;
   width: 100%;
   height: 100%;
@@ -1052,6 +1053,37 @@ html[data-titlebar='true'] .settings-sidebar-top {
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14);
   content: '';
   pointer-events: none;
+}
+/* Agent platform marks (platformLogos.ts) on the neutral tile. A one-colour mark is a mask
+   filled with the text colour, so black marks stay visible in dark mode. */
+.platform-logo > .platform-mark {
+  display: block;
+  width: calc(20 * var(--px));
+  height: calc(20 * var(--px));
+  object-fit: contain;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+}
+.platform-logo > span.platform-mark {
+  background-color: currentColor;
+}
+/* Platform names wrap instead of truncating ("Claude Code, Codex, Gemini CLI, goose via ACP"). */
+.platform-row .s-row-copy > span {
+  white-space: normal;
+}
+/* Several agents in one row (ACP): a 2×2 group of small marks. */
+.s-row > .platform-logo:not([data-marks='1']) {
+  grid-template-columns: repeat(2, calc(15 * var(--px)));
+  gap: calc(2 * var(--px));
+  place-content: center;
+}
+.platform-logo:not([data-marks='1']) > .platform-mark {
+  width: calc(15 * var(--px));
+  height: calc(15 * var(--px));
 }
 .s-empty {
   color: var(--settings-row-desc);

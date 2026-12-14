@@ -1,0 +1,38 @@
+{
+  "name": "bridge-wiki",
+  "version": "0.0.0",
+  "private": true,
+  "scripts": {
+    "sync": "node scripts/sync-content.mjs",
+    "dev": "node scripts/dev.mjs",
+    "build": "node scripts/sync-content.mjs && next build",
+    "check": "node scripts/check-links.mjs",
+    "deploy": "npm run build && wrangler deploy",
+    "types:check": "node scripts/sync-content.mjs && next typegen && tsc --noEmit",
+    "lint": "eslint"
+  },
+  "dependencies": {
+    "cn": "^0.5.2",
+    "fumadocs-core": "16.20.5",
+    "fumadocs-mdx": "16.1.2",
+    "fumadocs-ui": "npm:@fumadocs/base-ui@16.20.5",
+    "next": "16.5.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/mdx": "^2.0.14",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "postcss": "^8.5.34",
+    "serve": "^14.2.8",
+    "tailwindcss": "^4.3.5",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "@typescript/native": "npm:typescript@^7.0.2",
+    "eslint": "^9.39.4",
+    "eslint-config-next": "16.5.0",
+    "wrangler": "^4.173.1"
+  }
+}
