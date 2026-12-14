@@ -138,6 +138,7 @@ description = "Reviews pull requests"
 
 | File | Purpose |
 | --- | --- |
-| `~/.bridge-native/env` | `KEY=value` lines for API keys |
+| `~/.bridge-native/secrets/providers/<id>` | API keys saved in **Settings → Providers** (owner-only, write-only from the UI) |
+| `~/.bridge-native/env` | Fallback `KEY=value` lines for API keys |
 | `~/.bridge-native/policy.toml` | [Permissions](../concepts/permissions.md) |
 | `~/.bridge-native/mcp.toml` | [MCP servers](../concepts/mcp-servers.md) |

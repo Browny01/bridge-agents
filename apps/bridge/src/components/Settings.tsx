@@ -2,6 +2,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useActivity } from '../lib/activity';
 import { Management } from './Management';
+import { Providers } from './Providers';
 import { Connections } from './Connections';
 import { AccountSettings } from './AccountSettings';
 import { DesktopUpdate } from './DesktopUpdate';
@@ -57,6 +58,12 @@ const sections: { heading: string; items: [string, string, LucideIcon, string?][
     heading: 'Agents',
     items: [
       ['connections', 'Connections', Link, 'hermes gateway platform host connect'],
+      [
+        'providers',
+        'Providers',
+        SquareTerminal,
+        'model key api codex openai claude anthropic grok xai openrouter opencode login',
+      ],
       ['capabilities', 'Skills & tools', Wrench, 'toolsets abilities'],
       ['mcp', 'MCP servers', Plug, 'plugins integrations'],
       ['memory', 'Memory', BookOpen, 'remember notes'],
@@ -577,6 +584,8 @@ export function Settings() {
           <div className="settings-content" key={tab}>
             {tab === 'connections' ? (
               <Connections />
+            ) : tab === 'providers' ? (
+              <Providers />
             ) : tab === 'appearance' ? (
               <Appearance />
             ) : tab === 'account' ? (

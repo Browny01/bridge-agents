@@ -415,8 +415,8 @@ export function Connections() {
                         : 'Run bridge serve on this computer, then connect.'}
               </small>
               <small>
-                Configure a model provider before your first request. For the default agent, set
-                OPENROUTER_API_KEY in ~/.bridge-native/env and restart Bridge Native.
+                After connecting, open Settings → Providers to add a key and choose your default
+                model.
               </small>
             </div>
             <div className="s-row-control">

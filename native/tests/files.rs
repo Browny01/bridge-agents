@@ -309,3 +309,17 @@ async fn a2a_carries_files_both_ways() {
         b"hello file"
     );
 }
+
+#[test]
+fn a_failed_private_write_leaves_no_temporary_copy_of_the_bytes() {
+    let d = tempfile::tempdir().unwrap();
+    // Replacing a directory with a file is refused, after the temporary copy was written.
+    let target = d.path().join("secret");
+    std::fs::create_dir(&target).unwrap();
+    assert!(bridge_native::files::write_private(&target, b"fixture-secret").is_err());
+    let leftovers: Vec<_> = std::fs::read_dir(d.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(leftovers, ["secret"]);
+}

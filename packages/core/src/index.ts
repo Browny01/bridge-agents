@@ -36,6 +36,8 @@ export interface AgentCapabilities {
   mcp: boolean;
 }
 export interface BotCustomization {
+  /** Explicitly clear an existing Native model override on save. */
+  useDefaultModel?: boolean;
   title: string;
   description: string;
   soul: string;

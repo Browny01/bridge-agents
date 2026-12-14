@@ -17,7 +17,7 @@ test('settings search filters the section list and opens the first match', async
     if (await back.isVisible()) await back.click();
   };
   await toList();
-  await expect(nav.getByRole('button')).toHaveCount(12);
+  await expect(nav.getByRole('button')).toHaveCount(13);
 
   // Keywords match as well as labels: "theme" finds Appearance.
   await search.fill('theme');
@@ -31,7 +31,7 @@ test('settings search filters the section list and opens the first match', async
   await search.press('Escape');
   await expect(search).toHaveValue('');
   await expect(search).toBeFocused();
-  await expect(nav.getByRole('button')).toHaveCount(12);
+  await expect(nav.getByRole('button')).toHaveCount(13);
   await expect(page.getByRole('region', { name: 'Settings page' })).toBeVisible();
   await search.press('Tab');
   const account = nav.getByRole('button', { name: 'Bridge Account', exact: true });
@@ -48,7 +48,7 @@ test('settings search filters the section list and opens the first match', async
   // The clear button unmounts once the field is empty: focus goes back to the field, not <body>.
   await page.getByRole('button', { name: 'Clear search settings' }).click();
   await expect(search).toBeFocused();
-  await expect(nav.getByRole('button')).toHaveCount(12);
+  await expect(nav.getByRole('button')).toHaveCount(13);
 
   // Group labels match too.
   await search.fill('workspace');

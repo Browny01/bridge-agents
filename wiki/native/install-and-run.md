@@ -50,7 +50,9 @@ Or run it in the foreground with `bridge serve`. On first start, `~/.bridge-nati
 
 ## Add a model
 
-The generated `runtime.toml` already contains the OpenRouter example below. Edit those entries in place. API keys go in `~/.bridge-native/env` as `KEY=value` lines, and each provider names its key variable with `api_key_env`. Keys never go in `runtime.toml`.
+The easiest way: connect Bridge to Native (below), open **Settings → Providers**, paste an OpenRouter, OpenAI, Anthropic or xAI key, then **Test** and **Save**, and choose the default model. Saved keys apply immediately, no restart needed. They are stored in owner-only files under `~/.bridge-native/secrets/providers/`.
+
+Fallback: put keys in the service environment or in `~/.bridge-native/env` as `KEY=value` lines. Each provider names its key variable with `api_key_env`. A key saved in Settings wins over both. Keys never go in `runtime.toml`. The generated `runtime.toml` already contains the OpenRouter example below. Edit those entries in place for custom endpoints.
 
 ```toml
 [[providers]]
@@ -67,7 +69,7 @@ model = "openrouter/openrouter/auto"
 
 For a ChatGPT subscription, run `bridge login chatgpt` and use a `responses` provider with `auth = "chatgpt"`. More provider examples are in [Configuration](configuration.md).
 
-Restart the service after changing the configuration, then test it with `bridge chat "what is in my workspace?"`.
+Restart the service after changing `runtime.toml` or the `env` file, then test it with `bridge chat "what is in my workspace?"`.
 
 ## Connect Bridge to it
 

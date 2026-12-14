@@ -127,10 +127,31 @@ pub async fn complete(
     req: Request<'_>,
     on_text: &mut (dyn FnMut(&str) + Send),
 ) -> Result<Response> {
+    complete_step(None, provider, req, on_text).await
+}
+
+pub async fn complete_step(
+    engine: Option<&crate::engine::Engine>,
+    provider: &ProviderConfig,
+    req: Request<'_>,
+    on_text: &mut (dyn FnMut(&str) + Send),
+) -> Result<Response> {
+    // A cut-off or malformed tool call is not rejected here. The engine returns it to the model
+    // as a tool error so the model can retry, exactly as it did before built-in providers.
     match provider.kind {
         ProviderKind::Openai => openai(provider, req, on_text).await,
         ProviderKind::Anthropic => anthropic(provider, req, on_text).await,
         ProviderKind::Responses => responses(provider, req, on_text).await,
+        ProviderKind::Cli => {
+            let out = crate::providers::cli::complete(
+                engine.context("CLI requests require the Native engine sandbox")?,
+                &provider.id,
+                req,
+            )
+            .await?;
+            on_text(&out.text);
+            Ok(out)
+        }
         ProviderKind::Mock => {
             let (resp, delay) = mock(provider, req, on_text)?;
             if delay > 0 {
@@ -141,14 +162,14 @@ pub async fn complete(
     }
 }
 
-fn api_key(provider: &ProviderConfig) -> Result<Option<String>> {
-    match &provider.api_key_env {
-        None => Ok(None),
-        Some(var) => match std::env::var(var) {
-            Ok(v) if !v.trim().is_empty() => Ok(Some(v.trim().to_string())),
-            _ => bail!("set {var} in the environment of the Bridge Native service"),
-        },
+fn api_key(provider: &ProviderConfig, home: &std::path::Path) -> Result<Option<String>> {
+    let key = crate::providers::credential(home, provider)?.0;
+    if key.is_none()
+        && let Some(var) = &provider.api_key_env
+    {
+        bail!("Add a key in Settings → Providers or set {var}");
     }
+    Ok(key)
 }
 
 /// One client for all model calls, so steps reuse warm connections instead of paying a new
@@ -164,6 +185,7 @@ fn client() -> Result<reqwest::Client> {
     }
     let c = reqwest::Client::builder()
         .user_agent(concat!("bridge-native/", env!("CARGO_PKG_VERSION")))
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(std::time::Duration::from_secs(20))
         .tcp_keepalive(std::time::Duration::from_secs(30))
         .build()
@@ -239,11 +261,7 @@ async fn send(builder: reqwest::RequestBuilder) -> Result<reqwest::Response> {
                     .get("retry-after")
                     .and_then(|v| v.to_str().ok())
                     .map(String::from);
-                let body = resp.text().await.unwrap_or_default();
-                let error = anyhow::anyhow!(
-                    "model API returned {status}: {}",
-                    body.chars().take(800).collect::<String>()
-                );
+                let error = anyhow::anyhow!("model API returned {status}");
                 if !transient(status) {
                     return Err(error);
                 }
@@ -342,7 +360,7 @@ async fn openai(
     let mut builder = client()?
         .post(format!("{}/chat/completions", base.trim_end_matches('/')))
         .json(&body);
-    if let Some(key) = api_key(provider)? {
+    if let Some(key) = api_key(provider, req.home)? {
         builder = builder.bearer_auth(key);
     }
     let resp = send(builder).await?;
@@ -358,8 +376,8 @@ async fn openai(
             let Ok(v) = serde_json::from_str::<Value>(&data) else {
                 continue;
             };
-            if let Some(err) = v.get("error") {
-                bail!("model error: {err}");
+            if v.get("error").is_some() {
+                bail!("Model stream failed");
             }
             if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
                 let prompt = u["prompt_tokens"].as_u64().unwrap_or(0);
@@ -560,7 +578,7 @@ async fn responses(
         if let Some(account) = cred.account_id {
             builder = builder.header("ChatGPT-Account-ID", account);
         }
-    } else if let Some(key) = api_key(provider)? {
+    } else if let Some(key) = api_key(provider, req.home)? {
         builder = builder.bearer_auth(key);
     }
     let resp = send(builder).await?;
@@ -631,18 +649,7 @@ async fn responses(
                         .into();
                 }
                 "response.failed" | "error" => {
-                    let err = if v["response"]["error"].is_object() {
-                        &v["response"]["error"]
-                    } else {
-                        &v["error"]
-                    };
-                    bail!(
-                        "model error: {}",
-                        err["message"]
-                            .as_str()
-                            .map(String::from)
-                            .unwrap_or_else(|| err.to_string())
-                    );
+                    bail!("Model stream failed");
                 }
                 _ => {}
             }
@@ -793,7 +800,7 @@ async fn anthropic(
     if let Some(b) = beta {
         builder = builder.header("anthropic-beta", b);
     }
-    if let Some(key) = api_key(provider)? {
+    if let Some(key) = api_key(provider, req.home)? {
         builder = builder.header("x-api-key", key);
     }
     let resp = send(builder).await?;
@@ -859,7 +866,7 @@ async fn anthropic(
                         out.stop = s.into();
                     }
                 }
-                "error" => bail!("model error: {}", v["error"]),
+                "error" => bail!("Model stream failed"),
                 _ => {}
             }
         }

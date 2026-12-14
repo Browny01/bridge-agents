@@ -542,7 +542,7 @@ fn forget_runtime_credential(url: String) -> Result<(), String> {
     }
 }
 
-fn permitted_runtime_frame(text: &str) -> bool {
+fn permitted_runtime_frame(text: &str, local: bool) -> bool {
     if text.len() > 16 * 1024 * 1024 {
         return false;
     }
@@ -551,6 +551,20 @@ fn permitted_runtime_frame(text: &str) -> bool {
     };
     if frame["jsonrpc"] != "2.0" || frame["id"].is_null() {
         return false;
+    }
+    if matches!(
+        frame["method"].as_str(),
+        Some(
+            "providers.list"
+                | "providers.save"
+                | "providers.remove"
+                | "providers.test"
+                | "providers.probe"
+                | "providers.install"
+                | "providers.setDefault"
+        )
+    ) {
+        return local;
     }
     matches!(
         frame["method"].as_str(),
@@ -803,22 +817,38 @@ async fn gateway_http(
 }
 #[tauri::command]
 async fn send_frame(id: u32, text: String, state: State<'_, Transport>) -> Result<(), String> {
-    let (sender, runtime) = {
+    let (sender, runtime, local) = {
         let sockets = state.sockets.lock().map_err(|_| "Transport unavailable")?;
         let socket = sockets.get(&id).ok_or("Connection closed")?;
         if socket.display {
             return Err("Not a gateway connection".into());
         }
-        (socket.sender.clone(), socket.runtime)
+        (socket.sender.clone(), socket.runtime, socket.local)
     };
     let allowed = if runtime {
-        permitted_runtime_frame(&text)
+        permitted_runtime_frame(&text, local)
     } else {
         permitted_frame(&text)
     };
     if !allowed {
         return Err("RPC method or frame is not allowed".into());
     }
+    let text = if runtime && local {
+        let mut frame: Value = serde_json::from_str(&text).map_err(|_| "Invalid frame")?;
+        if frame["method"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("providers."))
+        {
+            let token = std::fs::read_to_string(runtime_home().join("admin-token"))
+                .map_err(|_| "Update and restart Bridge Native to manage providers")?;
+            frame["adminToken"] = Value::String(token.trim().to_owned());
+            frame.to_string()
+        } else {
+            text
+        }
+    } else {
+        text
+    };
     sender
         .send(Message::Text(text.into()))
         .await
@@ -1502,14 +1532,21 @@ mod tests {
     }
     #[test]
     fn runtime_rpc_surface() {
+        let provider = r#"{"jsonrpc":"2.0","id":1,"method":"providers.save","params":{}}"#;
+        assert!(permitted_runtime_frame(provider, true));
+        assert!(!permitted_runtime_frame(provider, false));
+        assert!(!permitted_frame(provider));
         assert!(permitted_runtime_frame(
-            r#"{"jsonrpc":"2.0","id":1,"method":"turn.submit","params":{}}"#
+            r#"{"jsonrpc":"2.0","id":1,"method":"turn.submit","params":{}}"#,
+            false
         ));
         assert!(permitted_runtime_frame(
-            r#"{"jsonrpc":"2.0","id":1,"method":"display.lease.acquire","params":{}}"#
+            r#"{"jsonrpc":"2.0","id":1,"method":"display.lease.acquire","params":{}}"#,
+            false
         ));
         assert!(!permitted_runtime_frame(
-            r#"{"jsonrpc":"2.0","id":1,"method":"prompt.submit","params":{}}"#
+            r#"{"jsonrpc":"2.0","id":1,"method":"prompt.submit","params":{}}"#,
+            false
         ));
         assert!(!permitted_frame(
             r#"{"jsonrpc":"2.0","id":1,"method":"turn.submit","params":{}}"#

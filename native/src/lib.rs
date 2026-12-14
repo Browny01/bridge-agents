@@ -29,6 +29,7 @@ pub mod model;
 pub mod plan;
 pub mod policy;
 pub mod project;
+pub mod providers;
 pub mod rfb;
 pub mod routines;
 pub mod sandbox;

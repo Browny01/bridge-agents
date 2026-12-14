@@ -46,6 +46,7 @@ export async function connectNative(
         case 'runtime.describe':
           return reply({
             journal: 'fixture-journal',
+            providerManagement: 'providers.list' in handlers,
             seq: journal.length,
             providers: [{ id: 'mock', models: ['scripted'] }],
           });

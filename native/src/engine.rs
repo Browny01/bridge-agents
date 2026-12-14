@@ -281,8 +281,39 @@ impl Engine {
         Ok(engine)
     }
 
+    pub fn default_model(&self) -> Result<String> {
+        Ok(self.journal.preference("defaultModel")?.unwrap_or_else(|| {
+            self.config
+                .agents
+                .first()
+                .map(|a| a.model.clone())
+                .unwrap_or_else(|| "openrouter/openrouter/auto".into())
+        }))
+    }
+
     fn seed_agent(&self, seed: &AgentSeed) -> Result<()> {
         let existing = self.journal.agent(&seed.id).ok();
+        let mut meta = existing
+            .as_ref()
+            .map(|a| a.meta.clone())
+            .unwrap_or_else(|| json!({}));
+        let stock = seed.id == "default" && seed.model == "openrouter/openrouter/auto";
+        let model = match &existing {
+            Some(a) if meta["seedModel"] == seed.model => a.model.clone(),
+            Some(a) if meta["seedModel"].is_null() && a.model != seed.model => {
+                meta["modelSource"] = json!("explicit");
+                a.model.clone()
+            }
+            _ if stock => {
+                meta["modelSource"] = json!("default");
+                self.default_model()?
+            }
+            _ => {
+                meta["modelSource"] = json!("seed");
+                seed.model.clone()
+            }
+        };
+        meta["seedModel"] = json!(seed.model);
         let workspace = seed
             .workspace
             .clone()
@@ -292,7 +323,7 @@ impl Engine {
         self.journal.upsert_agent(&Agent {
             id: seed.id.clone(),
             name: seed.name.clone(),
-            model: seed.model.clone(),
+            model,
             workspace,
             persona: seed
                 .persona
@@ -300,7 +331,6 @@ impl Engine {
                 .or(existing.as_ref().map(|a| a.persona.clone()))
                 .unwrap_or_default(),
             meta: {
-                let mut meta = existing.map(|a| a.meta).unwrap_or_else(|| json!({}));
                 // Compute settings from runtime.toml win over ones set in Bridge.
                 if !seed.tiers.is_empty() || seed.compute.is_some() {
                     meta["compute"] = json!({
@@ -1037,6 +1067,10 @@ impl Engine {
             }
             last_route = Some(route.clone());
             let (provider, model_cfg) = self.config.resolve(&route.model)?;
+            anyhow::ensure!(
+                provider.kind != crate::config::ProviderKind::Cli || limits.turn_usd.is_none(),
+                "CLI subscription cost is unknown. Cannot enforce a turn dollar limit"
+            );
             let effort = if takes_effort(&provider) {
                 route.effort.clone().or(provider.effort.clone())
             } else {
@@ -1159,14 +1193,14 @@ impl Engine {
                 computer: computer.clone(),
             };
             let resp = tokio::select! {
-                r = model::complete(&provider, req, &mut on_text) => r?,
+                r = model::complete_step(Some(self),&provider, req, &mut on_text) => r?,
                 _ = cancel.changed() => return Ok(Outcome::Cancelled),
             };
             let cost = model_cfg.cost(&resp.usage);
             let reply = self.journal.append(
                 session,
                 "assistant.message",
-                json!({ "text": resp.text, "calls": resp.calls, "replay": resp.replay, "usage": resp.usage, "cost": cost, "estimate": prompt_estimate, "model": route.model, "effort": effort, "stop": resp.stop }),
+                json!({ "text": resp.text, "calls": resp.calls, "replay": resp.replay, "usage": resp.usage, "cost": if provider.kind==crate::config::ProviderKind::Cli {None}else{Some(cost)}, "estimate": prompt_estimate, "model": route.model, "effort": effort, "stop": resp.stop }),
             )?;
             drop(reservation);
             if resp.calls.is_empty() {
@@ -1364,8 +1398,9 @@ impl Engine {
             effort,
             computer: None,
         };
-        let resp = model::complete(&provider, req, &mut |_: &str| {}).await?;
-        let cost = model_cfg.cost(&resp.usage);
+        let resp = model::complete_step(Some(self), &provider, req, &mut |_: &str| {}).await?;
+        let cost = (provider.kind != crate::config::ProviderKind::Cli)
+            .then(|| model_cfg.cost(&resp.usage));
         let estimate =
             context::tokens(prompt) + system.iter().map(|s| context::tokens(s)).sum::<u64>() + 20;
         let mut data =

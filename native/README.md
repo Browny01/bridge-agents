@@ -11,7 +11,37 @@ cargo build --release
 ./target/release/bridge token             # pairing token for Bridge
 ```
 
-`~/.bridge-native/runtime.toml` holds providers, agents and hard budgets (`[limits]`). API keys go in `~/.bridge-native/env` as `KEY=value` lines; each provider names its key in `api_key_env`. For a ChatGPT subscription, run `bridge login chatgpt`.
+## Model providers
+
+Connect to local Native in Bridge Desktop and open **Settings → Providers**. Paste your API key, choose a suggested model or enter a model ID, and click **Test** and **Save**. **Test** checks the key without generating text. A successful check does not guarantee access to every model. Under **Default model**, choose a connected provider and model, then click **Set default**.
+
+The stock Assistant starts on OpenRouter Auto. It and new agents with no override inherit changes on their next turn. Use **Use default** in the agent editor to clear an override. An unchanged `runtime.toml` seed keeps your edits. Changing its model deliberately reapplies that seed. IDs can contain slashes, for example `openrouter/anthropic/claude-sonnet-4.5`.
+
+| API        | Legacy variable      | Protocol         |
+| ---------- | -------------------- | ---------------- |
+| OpenRouter | `OPENROUTER_API_KEY` | Chat Completions |
+| OpenAI     | `OPENAI_API_KEY`     | Responses        |
+| Anthropic  | `ANTHROPIC_API_KEY`  | Messages         |
+| xAI        | `XAI_API_KEY`        | Chat Completions |
+
+Native looks first in `<home>/secrets/providers/<id>`, then the service environment, then `<home>/env` (KEY=value lines). The default home is `~/.bridge-native`. Saved keys are plaintext in owner-only files (0600 on Unix) and are never sent back to the UI. **Save to Bridge** copies a detected environment key. **Remove** deletes the saved key and reveals any fallback. Existing environment files stay in place. Changes to saved keys apply immediately. Restart the service after editing its startup environment.
+
+Use `runtime.toml` for custom endpoints, model prices, compute tiers and hard budgets. A custom endpoint must supply its own `api_key_env`. For the separate legacy ChatGPT provider, use `bridge login chatgpt`. Local administration requires the runtime's private `admin-token` as well as the normal WebSocket token. Keep both private.
+
+### Experimental CLI setup
+
+**Install** runs the displayed npm command or the official Grok HTTPS script as your user. Review the command first. It can change executable links or shell configuration. If installation fails, use the displayed command in your terminal. Copy the login command, sign in there, then **Refresh status**. Each CLI owns its credentials.
+
+| CLI         | Login                 | Availability                                                       |
+| ----------- | --------------------- | ------------------------------------------------------------------ |
+| Codex       | `codex login`         | Experimental, off by default                                       |
+| Claude Code | `claude auth login`   | Disabled pending review of Anthropic subscription terms            |
+| Grok Build  | `grok login`          | Disabled pending MCP and background leader isolation               |
+| OpenCode v2 | `opencode auth login` | Disabled pending tool isolation and structured output verification |
+
+Saved CLI model choices are preferences only. The experimental Codex adapter can be exercised with `cargo test --locked --test cli_conformance -- --ignored` from `native/` on a logged-in test machine. This uses real subscription quota and the Codex model must be available to your login (ChatGPT accounts reject some API-only models). On 2026-12-14 the sandboxed Codex 0.177.4 run initialized and reached the API but stopped at the account's usage limit, so the approval and Undo flow has not passed with the real binary yet. Native sends the folded transcript on each step and treats structured calls as proposals under its usual approval, checkpoint and Undo policies. CLI dollar costs are unknown, so hard dollar limits block these requests.
+
+## Runtime settings
 
 **Long conversations.** The prompt stays under `working_set_tokens` (48,000 by default, in `[limits]`). Past it, the oldest turns are left out of what the agent sees. One extra model call summarises them (goals, decisions, files and handles, open threads, your preferences), and the summary leads the next prompt with a list of what you asked then. Bridge still shows the whole conversation.
 
