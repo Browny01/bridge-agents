@@ -1,0 +1,13 @@
+// Cloudflare Worker for wiki.bridge-agents.com: static assets only, no script.
+// The Fumadocs site is exported to ./out by `npm run build`.
+{
+  "name": "bridge-wiki",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "routes": [{ "pattern": "wiki.bridge-agents.com", "custom_domain": true }],
+  "assets": {
+    "directory": "./out",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page"
+  }
+}
