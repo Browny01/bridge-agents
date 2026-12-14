@@ -70,7 +70,61 @@ pub fn isolated(engine: &Engine, cli: &super::Cli, dir: &Path, args: &[&str]) ->
     };
     let allowed = allowed.canonicalize().unwrap_or(allowed);
     deny.retain(|p| *p != allowed);
+    // Claude Code keeps its subscription login in the macOS login keychain.
+    #[cfg(target_os = "macos")]
+    if cli.id == "claude-code" {
+        let keychains = home.join("Library/Keychains");
+        let keychains = keychains.canonicalize().unwrap_or(keychains);
+        deny.retain(|p| *p != keychains);
+    }
     deny.push(engine.config.home.clone());
+    // Other agents' instructions, skills, plugins and MCP servers, which Grok and OpenCode
+    // import for compatibility. They also run with a private HOME, so this is defence in depth.
+    let foreign: &[&str] = match cli.id {
+        "claude-code" => &[
+            ".claude/plugins",
+            ".claude/skills",
+            ".claude/agents",
+            ".claude/commands",
+            ".claude/hooks",
+            ".claude/output-styles",
+            ".claude/CLAUDE.md",
+            ".claude/settings.json",
+            ".claude/settings.local.json",
+            ".codex",
+            ".cursor",
+            ".agents",
+        ],
+        "grok-build" | "opencode" => &[
+            ".claude",
+            ".claude.json",
+            ".codex",
+            ".cursor",
+            ".agents",
+            ".mcp.json",
+            ".opencode",
+        ],
+        _ => &[],
+    };
+    deny.extend(foreign.iter().map(|p| home.join(p)));
+    if cli.id == "grok-build" {
+        // Its own login stays readable. Config (MCP servers, hooks, plugins, skills,
+        // instructions, memory) does not.
+        for name in [
+            "config.toml",
+            "AGENTS.md",
+            "hooks",
+            "installed-plugins",
+            "plugins",
+            "skills",
+            "memory",
+            "mcp_credentials.json",
+            "managed_config.toml",
+            "settings_cache.json",
+        ] {
+            deny.push(state.join(name))
+        }
+    }
     for agent in engine.journal.agents()? {
         let workspace = PathBuf::from(agent.workspace);
         ensure!(
@@ -97,6 +151,20 @@ pub fn isolated(engine: &Engine, cli: &super::Cli, dir: &Path, args: &[&str]) ->
     let mut write = vec![dir.to_owned(), PathBuf::from("/dev/null")];
     if cli.id == "opencode" {
         write.push(state.clone())
+    }
+    if cli.id == "grok-build" {
+        // Token refresh and the CLI's own logs. Sessions stay in the private directory.
+        for name in [
+            "auth.json",
+            "auth.json.lock",
+            "auth.json.commit.lock",
+            "logs",
+        ] {
+            let child = state.join(name);
+            if child.exists() && !child.is_symlink() {
+                write.push(child)
+            }
+        }
     }
     if cli.id == "codex" && args.first() == Some(&"exec") && !args.contains(&"--help") {
         // Only the CLI's pre-existing scratch and lock locations, plus the
@@ -136,19 +204,46 @@ pub fn isolated(engine: &Engine, cli: &super::Cli, dir: &Path, args: &[&str]) ->
         program.to_str().context("Invalid CLI path")?,
         args,
     )?;
+    // Grok and OpenCode locate their login through GROK_HOME and XDG_DATA_HOME, so they get an
+    // empty private HOME where no compatibility configs exist.
+    let private_home = matches!(cli.id, "grok-build" | "opencode");
+    if private_home && !dir.join("home").is_dir() {
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(dir.join("home"))?;
+    }
+    // API keys in the environment would silently switch billing away from the CLI login.
     cmd.env_clear()
         .current_dir(dir)
         .env("PATH", search_path())
-        .env("HOME", &home)
+        .env(
+            "HOME",
+            if private_home {
+                dir.join("home")
+            } else {
+                home.clone()
+            },
+        )
         .env("LANG", "en_US.UTF-8")
         .env("TMPDIR", dir)
         .env("XDG_CONFIG_HOME", dir)
         .env("XDG_CACHE_HOME", dir)
         .env("XDG_STATE_HOME", dir)
+        // Never open a sign-in page from a background check.
+        .env("BROWSER", "false")
         .env("NO_COLOR", "1");
     match cli.id {
         "codex" => cmd.env("CODEX_HOME", state),
-        "claude-code" => cmd.env("CLAUDE_CONFIG_DIR", state),
+        // Claude Code reads ~/.claude.json from a different place when this is set, so only
+        // pass an explicit choice through.
+        "claude-code" if std::env::var_os("CLAUDE_CONFIG_DIR").is_some() => {
+            cmd.env("CLAUDE_CONFIG_DIR", state)
+        }
+        "claude-code" => &mut cmd,
         "grok-build" => cmd.env("GROK_HOME", state),
         _ => cmd
             .env(
@@ -156,18 +251,56 @@ pub fn isolated(engine: &Engine, cli: &super::Cli, dir: &Path, args: &[&str]) ->
                 state.parent().context("Invalid OpenCode state")?,
             )
             .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
-            .env("OPENCODE_DISABLE_MODELS_FETCH", "1"),
+            .env("OPENCODE_DISABLE_CLAUDE_CODE", "1")
+            .env("OPENCODE_DISABLE_DEFAULT_PLUGINS", "1")
+            .env("OPENCODE_DISABLE_LSP_DOWNLOAD", "1"),
     };
     Ok(cmd)
 }
 
-struct Group(u32);
+/// The invocation's process group plus anything that left it (`setsid`, daemons such as a
+/// Grok leader or OpenCode service) while still running inside the private directory.
+struct Group(u32, Option<PathBuf>);
 impl Drop for Group {
     fn drop(&mut self) {
         #[cfg(unix)]
         unsafe {
             libc::kill(-(self.0 as i32), libc::SIGKILL);
         }
+        if let Some(dir) = &self.1 {
+            for pid in strays(dir) {
+                #[cfg(unix)]
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+}
+
+/// Processes whose working directory is inside `dir`. Linux only; elsewhere the process
+/// group is the boundary.
+pub fn strays(dir: &Path) -> Vec<i32> {
+    #[cfg(target_os = "linux")]
+    {
+        let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_owned());
+        let me = std::process::id() as i32;
+        std::fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
+            .filter(|pid| *pid != me)
+            .filter(|pid| {
+                std::fs::read_link(format!("/proc/{pid}/cwd"))
+                    .is_ok_and(|cwd| cwd.starts_with(&dir))
+            })
+            .collect()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = dir;
+        vec![]
     }
 }
 pub struct Output {
@@ -187,6 +320,7 @@ pub async fn run(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
+    let dir = cmd.get_current_dir().map(PathBuf::from);
     let mut child = tokio::process::Command::from(cmd)
         .kill_on_drop(true)
         .stdin(Stdio::piped())
@@ -194,7 +328,7 @@ pub async fn run(
         .stderr(Stdio::piped())
         .spawn()
         .context("Could not launch provider process")?;
-    let _group = Group(child.id().context("Missing process id")?);
+    let _group = Group(child.id().context("Missing process id")?, dir);
     let mut stdin = child.stdin.take().unwrap();
     const LIMIT: u64 = 2 * 1024 * 1024;
     let mut lines = BufReader::new(child.stdout.take().unwrap().take(LIMIT + 1)).lines();

@@ -261,7 +261,13 @@ async fn send(builder: reqwest::RequestBuilder) -> Result<reqwest::Response> {
                     .get("retry-after")
                     .and_then(|v| v.to_str().ok())
                     .map(String::from);
-                let error = anyhow::anyhow!("model API returned {status}");
+                let body = resp.text().await.unwrap_or_default();
+                let body = crate::providers::redact(&body);
+                let error = if body.is_empty() {
+                    anyhow::anyhow!("model API returned {status}")
+                } else {
+                    anyhow::anyhow!("model API returned {status}: {body}")
+                };
                 if !transient(status) {
                     return Err(error);
                 }

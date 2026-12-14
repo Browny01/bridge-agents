@@ -169,6 +169,36 @@ pub fn credential(home: &Path, p: &ProviderConfig) -> Result<(Option<String>, &'
     Ok((None, "missing"))
 }
 
+/// Provider error bodies explain most failures (unknown model, quota, bad request), but can
+/// echo credentials. Keep them, with anything key-like removed, on one bounded line.
+pub fn redact(body: &str) -> String {
+    use std::sync::LazyLock;
+    static PATTERNS: LazyLock<[regex::Regex; 3]> = LazyLock::new(|| {
+        [
+            // Header-style and JSON-style secrets: `Bearer x`, `"api_key": "x"`, `token=x`.
+            regex::Regex::new(r#"(?i)(bearer|basic)\s+[^\s"',;]+"#).unwrap(),
+            regex::Regex::new(
+                r#"(?i)("?\b(?:api[_-]?key|x-api-key|authorization|access[_-]?token|refresh[_-]?token|token|secret|password|key)\b"?\s*[:=]\s*"?)[^\s"',;}]+"#,
+            )
+            .unwrap(),
+            // Vendor key prefixes, and any long opaque token.
+            regex::Regex::new(
+                r"(?:\b(?:sk|rk|pk|xai|gsk|sess|ghp|gho|ghu|ghs|github_pat|xox[abp]|AIza)[-_][A-Za-z0-9_\-]{8,}|\b[A-Za-z0-9_\-]{40,})",
+            )
+            .unwrap(),
+        ]
+    });
+    let flat = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = PATTERNS[0].replace_all(&flat, "$1 [redacted]");
+    let flat = PATTERNS[1].replace_all(&flat, "${1}[redacted]");
+    let flat = PATTERNS[2].replace_all(&flat, "[redacted]");
+    const CAP: usize = 500;
+    match flat.char_indices().nth(CAP) {
+        Some((i, _)) => format!("{}…", &flat[..i]),
+        None => flat.into_owned(),
+    }
+}
+
 pub fn describe(c: &Config, p: &ProviderConfig) -> Value {
     if p.kind == ProviderKind::Cli {
         return cli::describe(p);
@@ -206,11 +236,19 @@ async fn test(a: &Api, key: &str) -> Result<Value> {
         .send()
         .await
         .map_err(|_| anyhow::anyhow!("Unable to contact provider"))?;
-    ensure!(
-        res.status().is_success(),
-        "Credential check failed ({})",
-        res.status()
-    );
+    let status = res.status();
+    if !status.is_success() {
+        let body = redact(
+            &res.text()
+                .await
+                .unwrap_or_default()
+                .replace(key, "[redacted]"),
+        );
+        bail!(
+            "Credential check failed ({status}){}{body}",
+            if body.is_empty() { "" } else { ": " }
+        );
+    }
     let data: Value = res.json().await.context("Invalid provider response")?;
     ensure!(
         data["data"].is_array() || (a.id == "openrouter" && data["data"].is_object()),
@@ -235,6 +273,12 @@ pub async fn rpc(engine: &crate::engine::Engine, method: &str, args: &Value) -> 
         for p in &c.providers {
             let mut row = describe(c, p);
             row["selected"] = json!(j.preference(&format!("provider.{}", p.id))?);
+            if p.kind == ProviderKind::Cli
+                && let (Some(row), Value::Object(extra)) =
+                    (row.as_object_mut(), cli::settings(engine, p)?)
+            {
+                row.extend(extra);
+            }
             rows.push(row);
         }
         return Ok(json!({"defaultModel":engine.default_model()?,"providers":rows}));
@@ -251,7 +295,7 @@ pub async fn rpc(engine: &crate::engine::Engine, method: &str, args: &Value) -> 
         "Invalid model"
     );
     if p.kind == ProviderKind::Cli {
-        return cli::manage(engine, p, method, model).await;
+        return cli::manage(engine, p, method, model, args).await;
     }
     if method == "providers.setDefault" {
         ensure!(
@@ -301,4 +345,32 @@ pub async fn rpc(engine: &crate::engine::Engine, method: &str, args: &Value) -> 
         _ => bail!("Unknown provider method"),
     }
     Ok(describe(c, p))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact;
+    #[test]
+    fn error_bodies_keep_the_reason_but_not_secrets() {
+        let body = r#"{"error":{"message":"Model gpt-9 not found","api_key":"abc123secret","hint":"Authorization: Bearer sk-proj-AAAAAAAAAAAAAAAAAAAA"}}"#;
+        let out = redact(body);
+        assert!(out.contains("Model gpt-9 not found"), "{out}");
+        for leak in ["abc123secret", "sk-proj", "AAAAAAAA"] {
+            assert!(!out.contains(leak), "{out}");
+        }
+        let out = redact("invalid key xai-0123456789abcdefghij and token=plain-secret-value");
+        assert!(
+            !out.contains("xai-0123") && !out.contains("plain-secret"),
+            "{out}"
+        );
+        assert!(out.starts_with("invalid key [redacted]"), "{out}");
+        // Ordinary words that contain "key" or "token" survive.
+        assert_eq!(
+            redact("monkey: 1, max_tokens: 2"),
+            "monkey: 1, max_tokens: 2"
+        );
+        let long = redact(&"word ".repeat(400));
+        assert!(long.chars().count() <= 501 && long.ends_with('…'));
+        assert_eq!(redact("  a\n\n b "), "a b");
+    }
 }
