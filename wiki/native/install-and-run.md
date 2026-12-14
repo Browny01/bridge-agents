@@ -52,6 +52,8 @@ Or run it in the foreground with `bridge serve`. On first start, `~/.bridge-nati
 
 The easiest way: connect Bridge to Native (below), open **Settings → Providers**, paste an OpenRouter, OpenAI, Anthropic or xAI key, then **Test** and **Save**, and choose the default model. Saved keys apply immediately, no restart needed. They are stored in owner-only files under `~/.bridge-native/secrets/providers/`.
 
+Experimental CLI providers (Codex, Claude Code and OpenCode v2) use a CLI you have signed in to. They are off until you click **Enable** on their row in **Settings → Providers**, and they act only as the model: Native's tools, approvals, checkpoints and Undo still apply, and the CLI's own tools never run. Claude Code shows a warning first: Anthropic's terms don't allow using a Claude Pro or Max subscription login in third-party apps, and doing so could get your account limited. An Anthropic API key is the safe option. Grok Build is listed but disabled. See [Experimental CLI setup](https://github.com/Browny01/bridge-agents/blob/master/native/README.md#experimental-cli-setup).
+
 Fallback: put keys in the service environment or in `~/.bridge-native/env` as `KEY=value` lines. Each provider names its key variable with `api_key_env`. A key saved in Settings wins over both. Keys never go in `runtime.toml`. The generated `runtime.toml` already contains the OpenRouter example below. Edit those entries in place for custom endpoints.
 
 ```toml
