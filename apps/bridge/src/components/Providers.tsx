@@ -206,9 +206,7 @@ function ProviderRow({ p, client, reload }: Controls & { p: NativeProviderInfo }
             ? source
             : disabled
               ? 'Disabled'
-              : p.enabled
-                ? 'Experimental · on'
-                : 'Experimental · off'}
+              : `${p.status === 'supported' ? 'Supported' : 'Experimental'} · ${p.enabled ? 'on' : 'off'}`}
         </small>
       </div>
       {cli ? (
@@ -356,7 +354,7 @@ function LocalProviders({ client }: { client: BridgeNativeProvider }) {
       </Group>
       <Group
         title="CLI providers"
-        description="Sign in from your terminal, then refresh status. Experimental models are unavailable for chat until verified."
+        description="Sign in from your terminal, then refresh status. Codex is on by default. Enable experimental providers individually."
       >
         {data.providers
           .filter((p) => p.kind === 'cli')

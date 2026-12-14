@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 pub struct Config {
     #[serde(default = "default_listen")]
     pub listen: String,
-    #[serde(default)]
-    pub experimental_codex: bool,
+    #[serde(default = "default_true", alias = "experimental_codex")]
+    pub codex_enabled: bool,
     /// Development only: CLI adapters to treat as experimental although they are disabled,
     /// for conformance runs. Enabling them still needs the local admin opt-in.
     #[serde(default)]

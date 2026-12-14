@@ -39,12 +39,12 @@ async fn set_default_needs_a_connected_api_provider_and_moves_the_stock_assistan
             .await
         }
     };
-    // No key yet, an unknown provider, an empty model and CLI providers are all refused.
+    // No key yet, an unknown provider, an empty model and disabled CLI providers are all refused.
     if std::env::var_os("ANTHROPIC_API_KEY").is_none() {
         assert!(set("anthropic", "claude-sonnet-4-6").await.is_err());
     }
     assert!(set("nowhere", "model").await.is_err());
-    assert!(set("codex", "gpt-6-luna").await.is_err());
+    assert!(set("opencode", "model").await.is_err());
     rpc(
         &engine,
         "providers.save",

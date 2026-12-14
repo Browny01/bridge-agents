@@ -5,7 +5,7 @@ test('local credentials, default model, fallback and experimental CLI setup', as
   let defaultModel = 'openrouter/openrouter/auto';
   const saved = new Set<string>(),
     installed = new Set<string>(),
-    enabled = new Set<string>(),
+    enabled = new Set<string>(['codex']),
     acknowledged = new Set<string>();
   const probes: string[] = [];
   const saves: Record<string, unknown>[] = [];
@@ -35,7 +35,7 @@ test('local credentials, default model, fallback and experimental CLI setup', as
           connected: enabled.has(id),
           enabled: enabled.has(id),
           acknowledged: acknowledged.has(id),
-          status: id === 'grok-build' ? 'disabled' : 'experimental',
+          status: id === 'grok-build' ? 'disabled' : id === 'codex' ? 'supported' : 'experimental',
           warning: id === 'claude-code' ? warning : null,
           login: id + ' login',
           install: 'npm install ' + id,
@@ -103,7 +103,15 @@ test('local credentials, default model, fallback and experimental CLI setup', as
     await expect(row.getByText(/Sign in required/)).toBeVisible();
     await row.getByText('Refresh status').click();
     await expect(row.getByText(/Signed in/)).toBeVisible();
-    await expect(row.getByText('Experimental · off')).toBeVisible();
+    if (id === 'codex') {
+      await expect(row.getByText('Supported · on')).toBeVisible();
+      await row.getByRole('button', { name: 'Disable' }).click();
+      await expect(row.getByText('Supported · off')).toBeVisible();
+      await row.getByRole('button', { name: 'Enable' }).click();
+      await expect(row.getByText('Supported · on')).toBeVisible();
+    } else {
+      await expect(row.getByText('Experimental · off')).toBeVisible();
+    }
   }
   // Disabled CLIs are not started when the page opens; they are probed on request only.
   const grok = page.getByRole('group', { name: 'grok-build', exact: true });
