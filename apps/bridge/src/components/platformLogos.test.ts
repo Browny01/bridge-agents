@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { platforms } from '@bridge/agents';
-import { fallbackPlatforms, platformLogos } from './platformLogos';
+import { fallbackPlatforms, logoPlatform, platformLogos } from './platformLogos';
 
 const dir = fileURLToPath(new URL('../../public/platforms/', import.meta.url));
 const files = readdirSync(dir).filter((f) => f.endsWith('.svg'));
@@ -32,11 +32,48 @@ describe('platform logos', () => {
     ).toEqual([]);
   });
 
-  it('bundle self-contained SVGs: no scripts, remote references or embedded rasters', () => {
+  it('bundle self-contained SVGs: no scripts, handlers, remote or embedded content', () => {
     for (const file of files) {
       const svg = readFileSync(`${dir}${file}`, 'utf8');
       expect(svg, file).toMatch(/^(<\?xml[^>]*>\s*)?<svg[\s>]/);
-      expect(svg, file).not.toMatch(/<script|<image|<foreignObject|href="https?:/i);
+      // Elements that run code, pull in other documents or carry raster images, namespaced or not.
+      expect(svg, file).not.toMatch(/<([\w-]+:)?(script|image|foreignObject|iframe|use)[\s>/]/i);
+      // Editor metadata (Illustrator XMP can embed a JPEG thumbnail).
+      expect(svg, file).not.toMatch(/<([\w-]+:)?metadata[\s>]|xpacket|xmpGImg|xmlns:x=/i);
+      // Event handlers, data: URLs, base64 payloads, external url()/@import references.
+      expect(svg, file).not.toMatch(/\son[a-z]+\s*=/i);
+      expect(svg, file).not.toMatch(/data:|;base64|@import/i);
+      // Raw base64 JPEG/PNG/GIF/WebP bytes, wherever they hide.
+      expect(svg, file).not.toMatch(/\/9j\/4|iVBORw0KGgo|R0lGOD|UklGR/);
+      for (const [, ref] of svg.matchAll(/url\(\s*['"]?([^'")\s]+)/gi))
+        expect(ref, `${file} url()`).toMatch(/^#/);
+      for (const [, ref] of svg.matchAll(/href\s*=\s*["']([^"']*)["']/gi))
+        expect(ref, `${file} href`).toMatch(/^#/);
     }
+  });
+});
+
+describe('saved connection logos', () => {
+  it.each([
+    // Explicit platform ids resolve strictly, and only for the provider that platform uses.
+    [{ provider: 'openai', platform: 'ollama' }, 'ollama'],
+    [{ provider: 'openai', platform: 'xai' }, 'xai'],
+    [{ provider: 'link', platform: 'openai-dots' }, 'openai-dots'],
+    [{ provider: 'acp', platform: 'muse-code' }, 'muse-code'],
+    [{ provider: 'a2a', platform: 'a2a' }, 'a2a'],
+    [{ provider: 'openai', platform: 'openai-compatible' }, 'openai-compatible'],
+    [{ provider: 'openai', platform: 'muse-code' }, undefined],
+    [{ provider: 'openai', platform: 'retired-platform' }, undefined],
+    [{ provider: 'link', platform: 'some-new-bot' }, undefined],
+    [{ provider: 'acp', platform: 'claude-code' }, undefined],
+    // Without an id only providers that serve a single platform get a logo.
+    [{ provider: 'native' }, 'bridge-native'],
+    [{ provider: 'hermes' }, 'hermes'],
+    [{ provider: 'a2a' }, 'a2a'],
+    [{ provider: 'openai' }, undefined],
+    [{ provider: 'link' }, undefined],
+    [{ provider: 'acp' }, undefined],
+  ] as const)('%o → %s', (config, expected) => {
+    expect(logoPlatform(config)).toBe(expected);
   });
 });

@@ -1,3 +1,6 @@
+import type { ConnectionConfig, ProviderKind } from '@bridge/core';
+import { platforms } from '@bridge/agents';
+
 /**
  * Official marks for the agent platforms on the Connections page. The files live in
  * public/platforms; public/platforms/ATTRIBUTION.md records where each one came from.
@@ -12,13 +15,16 @@ export interface LogoMark {
   mode: 'mono' | 'color' | 'tile';
   /** Fixed fill for a `mono` mark; omit to follow the text colour. */
   color?: string;
+  /** Display scale for a file with wide built-in padding, so the mark matches the others. */
+  scale?: number;
 }
 
-const mark = (file: string, mode: LogoMark['mode'] = 'mono', color?: string): LogoMark => ({
-  file,
-  mode,
-  ...(color ? { color } : {}),
-});
+const mark = (
+  file: string,
+  mode: LogoMark['mode'] = 'mono',
+  color?: string,
+  scale?: number,
+): LogoMark => ({ file, mode, ...(color ? { color } : {}), ...(scale ? { scale } : {}) });
 
 const grok = mark('grok.svg');
 
@@ -33,7 +39,8 @@ export const platformLogos: Record<string, LogoMark[]> = {
   xai: [grok],
   'meta-model-api': [mark('meta.svg', 'mono', '#0467DF')],
   'grok-bot': [grok],
-  'openai-dots': [mark('openai.svg')],
+  // The official blossom fills only about half of its 716-unit canvas.
+  'openai-dots': [mark('openai.svg', 'mono', undefined, 1.8)],
   'muse-app': [mark('muse.svg', 'color')],
   opencode: [mark('opencode.svg')],
   letta: [mark('letta.svg')],
@@ -53,3 +60,22 @@ export const platformLogos: Record<string, LogoMark[]> = {
 export const fallbackPlatforms = ['openai-compatible'] as const;
 
 export const logoUrl = (file: string) => `/platforms/${file}`;
+
+/**
+ * Providers whose saved connections may carry no platform id, and the only platform each can be.
+ * Other providers (openai, link, acp) serve several platforms, so guessing from the provider
+ * would brand an unknown connection as the first match, for example OpenClaw for any
+ * OpenAI-compatible server.
+ */
+const onlyPlatform: Partial<Record<ProviderKind, string>> = {
+  native: 'bridge-native',
+  hermes: 'hermes',
+  a2a: 'a2a',
+};
+
+/** The platform whose logo a saved connection shows, or undefined for the neutral icon. */
+export function logoPlatform(config: Pick<ConnectionConfig, 'provider' | 'platform'>) {
+  if (config.platform)
+    return platforms.find((p) => p.id === config.platform && p.provider === config.provider)?.id;
+  return onlyPlatform[config.provider];
+}

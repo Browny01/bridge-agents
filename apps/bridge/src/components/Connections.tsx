@@ -24,7 +24,7 @@ import { acpUnavailable } from '../lib/acp-transport';
 import { AgentLinkSetup } from './AgentLinkSetup';
 import { Group } from './settings-ui';
 import { BridgeNativeIcon } from './Brand';
-import { logoUrl, platformLogos, type LogoMark } from './platformLogos';
+import { logoPlatform, logoUrl, platformLogos, type LogoMark } from './platformLogos';
 
 /** Neutral icons for rows without an official mark (see platformLogos.ts). */
 const fallbackIcons: Record<string, LucideIcon> = {
@@ -33,13 +33,14 @@ const fallbackIcons: Record<string, LucideIcon> = {
 
 function Mark({ mark }: { mark: LogoMark }) {
   const url = logoUrl(mark.file);
+  const scale = mark.scale ? { scale: String(mark.scale) } : {};
   if (mark.mode !== 'mono')
-    return <img className="platform-mark" src={url} alt="" draggable={false} />;
+    return <img className="platform-mark" src={url} alt="" draggable={false} style={scale} />;
   const mask = `url("${url}")`;
   return (
     <span
       className="platform-mark"
-      style={{ WebkitMaskImage: mask, maskImage: mask, backgroundColor: mark.color }}
+      style={{ WebkitMaskImage: mask, maskImage: mask, backgroundColor: mark.color, ...scale }}
     />
   );
 }
@@ -330,7 +331,7 @@ export function Connections() {
             return (
               <Fragment key={c.id}>
                 <div className="s-row connection-row" data-live={live}>
-                  <RowIcon platform={platformFor(c)?.id} fallback={Radio} />
+                  <RowIcon platform={logoPlatform(c)} fallback={Radio} />
                   <div className="s-row-copy">
                     <span>{c.name}</span>
                     <small>

@@ -62,3 +62,38 @@ test('one-colour marks follow the text colour, so they stay visible in dark mode
     expect(fill).toBe(text);
   }
 });
+
+test('saved connections show a logo only when their platform is certain', async ({ page }) => {
+  // Paused, so Bridge lists them without trying to connect.
+  const saved = [
+    { id: 'c-ollama', name: 'Saved Ollama', provider: 'openai', platform: 'ollama' },
+    { id: 'c-unknown-openai', name: 'Unknown server', provider: 'openai', platform: 'gone' },
+    { id: 'c-legacy-openai', name: 'Legacy server', provider: 'openai' },
+    { id: 'c-unknown-link', name: 'Unknown link', provider: 'link', platform: 'new-bot' },
+    { id: 'c-dots', name: 'Saved Dots', provider: 'link', platform: 'openai-dots' },
+    { id: 'c-unknown-acp', name: 'Unknown coder', provider: 'acp', platform: 'other-cli' },
+    { id: 'c-hermes', name: 'Remote Hermes', provider: 'hermes' },
+    { id: 'c-a2a', name: 'Legacy A2A', provider: 'a2a' },
+  ].map((c) => ({ url: 'http://127.0.0.1:9', ...c }));
+  await page.addInitScript((configs) => {
+    if (sessionStorage.getItem('seeded')) return;
+    sessionStorage.setItem('seeded', '1');
+    localStorage.setItem('bridge.connections.v1', JSON.stringify(configs));
+    localStorage.setItem('bridge.connections.paused.v1', JSON.stringify(configs.map((c) => c.id)));
+  }, saved);
+  await connectNative(page);
+  await openSettings(page, 'Connections');
+  const rows = page.locator('.connection-row');
+  const expected: Record<string, string> = {
+    'Saved Ollama': 'ollama',
+    'Unknown server': 'fallback',
+    'Legacy server': 'fallback',
+    'Unknown link': 'fallback',
+    'Saved Dots': 'openai-dots',
+    'Unknown coder': 'fallback',
+    'Remote Hermes': 'hermes',
+    'Legacy A2A': 'a2a',
+  };
+  for (const [name, logo] of Object.entries(expected))
+    await expectMark(rows.filter({ hasText: name }).locator('.s-row-icon'), logo);
+});
