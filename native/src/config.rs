@@ -9,6 +9,8 @@ pub struct Config {
     #[serde(default = "default_listen")]
     pub listen: String,
     #[serde(default)]
+    pub experimental_codex: bool,
+    #[serde(default)]
     pub providers: Vec<ProviderConfig>,
     #[serde(default)]
     pub agents: Vec<AgentSeed>,
@@ -48,6 +50,7 @@ pub enum ProviderKind {
     Responses,
     /// Scripted responses from a JSON file, for tests and demos.
     Mock,
+    Cli,
 }
 
 #[derive(Deserialize, Clone, Debug)]

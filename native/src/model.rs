@@ -131,6 +131,7 @@ pub async fn complete(
         ProviderKind::Openai => openai(provider, req, on_text).await,
         ProviderKind::Anthropic => anthropic(provider, req, on_text).await,
         ProviderKind::Responses => responses(provider, req, on_text).await,
+        ProviderKind::Cli => bail!("CLI requests require the Native engine sandbox"),
         ProviderKind::Mock => {
             let (resp, delay) = mock(provider, req, on_text)?;
             if delay > 0 {

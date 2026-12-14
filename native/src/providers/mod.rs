@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{fs, io::ErrorKind, path::Path};
 
+pub mod cli;
 struct Api {
     id: &'static str,
     label: &'static str,
@@ -69,6 +70,7 @@ fn managed(p: &ProviderConfig) -> Option<&'static Api> {
 }
 
 pub fn merge(c: &mut Config) {
+    cli::merge(c);
     for a in APIS {
         if !c.providers.iter().any(|p| p.id == a.id) {
             c.providers.push(ProviderConfig {
@@ -168,6 +170,9 @@ pub fn credential(home: &Path, p: &ProviderConfig) -> Result<(Option<String>, &'
 }
 
 pub fn describe(c: &Config, p: &ProviderConfig) -> Value {
+    if p.kind == ProviderKind::Cli {
+        return cli::describe(p);
+    }
     let a = managed(p);
     let source = credential(&c.home, p)
         .map(|(_, s)| s)
@@ -245,6 +250,9 @@ pub async fn rpc(engine: &crate::engine::Engine, method: &str, args: &Value) -> 
         model.len() <= 256 && !model.starts_with('-') && !model.contains(char::is_control),
         "Invalid model"
     );
+    if p.kind == ProviderKind::Cli {
+        return cli::manage(engine, p, method, model).await;
+    }
     if method == "providers.setDefault" {
         ensure!(
             !model.is_empty() && describe(c, p)["connected"] == true,

@@ -260,6 +260,7 @@ async fn connection(
     let conn_id = CONNECTIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     // Attachments arriving in pieces (`blobs.write` with `more`), by upload id.
     let mut uploads: std::collections::HashMap<String, Vec<u8>> = Default::default();
+    let mut provider_jobs = tokio::task::JoinSet::new();
     while let Some(msg) = source.next().await {
         let msg = msg?;
         let text = match msg {
@@ -286,7 +287,28 @@ async fn connection(
                     },
                 )
             {
-                crate::providers::rpc(&engine, &method, &params).await
+                if matches!(
+                    method.as_str(),
+                    "providers.install" | "providers.probe" | "providers.test"
+                ) {
+                    while provider_jobs.try_join_next().is_some() {}
+                    if provider_jobs.len() < 8 {
+                        let engine = engine.clone();
+                        let tx = out_tx.clone();
+                        provider_jobs.spawn(async move{
+                            let reply=crate::providers::rpc(&engine,&method,&params).await;
+                            let body=match reply{
+                                Ok(result)=>json!({"jsonrpc":"2.0","id":id,"result":result}),
+                                Err(e)=>json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":e.to_string()}})
+                            };
+                            let _=tx.send(body.to_string());
+                        });
+                        continue;
+                    }
+                    Err(anyhow!("Provider checks busy. Try again shortly"))
+                } else {
+                    crate::providers::rpc(&engine, &method, &params).await
+                }
             } else {
                 Err(anyhow!("Local provider administration required"))
             }

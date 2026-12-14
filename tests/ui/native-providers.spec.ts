@@ -67,7 +67,7 @@ test('local credentials, default model, fallback and experimental CLI setup', as
     await expect(input).toHaveValue('');
     await expect(row.getByText('Key saved')).toBeVisible();
   }
-  await page.getByLabel('Provider', { exact: true }).selectOption('openai');
+  await page.getByRole('combobox', { name: 'Provider', exact: true }).selectOption('openai');
   await page.getByRole('button', { name: 'Set default' }).click();
   await expect(page.getByText('Current model · openai/vendor/nested')).toBeVisible();
   await page.getByRole('group', { name: 'openrouter' }).getByText('Remove').click();
