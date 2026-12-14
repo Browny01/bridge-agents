@@ -283,6 +283,68 @@ fn grok_home(dir: &Path, state: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A login file is tiny. Anything bigger is not one.
+const LOGIN_MAX: u64 = 256 * 1024;
+
+/// Reads a regular file without following a symlink in its last component. The private
+/// directory is writable by the CLI, so nothing in it is trusted to be what it was left as.
+fn read_regular(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts.open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = vec![];
+    file.take(LOGIN_MAX + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= LOGIN_MAX).then_some(bytes)
+}
+
+/// Writes back a refreshed Grok login. Only the CLI's own copy is read (never through a
+/// symlink, so a misbehaving CLI cannot make Bridge copy another file into its login), it must
+/// still look like the login it replaces, and the real login must be unchanged since it was
+/// copied, so a login the user refreshed meanwhile is never overwritten.
+fn sync_files(dir: &Path, real: &Path) -> Result<()> {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _lock = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let private = dir.join("grok");
+    if !std::fs::symlink_metadata(&private).is_ok_and(|m| m.is_dir()) {
+        return Ok(());
+    }
+    let (Some(orig), Some(now)) = (
+        read_regular(&dir.join("auth.orig")),
+        read_regular(&private.join("auth.json")),
+    ) else {
+        return Ok(());
+    };
+    if now == orig {
+        return Ok(());
+    }
+    let parse = |b: &[u8]| match serde_json::from_slice::<serde_json::Value>(b) {
+        Ok(serde_json::Value::Object(o)) => Some(o),
+        _ => None,
+    };
+    // A refresh changes values. It does not drop fields.
+    let (Some(old), Some(new)) = (parse(&orig), parse(&now)) else {
+        return Ok(());
+    };
+    if !old.keys().all(|k| new.contains_key(k)) {
+        return Ok(());
+    }
+    // Keep a symlinked login (dotfile managers) a symlink.
+    let target = real.canonicalize().unwrap_or_else(|_| real.to_owned());
+    if std::fs::read(&target).is_ok_and(|current| current == orig) {
+        crate::files::write_private(&target, &now)?;
+    }
+    Ok(())
+}
+
 /// If Grok refreshed its login copy while the original stayed unchanged, the refreshed login
 /// replaces the original, so a rotated refresh token is never lost.
 pub fn sync_login(cli: &super::Cli, dir: &Path) -> Result<()> {
@@ -292,19 +354,7 @@ pub fn sync_login(cli: &super::Cli, dir: &Path) -> Result<()> {
     let real = cli
         .state(&dirs::home_dir().context("No home directory")?)
         .join("auth.json");
-    let (Ok(orig), Ok(now)) = (
-        std::fs::read(dir.join("auth.orig")),
-        std::fs::read(dir.join("grok/auth.json")),
-    ) else {
-        return Ok(());
-    };
-    if now != orig
-        && serde_json::from_slice::<serde_json::Value>(&now).is_ok_and(|v| v.is_object())
-        && std::fs::read(&real).is_ok_and(|current| current == orig)
-    {
-        crate::files::write_private(&real, &now)?;
-    }
-    Ok(())
+    sync_files(dir, &real)
 }
 
 /// The invocation's process group plus anything that left it (`setsid`, daemons such as a
@@ -327,30 +377,84 @@ impl Drop for Group {
     }
 }
 
-/// Processes whose working directory is inside `dir`. Linux only; elsewhere the process
-/// group is the boundary.
+/// Processes whose working directory is inside `dir`: Linux (`/proc`) and macOS (libproc). The
+/// process group alone does not reach a daemon that left it.
 pub fn strays(dir: &Path) -> Vec<i32> {
-    #[cfg(target_os = "linux")]
-    {
-        let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_owned());
-        let me = std::process::id() as i32;
-        std::fs::read_dir("/proc")
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
-            .filter(|pid| *pid != me)
-            .filter(|pid| {
-                std::fs::read_link(format!("/proc/{pid}/cwd"))
-                    .is_ok_and(|cwd| cwd.starts_with(&dir))
-            })
-            .collect()
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_owned());
+    let me = std::process::id() as i32;
+    all_pids()
+        .into_iter()
+        .filter(|pid| *pid != me)
+        .filter(|pid| cwd(*pid).is_some_and(|cwd| cwd.starts_with(&dir)))
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn all_pids() -> Vec<i32> {
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
+        .collect()
+}
+#[cfg(target_os = "linux")]
+fn cwd(pid: i32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn all_pids() -> Vec<i32> {
+    // SAFETY: the buffer is `len` pids long and the call writes at most that many.
+    unsafe {
+        let upper = libc::proc_listallpids(std::ptr::null_mut(), 0);
+        if upper <= 0 {
+            return vec![];
+        }
+        let mut pids = vec![0 as libc::pid_t; upper as usize + 64];
+        let bytes = (pids.len() * size_of::<libc::pid_t>()) as libc::c_int;
+        let got = libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes);
+        pids.truncate(got.max(0) as usize);
+        pids.retain(|pid| *pid > 0);
+        pids
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = dir;
-        vec![]
+}
+#[cfg(target_os = "macos")]
+fn cwd(pid: i32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    // SAFETY: plain integers and arrays, so all-zero is valid. proc_pidinfo fills at most `size`.
+    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    let size = size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            (&raw mut info).cast(),
+            size,
+        )
+    };
+    if got < size {
+        return None;
     }
+    let path: Vec<u8> = info
+        .pvi_cdir
+        .vip_path
+        .iter()
+        .flatten()
+        .map(|c| *c as u8)
+        .take_while(|b| *b != 0)
+        .collect();
+    (!path.is_empty()).then(|| PathBuf::from(std::ffi::OsString::from_vec(path)))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn all_pids() -> Vec<i32> {
+    vec![]
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn cwd(_pid: i32) -> Option<PathBuf> {
+    None
 }
 pub struct Output {
     pub ok: bool,
@@ -422,4 +526,128 @@ pub async fn run(
     })
     .await
     .context("Provider process timed out")?
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    /// A private directory holding the copy of the login Grok started with and the copy it
+    /// may have changed, next to a "real" login.
+    fn login(real: &str, orig: &str, now: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("step");
+        std::fs::create_dir_all(dir.join("grok")).unwrap();
+        std::fs::write(dir.join("auth.orig"), orig).unwrap();
+        std::fs::write(dir.join("grok/auth.json"), now).unwrap();
+        let real_path = tmp.path().join("auth.json");
+        std::fs::write(&real_path, real).unwrap();
+        (tmp, dir, real_path)
+    }
+
+    #[test]
+    fn a_refreshed_login_replaces_the_unchanged_original() {
+        let (_t, dir, real) = login(
+            r#"{"t":"1","u":"x"}"#,
+            r#"{"t":"1","u":"x"}"#,
+            r#"{"t":"2","u":"x"}"#,
+        );
+        sync_files(&dir, &real).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&real).unwrap(),
+            r#"{"t":"2","u":"x"}"#
+        );
+    }
+
+    #[test]
+    fn a_newer_login_is_never_clobbered() {
+        // The user signed in again while the step ran.
+        let (_t, dir, real) = login(r#"{"t":"new"}"#, r#"{"t":"1"}"#, r#"{"t":"2"}"#);
+        sync_files(&dir, &real).unwrap();
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), r#"{"t":"new"}"#);
+    }
+
+    #[test]
+    fn only_a_login_shaped_refresh_is_written_back() {
+        for now in ["not json", "[]", r#"{"other":1}"#, ""] {
+            let (_t, dir, real) = login(r#"{"t":"1"}"#, r#"{"t":"1"}"#, now);
+            sync_files(&dir, &real).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&real).unwrap(),
+                r#"{"t":"1"}"#,
+                "{now}"
+            );
+        }
+        let (_t, dir, real) = login(r#"{"t":"1"}"#, r#"{"t":"1"}"#, "");
+        std::fs::write(
+            dir.join("grok/auth.json"),
+            vec![b' '; LOGIN_MAX as usize + 1],
+        )
+        .unwrap();
+        sync_files(&dir, &real).unwrap();
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), r#"{"t":"1"}"#);
+    }
+
+    #[test]
+    fn the_cli_cannot_point_the_login_at_another_file() {
+        // Another credential file the runtime can read but the sandbox could not.
+        let (t, dir, real) = login(r#"{"t":"1"}"#, r#"{"t":"1"}"#, "");
+        let other = t.path().join("other-credentials.json");
+        std::fs::write(&other, r#"{"t":"stolen"}"#).unwrap();
+        // The file itself is a symlink.
+        std::fs::remove_file(dir.join("grok/auth.json")).unwrap();
+        symlink(&other, dir.join("grok/auth.json")).unwrap();
+        sync_files(&dir, &real).unwrap();
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), r#"{"t":"1"}"#);
+        // Its directory is a symlink.
+        let elsewhere = t.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("auth.json"), r#"{"t":"stolen"}"#).unwrap();
+        std::fs::remove_file(dir.join("grok/auth.json")).unwrap();
+        std::fs::remove_dir(dir.join("grok")).unwrap();
+        symlink(&elsewhere, dir.join("grok")).unwrap();
+        sync_files(&dir, &real).unwrap();
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), r#"{"t":"1"}"#);
+    }
+
+    #[test]
+    fn a_symlinked_real_login_stays_a_symlink() {
+        let (t, dir, real) = login(r#"{"t":"1"}"#, r#"{"t":"1"}"#, r#"{"t":"2"}"#);
+        let dotfiles = t.path().join("dotfiles-auth.json");
+        std::fs::rename(&real, &dotfiles).unwrap();
+        symlink(&dotfiles, &real).unwrap();
+        sync_files(&dir, &real).unwrap();
+        assert!(std::fs::symlink_metadata(&real).unwrap().is_symlink());
+        assert_eq!(std::fs::read_to_string(&dotfiles).unwrap(), r#"{"t":"2"}"#);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn strays_finds_processes_that_work_inside_the_private_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let inside = tmp.path().join("inside");
+        std::fs::create_dir(&inside).unwrap();
+        let mut stray = Command::new("sleep")
+            .arg("31999")
+            .current_dir(&inside)
+            .spawn()
+            .unwrap();
+        let mut elsewhere = Command::new("sleep").arg("31998").spawn().unwrap();
+        // Entering the directory takes a moment on a busy machine.
+        let mut found = vec![];
+        for _ in 0..50 {
+            found = strays(tmp.path());
+            if !found.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let (pid, other) = (stray.id() as i32, elsewhere.id() as i32);
+        let _ = stray.kill();
+        let _ = elsewhere.kill();
+        let _ = (stray.wait(), elsewhere.wait());
+        assert!(found.contains(&pid), "{found:?}");
+        assert!(!found.contains(&other), "{found:?}");
+    }
 }

@@ -458,6 +458,17 @@ pub async fn complete(engine: &Engine, id: &str, req: Request<'_>) -> Result<Res
     }
 }
 
+/// Keeps a login the CLI refreshed when its step is dropped before it finished (a cancelled
+/// turn), so a rotated refresh token is not lost with the private directory.
+struct LoginGuard<'a>(&'a Cli, PathBuf, bool);
+impl Drop for LoginGuard<'_> {
+    fn drop(&mut self) {
+        if self.2 {
+            let _ = super::runner::sync_login(self.0, &self.1);
+        }
+    }
+}
+
 /// One sandboxed CLI run. Returns the parsed events and the raw reply text.
 async fn step(
     engine: &Engine,
@@ -467,6 +478,9 @@ async fn step(
 ) -> Result<(Events, String)> {
     let id = cli.id;
     let dir = private_dir()?;
+    // Declared after `dir`, so it runs while the directory still exists: also when the step is
+    // cancelled mid-run, after the process group has been stopped.
+    let mut login = LoginGuard(cli, dir.path().to_owned(), true);
     let cmd = invocation(engine, cli, dir.path(), req.model, transcript)?;
     let mut events = Events::default();
     let input = if matches!(id, "codex" | "claude-code") {
@@ -475,6 +489,7 @@ async fn step(
         &[]
     };
     let out = run(cmd, input, 180, |line| events.push(id, line)).await;
+    login.2 = false;
     super::runner::sync_login(cli, dir.path())?;
     let out = out?;
     if !out.ok {

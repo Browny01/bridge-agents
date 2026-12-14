@@ -152,8 +152,9 @@ test "$HOME" != "$ROOT" && test "$(cd "$GROK_HOME" && pwd -P)" = "$(pwd -P)/grok
 grep -q fixture "$GROK_HOME/auth.json"
 grep -q 'mcps = false' "$GROK_HOME/config.toml"
 denied "$ROOT/.grok/auth.json" "$ROOT/.grok/config.toml" "$ROOT/.grok/AGENTS.md" "$ROOT/.claude.json" "$ROOT/.claude/settings.json"
-# A token refresh during the step reaches the real login afterwards.
-printf '%s' '{"fixture":"refreshed"}' > "$GROK_HOME/auth.json"
+# A token refresh during the step reaches the real login afterwards, even when the step
+# is cancelled. Every run rotates it.
+printf '{"fixture":"refreshed-%s"}' "$$" > "$GROK_HOME/auth.json"
 reply() { printf '{"type":"result","subtype":"success","is_error":false,"structured_output":%s}\n' "$1"; }
 tool() { printf '%s\n' '{"type":"tool_use","name":"bash"}'; }
 malformed() { printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"structured_output":{"answer":"bad"}}'; }
@@ -442,9 +443,10 @@ async fn check(c: &Case, real: bool) {
         assert_eq!(reply, "large handled");
         if c.id == "grok-build" {
             let root = PathBuf::from(std::env::var("HOME").unwrap());
-            assert_eq!(
-                fs::read_to_string(root.join(".grok/auth.json")).unwrap(),
-                r#"{"fixture":"refreshed"}"#
+            assert!(
+                fs::read_to_string(root.join(".grok/auth.json"))
+                    .unwrap()
+                    .starts_with(r#"{"fixture":"refreshed-"#)
             );
         }
         // Only OpenCode, which cannot enforce a schema, gets one repair attempt.
@@ -513,6 +515,10 @@ async fn check(c: &Case, real: bool) {
     }
 
     // Cancelling stops the CLI and everything it started, even outside its process group.
+    let login = || {
+        fs::read_to_string(PathBuf::from(std::env::var("HOME").unwrap()).join(".grok/auth.json"))
+    };
+    let before = login().ok();
     let sid = e.journal.create_session("default").unwrap().id;
     e.submit(&sid, "WAITFOREVER. Describe a forest in 1000 words.")
         .unwrap();
@@ -528,4 +534,8 @@ async fn check(c: &Case, real: bool) {
     let left =
         settle(|cmd, cwd| fresh(cmd, cwd) || cmd.contains(&format!("sleep {}", c.stray + 1))).await;
     assert!(left.is_empty(), "Cancel left processes: {left:?}");
+    if !real && c.id == "grok-build" {
+        // The login Grok rotated during the cancelled step was kept.
+        assert_ne!(login().ok(), before);
+    }
 }
