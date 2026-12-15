@@ -70,6 +70,8 @@ struct Events {
     /// Claude Code delivers --json-schema output through its StructuredOutput tool. Only
     /// results for those calls are expected back.
     structured: Vec<String>,
+    /// Claude Code's `rate_limit_event` payloads, kept for Settings → Usage.
+    limits: Vec<Value>,
 }
 
 fn claude_usage(u: &Value) -> Usage {
@@ -161,7 +163,11 @@ impl Events {
                     );
                 }
             }
-            ("claude-code", "rate_limit_event") => {}
+            ("claude-code", "rate_limit_event") => {
+                if v["rate_limit_info"].is_object() {
+                    self.limits.push(v["rate_limit_info"].clone())
+                }
+            }
             ("claude-code", "result") => {
                 ensure!(
                     v["subtype"] == "success" && v["is_error"] == false,
@@ -491,6 +497,10 @@ async fn step(
     let out = run(cmd, input, 180, |line| events.push(id, line)).await;
     login.2 = false;
     super::runner::sync_login(cli, dir.path())?;
+    if !events.limits.is_empty() {
+        // Best effort: a limit snapshot that cannot be saved must not fail the reply.
+        let _ = super::super::usage::remember_claude(&engine.journal, &events.limits);
+    }
     let out = out?;
     if !out.ok {
         // Do not surface stderr itself. It can contain account details and prompts.

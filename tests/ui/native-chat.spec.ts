@@ -122,23 +122,27 @@ test('Native uploads a selected file and downloads an agent-shared file', async 
   });
 });
 
-test('Native budget chip shows spend, cap, forecast and chosen model', async ({ page }) => {
+test('Native chat has no token bar and never offers to load older messages', async ({ page }) => {
   const native = await connectNative(page, {
     'usage.summary': () => ({
-      today: { cost: 2, tokens: 1200, calls: 3 },
-      dailyCap: 2.5,
-      conversation: { cost: 0.5, tokens: 500, calls: 2 },
-      next: { cost: 0.1, tokens: 100, priced: true },
-      route: { model: 'mock/scripted', effort: 'low', text: 'scripted: routine step' },
+      today: { cost: 0, tokens: 1200, calls: 3 },
+      conversation: { cost: 0, tokens: 500, calls: 2 },
+      next: { cost: 0, tokens: 100, priced: false },
     }),
   });
-  const budget = page.locator('.budget-chip');
-  await expect(budget).toContainText(/\$2(?:\.00)? of \$2\.50 today/);
-  await expect(budget).toContainText('$0.50 this conversation');
-  await expect(budget).toContainText('next step ≈ $0.10');
-  await expect(budget).toContainText('scripted (low)');
-  await expect(budget).toHaveAttribute('title', /Model choice: scripted: routine step/);
-  expect(native.calls).toContainEqual({ method: 'usage.summary', params: { session } });
+  // A brand-new, empty conversation: no history button, no token counters.
+  await expect(page.getByPlaceholder('Message Fixture Agent')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Load older messages' })).toHaveCount(0);
+  await expect(page.getByText(/tokens today|this conversation|next step/i)).toHaveCount(0);
+  native.event('user.message', { text: 'Hello' });
+  native.finish('Hi there.');
+  await expect(
+    page.getByRole('region', { name: 'Conversation' }).getByText('Hi there.'),
+  ).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Load older messages' })).toHaveCount(0);
+  await expect(page.getByText(/tokens today|next step/i)).toHaveCount(0);
+  await expect(page.getByText(/manages this from runtime files/)).toHaveCount(0);
+  expect(native.calls.map((c) => c.method)).not.toContain('usage.summary');
 });
 
 test('system notifications default off, respect denial, and send only generic text after opt-in', async ({

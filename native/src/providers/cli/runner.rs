@@ -591,6 +591,70 @@ pub async fn run(
     .context("Provider process timed out")?
 }
 
+/// One JSON-RPC exchange over a process's standard input and output (Codex's `app-server`):
+/// sends `initialize`, waits for its answer, then sends `then` and returns the replies to
+/// every request in it, keyed by id. Notifications and other lines are skipped. The process
+/// is stopped when this returns.
+pub async fn converse(
+    mut cmd: Command,
+    initialize: serde_json::Value,
+    then: &[serde_json::Value],
+    seconds: u64,
+) -> Result<std::collections::HashMap<i64, serde_json::Value>> {
+    use serde_json::Value;
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let dir = cmd.get_current_dir().map(PathBuf::from);
+    let mut child = tokio::process::Command::from(cmd)
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("Could not launch provider process")?;
+    let _group = Group(child.id().context("Missing process id")?, dir);
+    let mut stdin = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap().take(4 * 1024 * 1024)).lines();
+    let wanted: Vec<i64> = then.iter().filter_map(|r| r["id"].as_i64()).collect();
+    let init_id = initialize["id"].as_i64().unwrap_or(0);
+    tokio::time::timeout(Duration::from_secs(seconds), async {
+        let mut replies = std::collections::HashMap::new();
+        stdin
+            .write_all(format!("{initialize}\n").as_bytes())
+            .await?;
+        let mut started = false;
+        while let Some(line) = lines.next_line().await? {
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            let Some(id) = v["id"].as_i64().filter(|_| v.get("method").is_none()) else {
+                continue;
+            };
+            if id == init_id && !started {
+                ensure!(v.get("error").is_none(), "Provider refused the session");
+                started = true;
+                let mut batch = String::new();
+                for r in then {
+                    batch.push_str(&r.to_string());
+                    batch.push('\n');
+                }
+                stdin.write_all(batch.as_bytes()).await?;
+            } else if wanted.contains(&id) {
+                replies.insert(id, v);
+                if replies.len() == wanted.len() {
+                    return Ok(replies);
+                }
+            }
+        }
+        anyhow::bail!("Provider closed the session early")
+    })
+    .await
+    .context("Provider did not answer in time")?
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

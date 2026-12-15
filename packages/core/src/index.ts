@@ -296,6 +296,12 @@ export interface AgentProvider {
     profile: string,
   ): Promise<void>;
   approve(approval: Approval, profile: string, choice: string): Promise<void>;
+  /**
+   * True when `management.read('transcript')` pages a conversation's older messages (Hermes).
+   * Providers that return the whole conversation on resume (Bridge Native) leave it unset, so
+   * Bridge shows no "Load older messages" button.
+   */
+  historyPaging?: boolean;
   /** Spend today and in a conversation, with a forecast of the next step. */
   usage?(sessionId?: string): Promise<UsageSummary>;
   /** An image a step produced (a browser screenshot), as a data URL. */

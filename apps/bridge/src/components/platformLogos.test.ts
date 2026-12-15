@@ -6,8 +6,21 @@ import {
   fallbackPlatforms,
   logoPlatform,
   platformLogos,
+  providerMark,
   savedConnectionLabel,
 } from './platformLogos';
+
+/** Every provider id Bridge Native ships (native/src/providers), plus common Hermes ids. */
+const providerIds = [
+  'openrouter',
+  'openai',
+  'anthropic',
+  'xai',
+  'codex',
+  'claude-code',
+  'grok-build',
+  'opencode',
+];
 
 const dir = fileURLToPath(new URL('../../public/platforms/', import.meta.url));
 const files = readdirSync(dir).filter((f) => f.endsWith('.svg'));
@@ -26,7 +39,10 @@ describe('platform logos', () => {
   });
 
   it('only reference bundled files, each listed in ATTRIBUTION.md', () => {
-    const used = new Set(Object.values(platformLogos).flatMap((m) => m.map((x) => x.file)));
+    const used = new Set([
+      ...Object.values(platformLogos).flatMap((m) => m.map((x) => x.file)),
+      ...providerIds.map((id) => providerMark(id)!.file),
+    ]);
     for (const file of used) {
       expect(files, file).toContain(file);
       expect(attribution, `${file} attributed`).toContain(`\`${file}\``);
@@ -105,5 +121,24 @@ describe('saved connection labels', () => {
     [{ provider: 'a2a', platform: 'muse-code' }, 'A2A agent'],
   ] as const)('give an uncertain %o the generic name %s', (config, expected) => {
     expect(savedConnectionLabel(config)).toBe(expected);
+  });
+
+  it('give every built-in model provider its own mark, and unknown ids none', () => {
+    expect(providerIds.map((id) => providerMark(id)?.file)).toEqual([
+      'openrouter.svg',
+      'openai.svg',
+      'anthropic.svg',
+      'xai.svg',
+      'codex.svg',
+      'claude-code.svg',
+      'grok.svg',
+      'opencode.svg',
+    ]);
+    // runtime.toml and Hermes ids that name a vendor get that vendor's mark.
+    expect(providerMark('openai-codex')?.file).toBe('codex.svg');
+    expect(providerMark('anthropic-main')?.file).toBe('anthropic.svg');
+    expect(providerMark('openai-api')?.file).toBe('openai.svg');
+    expect(providerMark('mock')).toBeUndefined();
+    expect(providerMark('my-openai-proxy')).toBeUndefined();
   });
 });

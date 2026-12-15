@@ -38,7 +38,7 @@ import {
   X,
 } from 'lucide-react';
 import { Button, IconButton } from '@bridge/ui';
-import type { AgentMessage, Approval, UsageSummary } from '@bridge/core';
+import type { AgentMessage, Approval } from '@bridge/core';
 import { useBridge } from '../lib/store';
 import { stripAskRequests, peerReplyParts, visiblePeerText } from '@bridge/agents';
 import { usePeers } from '../lib/peers';
@@ -251,61 +251,6 @@ function StepImage({ handle }: { handle: string }) {
   }, [provider, handle]);
   return src ? <img className="step-image" src={src} alt="What the agent saw" /> : null;
 }
-function money(n: number) {
-  return n > 0 && n < 0.01 ? '<$0.01' : `$${n.toFixed(2)}`;
-}
-function tokenCount(n: number) {
-  return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n);
-}
-/** Spend today and in this conversation, and what the next step will roughly cost. */
-function BudgetChip({ running }: { running: boolean }) {
-  const provider = useBridge((s) => s.provider);
-  const sessionId = useBridge((s) => s.activeId);
-  const [usage, setUsage] = useState<UsageSummary | null>(null);
-  useEffect(() => {
-    if (!provider?.usage || running) return;
-    let live = true;
-    provider.usage(sessionId).then(
-      (u) => live && setUsage(u),
-      () => live && setUsage(null),
-    );
-    return () => {
-      live = false;
-    };
-  }, [provider, sessionId, running]);
-  if (!provider?.usage || !usage) return null;
-  const priced = usage.next?.priced ?? usage.today.cost > 0;
-  const amount = (cost: number, tokens: number) =>
-    priced ? money(cost) : `${tokenCount(tokens)} tokens`;
-  const parts = [
-    `${amount(usage.today.cost, usage.today.tokens)}${
-      priced && usage.dailyCap ? ` of ${money(usage.dailyCap)}` : ''
-    } today`,
-  ];
-  if (usage.conversation?.calls)
-    parts.push(`${amount(usage.conversation.cost, usage.conversation.tokens)} this conversation`);
-  if (usage.next) parts.push(`next step ≈ ${amount(usage.next.cost, usage.next.tokens)}`);
-  if (usage.route) {
-    const model = usage.route.model.split('/').slice(1).join('/') || usage.route.model;
-    parts.push(`${model}${usage.route.effort ? ` (${usage.route.effort})` : ''}`);
-  }
-  const near = !!usage.dailyCap && usage.today.cost >= usage.dailyCap * 0.8;
-  return (
-    <p
-      className={`budget-chip ${near ? 'near-cap' : ''}`}
-      title={[
-        usage.dailyCap
-          ? `Daily cap ${money(usage.dailyCap)}${usage.turnCap ? `, ${money(usage.turnCap)} per request` : ''}. Set in runtime.toml under [limits].`
-          : 'No daily cap set. Add one in runtime.toml under [limits].',
-        usage.route ? `Model choice: ${usage.route.text}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n')}
-    >
-      {parts.join(' · ')}
-    </p>
-  );
-}
 function UndoFiles({ toolId, files }: { toolId: string; files: number }) {
   const provider = useBridge((s) => s.provider);
   const sessionId = useBridge((s) => s.activeId);
@@ -488,7 +433,7 @@ export function Chat() {
     setHistoryCursor(undefined);
   }, [s.activeId]);
   async function older() {
-    if (!s.provider?.management || !s.activeId || historyBusy) return;
+    if (!s.provider?.historyPaging || !s.provider.management || !s.activeId || historyBusy) return;
     setHistoryBusy(true);
     const id = s.activeId;
     try {
@@ -582,7 +527,7 @@ export function Chat() {
       >
         {rows.length ? (
           <>
-            {(!historyLoaded || historyCursor) && (
+            {s.provider?.historyPaging && (!historyLoaded || historyCursor) && (
               <Button variant="ghost" disabled={historyBusy} onClick={() => void older()}>
                 Load older messages
               </Button>
@@ -718,7 +663,6 @@ export function Chat() {
             </IconButton>
           </div>
         )}
-        <BudgetChip running={conversation?.running ?? false} />
         <Composer key={`${s.connectionId}:${s.profile}`} running={conversation?.running ?? false} />
       </div>
     </section>

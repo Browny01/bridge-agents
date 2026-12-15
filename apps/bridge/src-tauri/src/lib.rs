@@ -562,6 +562,8 @@ fn permitted_runtime_frame(text: &str, local: bool) -> bool {
                 | "providers.probe"
                 | "providers.install"
                 | "providers.setDefault"
+                | "providers.models"
+                | "providers.usage"
         )
     ) {
         return local;
@@ -1536,6 +1538,12 @@ mod tests {
         assert!(permitted_runtime_frame(provider, true));
         assert!(!permitted_runtime_frame(provider, false));
         assert!(!permitted_frame(provider));
+        // Live model lists and usage limits read with saved credentials: local only.
+        for method in ["providers.models", "providers.usage"] {
+            let frame = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"{method}","params":{{}}}}"#);
+            assert!(permitted_runtime_frame(&frame, true));
+            assert!(!permitted_runtime_frame(&frame, false));
+        }
         assert!(permitted_runtime_frame(
             r#"{"jsonrpc":"2.0","id":1,"method":"turn.submit","params":{}}"#,
             false

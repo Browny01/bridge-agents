@@ -114,7 +114,7 @@ Last updated 2026-12-08, during days 13 and 14 of 14.
   - pause, run now, view history with tokens per run
 - ✅ **"Your turn" card** when the agent needs you to sign in, and screenshots shown in the steps that took them.
 - ✅ **Watch the agent's screen** live on desktop, the browser site and phone, and **Take Over** / **Hand Back**. Only the person who took over can type or click; the agent waits and then gets a summary of what you did (never what you typed).
-- ✅ **Compute setting** in the agent editor, and the budget chip shows which model is answering and why.
+- ✅ **Compute setting** in the agent editor. Spend and limits per provider are in Settings → Usage (the budget chip above the message box was removed).
 - ✅ **Memory screen** (Settings → Memory):
   - edit "About you" and the agent's persona
   - add, edit and forget saved memories

@@ -167,6 +167,62 @@ pub fn merge(c: &mut Config) {
     }
 }
 
+/// Free reads from Codex's own app-server (JSON-RPC over stdio), such as the account's rate
+/// limits and the models this login can use. Neither sends a prompt or uses quota.
+async fn codex_reads(engine: &Engine, methods: &[(&str, Value)]) -> Result<Vec<Value>> {
+    let cli = lookup("codex")?;
+    ensure!(runner::find(cli.bin).is_some(), "Codex is not installed");
+    let dir = private_dir(&engine.config.home)?;
+    let cmd = isolated(engine, cli, dir.path(), &["app-server"])?;
+    let init = json!({"id":0,"method":"initialize","params":{"clientInfo":{"name":"bridge","title":null,"version":env!("CARGO_PKG_VERSION")},"capabilities":null}});
+    let mut then = vec![json!({"method":"initialized"})];
+    for (i, (method, params)) in methods.iter().enumerate() {
+        let mut req = json!({"id": i + 1, "method": method});
+        if !params.is_null() {
+            req["params"] = params.clone();
+        }
+        then.push(req);
+    }
+    let replies = runner::converse(cmd, init, &then, 25).await;
+    runner::sync_login(cli, dir.path())?;
+    let replies = replies?;
+    (1..=methods.len() as i64)
+        .map(|i| {
+            let r = replies.get(&i).context("Codex did not answer")?;
+            ensure!(
+                r.get("error").is_none(),
+                "Codex refused the request. Check `codex login status`"
+            );
+            Ok(r["result"].clone())
+        })
+        .collect()
+}
+
+/// The 5-hour and weekly windows Codex reports for the signed-in account.
+pub async fn codex_limits(engine: &Engine) -> Result<Value> {
+    let r = codex_reads(engine, &[("account/rateLimits/read", Value::Null)]).await?;
+    Ok(crate::providers::usage::codex_limits(&r[0]))
+}
+
+/// Model ids from `model/list`, without models Codex hides from its own picker.
+pub fn codex_model_ids(result: &Value) -> Vec<String> {
+    result["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["hidden"] != true)
+        .filter_map(|m| m["id"].as_str().or(m["model"].as_str()))
+        .filter(|id| !id.is_empty() && id.len() <= 128 && !id.contains(char::is_whitespace))
+        .map(String::from)
+        .take(200)
+        .collect()
+}
+
+/// Whether this CLI is turned on for turns (Settings → Providers).
+pub fn is_enabled(engine: &Engine, id: &str) -> bool {
+    lookup(id).is_ok_and(|cli| enabled(engine, cli).unwrap_or(false))
+}
+
 fn lookup(id: &str) -> Result<&'static Cli> {
     CLIS.iter().find(|c| c.id == id).context("Unsupported CLI")
 }
@@ -450,6 +506,20 @@ pub async fn manage(
             Ok(json!({}))
         }
         "providers.probe" => probe(engine, cli).await,
+        // Codex lists the models its login can use; the other CLIs have no list command that
+        // works without a session, so they keep their built-in list.
+        "providers.models" => {
+            if cli.id == "codex" {
+                let r =
+                    codex_reads(engine, &[("model/list", json!({"includeHidden": false}))]).await?;
+                let ids = codex_model_ids(&r[0]);
+                ensure!(!ids.is_empty(), "Codex listed no models");
+                crate::providers::remember_models(engine, cli.id, &ids)?;
+                Ok(json!({"models": crate::providers::models_for(engine, p)?, "live": true}))
+            } else {
+                Ok(json!({"models": cli.models, "live": false}))
+            }
+        }
         "providers.install" => {
             ensure!(runner::find(cli.bin).is_none(), "Already installed");
             let log = install(engine, cli).await?;
@@ -484,5 +554,15 @@ mod tests {
         out.stdout = r#"{"loggedIn":true}"#.into();
         assert_eq!(auth("claude-code", &out, false), "Signed in");
         assert!(lookup("npm").is_err());
+    }
+    #[test]
+    fn codex_model_list_skips_hidden_models() {
+        let r = json!({"data":[
+            {"id":"gpt-6.2-sol","model":"gpt-6.2-sol","hidden":false},
+            {"id":"internal-x","hidden":true},
+            {"id":"bad id","hidden":false},
+            {"model":"gpt-6-luna","hidden":false}
+        ],"nextCursor":null});
+        assert_eq!(codex_model_ids(&r), ["gpt-6.2-sol", "gpt-6-luna"]);
     }
 }

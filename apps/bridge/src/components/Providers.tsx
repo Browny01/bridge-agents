@@ -1,46 +1,24 @@
-import { useEffect, useState, useId } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { RefreshCw, Server } from 'lucide-react';
 import {
   BridgeNativeProvider,
   type NativeProviderInfo,
   type NativeProviderList,
   type Probe,
 } from '@bridge/native';
-import { Button } from '@bridge/ui';
+import { Badge, Button } from '@bridge/ui';
 import { Group } from './settings-ui';
+import { ModelChoice, Picker } from './ModelPicker';
+import { ProviderLogo } from './ProviderLogo';
 import { useBridge } from '../lib/store';
 import { nativeAvailable } from '../lib/native';
 import './providers.css';
 
-function Model({
-  label,
-  value,
-  models,
-  change,
-}: {
-  label: string;
-  value: string;
-  models: string[];
-  change: (v: string) => void;
-}) {
-  const id = useId();
-  return (
-    <label>
-      {label}
-      <input
-        list={id}
-        value={value}
-        onChange={(e) => change(e.target.value)}
-        placeholder="Choose or enter a model ID"
-      />
-      <datalist id={id}>
-        {models.map((m) => (
-          <option key={m} value={m} />
-        ))}
-      </datalist>
-    </label>
-  );
-}
 type Controls = { client: BridgeNativeProvider; reload: () => Promise<void> };
+
+/** Providers whose model list Bridge can read: the four API providers and Codex. */
+const listable = (p: NativeProviderInfo) =>
+  (p.managed && p.kind !== 'cli') || (p.kind === 'cli' && p.id === 'codex');
 
 function DefaultModel({ data, client, reload }: Controls & { data: NativeProviderList }) {
   const slash = data.defaultModel.indexOf('/');
@@ -49,6 +27,7 @@ function DefaultModel({ data, client, reload }: Controls & { data: NativeProvide
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const current = data.providers.find((p) => p.id === id);
+  const active = data.providers.find((p) => p.id === data.defaultModel.slice(0, slash));
   async function save() {
     setBusy(true);
     setError('');
@@ -66,33 +45,51 @@ function DefaultModel({ data, client, reload }: Controls & { data: NativeProvide
       title="Default model"
       description="Assistant and agents using the default switch on their next turn."
     >
-      <div className="provider-fields">
-        <label>
-          Provider
-          <select
+      <div className="provider-card provider-default">
+        <div className="provider-current">
+          <ProviderLogo id={active?.id ?? ''} size="lg" />
+          <div>
+            <strong>{data.defaultModel.slice(slash + 1) || 'No default yet'}</strong>
+            <small>
+              {active?.name ?? 'Choose a provider'} · Current model · {data.defaultModel}
+            </small>
+          </div>
+        </div>
+        <div className="provider-pickers">
+          <Picker
+            label="Provider"
+            icon={Server}
+            searchable
+            searchPlaceholder="Search providers…"
+            placeholder="Choose a provider"
             value={id}
-            onChange={(e) => {
-              const p = data.providers.find((p) => p.id === e.target.value)!;
+            options={data.providers.map((p) => ({
+              id: p.id,
+              name: p.name,
+              detail: p.connected ? undefined : 'Not connected',
+              logo: p.id,
+              disabled: !p.connected,
+            }))}
+            onChange={(next) => {
+              const p = data.providers.find((p) => p.id === next)!;
               setId(p.id);
               setModel(p.selected || p.models[0] || '');
             }}
-          >
-            {data.providers.map((p) => (
-              <option key={p.id} value={p.id} disabled={!p.connected}>
-                {p.name}
-                {!p.connected ? ' · unavailable' : ''}
-              </option>
-            ))}
-          </select>
-        </label>
-        <Model
-          label="Default model ID"
-          value={model}
-          models={current?.models ?? []}
-          change={setModel}
-        />
+          />
+          <ModelChoice
+            label="Model"
+            placeholder="Choose a model"
+            value={model}
+            models={current?.models ?? []}
+            onChange={setModel}
+          />
+        </div>
         <div className="provider-actions">
-          <small>Current model · {data.defaultModel}</small>
+          {!current?.connected ? (
+            <small>Connect a provider below to start chatting.</small>
+          ) : (
+            <small>Agents with their own model keep it.</small>
+          )}
           <Button
             variant="primary"
             disabled={
@@ -103,11 +100,23 @@ function DefaultModel({ data, client, reload }: Controls & { data: NativeProvide
             Set default
           </Button>
         </div>
-        {!current?.connected && <small>Connect a provider below to start chatting.</small>}
         {error && <small role="alert">{error}</small>}
       </div>
     </Group>
   );
+}
+
+function status(p: NativeProviderInfo, disabled: boolean) {
+  if (p.kind !== 'cli')
+    return p.source === 'environment'
+      ? 'Environment key detected'
+      : p.source === 'saved'
+        ? 'Key saved'
+        : p.source === 'missing'
+          ? 'No key'
+          : p.source;
+  if (disabled) return 'Disabled';
+  return `${p.status === 'supported' ? 'Supported' : 'Experimental'} · ${p.enabled ? 'on' : 'off'}`;
 }
 
 function ProviderRow({ p, client, reload }: Controls & { p: NativeProviderInfo }) {
@@ -122,6 +131,8 @@ function ProviderRow({ p, client, reload }: Controls & { p: NativeProviderInfo }
   const [risk, setRisk] = useState(false);
   // Disabled CLIs are only probed when asked: a probe starts the CLI three times.
   const disabled = cli && p.status === 'disabled';
+  const canList = listable(p) && p.connected;
+  useEffect(() => setModels(p.models), [p.models]);
   useEffect(() => {
     if (!cli || disabled) return;
     let alive = true;
@@ -137,6 +148,16 @@ function ProviderRow({ p, client, reload }: Controls & { p: NativeProviderInfo }
       alive = false;
     };
   }, [cli, disabled, p.id, client]);
+  // A connected provider whose models were never read: read them once, quietly.
+  const listed = useRef(false);
+  useEffect(() => {
+    if (!canList || p.live || listed.current) return;
+    listed.current = true;
+    void client
+      .manageProvider('models', { id: p.id })
+      .then((r) => r.models?.length && setModels(r.models))
+      .catch(() => {});
+  }, [canList, p.live, p.id, client]);
   async function toggle(enabled: boolean) {
     setBusy('save');
     setError('');
@@ -156,7 +177,7 @@ function ProviderRow({ p, client, reload }: Controls & { p: NativeProviderInfo }
     }
   }
   async function submit(
-    action: 'save' | 'test' | 'remove' | 'probe' | 'install' | 'copy',
+    action: 'save' | 'test' | 'remove' | 'probe' | 'install' | 'copy' | 'models',
     migrate = false,
   ) {
     setBusy(action);
@@ -174,8 +195,11 @@ function ProviderRow({ p, client, reload }: Controls & { p: NativeProviderInfo }
         ...(!cli && !migrate && (action === 'test' || action === 'save') ? { key } : {}),
       });
       if (action === 'test') {
-        setModels([...new Set([...p.models, ...(result.models ?? [])])]);
+        setModels([...new Set([...models, ...(result.models ?? [])])]);
         setMessage('Key accepted. Model access may vary.');
+      } else if (action === 'models') {
+        setModels(result.models ?? models);
+        setMessage(`${result.models?.length ?? 0} models listed by ${p.name}`);
       } else if (action === 'probe' || action === 'install') {
         setProbe(result);
       } else {
@@ -189,29 +213,22 @@ function ProviderRow({ p, client, reload }: Controls & { p: NativeProviderInfo }
       setBusy('');
     }
   }
-  const source =
-    p.source === 'environment'
-      ? 'Environment key detected'
-      : p.source === 'saved'
-        ? 'Key saved'
-        : p.source === 'missing'
-          ? 'No key'
-          : p.source;
+  const tone = p.connected ? 'success' : disabled ? 'neutral' : cli ? 'neutral' : 'warning';
   return (
-    <fieldset disabled={!!busy} className="provider-fields" aria-label={p.name}>
-      <div className="provider-actions">
-        <strong>{p.name}</strong>
-        <small>
-          {!cli
-            ? source
-            : disabled
-              ? 'Disabled'
-              : `${p.status === 'supported' ? 'Supported' : 'Experimental'} · ${p.enabled ? 'on' : 'off'}`}
-        </small>
+    <fieldset disabled={!!busy} className="provider-card" aria-label={p.name}>
+      <div className="provider-head">
+        <ProviderLogo id={p.id} size="lg" />
+        <div className="provider-title">
+          <strong>{p.name}</strong>
+          <small>{status(p, disabled)}</small>
+        </div>
+        <Badge tone={tone}>
+          {p.connected ? 'Connected' : disabled ? 'Unavailable' : cli ? 'Off' : 'Not connected'}
+        </Badge>
       </div>
       {cli ? (
         <>
-          <small>{p.note}</small>
+          {p.note && <p className="provider-note">{p.note}</p>}
           {p.warning && !disabled && !p.enabled && (
             <div className="provider-warning" role="note">
               <p>{p.warning}</p>
@@ -227,27 +244,33 @@ function ProviderRow({ p, client, reload }: Controls & { p: NativeProviderInfo }
               )}
             </div>
           )}
-          <small>
-            {!probe
-              ? disabled
-                ? 'Status not checked'
-                : 'Checking installation…'
-              : probe.installed
-                ? [probe.version, probe.auth, probe.compatible ? '' : 'Required flags unavailable']
-                    .filter(Boolean)
-                    .join(' · ')
-                : 'Not installed'}
-          </small>
-          {probe?.installed === false ? (
-            <>
-              <code>{p.install}</code>
-              <small>
-                Runs this installer locally. It may update executable links or your shell profile.
-              </small>
-            </>
-          ) : (
-            <code>{p.login}</code>
-          )}
+          <div className="provider-status">
+            <small>
+              {!probe
+                ? disabled
+                  ? 'Status not checked'
+                  : 'Checking installation…'
+                : probe.installed
+                  ? [
+                      probe.version,
+                      probe.auth,
+                      probe.compatible ? '' : 'Required flags unavailable',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : 'Not installed'}
+            </small>
+            {probe?.installed === false ? (
+              <>
+                <code>{p.install}</code>
+                <small>
+                  Runs this installer locally. It may update executable links or your shell profile.
+                </small>
+              </>
+            ) : (
+              <code>{p.login}</code>
+            )}
+          </div>
           <div className="provider-actions">
             {probe?.installed === false ? (
               <Button onClick={() => void submit('install')}>Install</Button>
@@ -275,7 +298,7 @@ function ProviderRow({ p, client, reload }: Controls & { p: NativeProviderInfo }
           {probe?.log && <pre>{probe.log}</pre>}
         </>
       ) : (
-        <label>
+        <label className="provider-key">
           API key
           <input
             type="password"
@@ -288,11 +311,39 @@ function ProviderRow({ p, client, reload }: Controls & { p: NativeProviderInfo }
           />
         </label>
       )}
-      <Model label={p.name + ' model'} models={models} value={model} change={setModel} />
+      <div className="provider-model">
+        <ModelChoice
+          label={p.name + ' model'}
+          placeholder="Choose a model"
+          models={models}
+          value={model}
+          onChange={setModel}
+        />
+        {listable(p) && (
+          <Button
+            variant="ghost"
+            className="provider-refresh"
+            disabled={!p.connected && !(p.id === 'openrouter')}
+            title={`Read the model list from ${p.name}`}
+            onClick={() => void submit('models')}
+          >
+            <RefreshCw size={14} />
+            Refresh models
+          </Button>
+        )}
+      </div>
       <div className="provider-actions">
         {!cli && (
           <Button disabled={!key && !p.connected} onClick={() => void submit('test')}>
             Test
+          </Button>
+        )}
+        {!cli && p.source === 'environment' && (
+          <Button onClick={() => void submit('save', true)}>Save to Bridge</Button>
+        )}
+        {!cli && p.source === 'saved' && (
+          <Button variant="ghost" onClick={() => void submit('remove')}>
+            Remove
           </Button>
         )}
         <Button
@@ -302,14 +353,6 @@ function ProviderRow({ p, client, reload }: Controls & { p: NativeProviderInfo }
         >
           {cli ? 'Save model' : 'Save'}
         </Button>
-        {!cli && p.source === 'environment' && (
-          <Button onClick={() => void submit('save', true)}>Save to Bridge</Button>
-        )}
-        {!cli && p.source === 'saved' && (
-          <Button variant="ghost" onClick={() => void submit('remove')}>
-            Remove
-          </Button>
-        )}
       </div>
       {(message || busy) && <small role="status">{busy ? 'Working…' : message}</small>}
       {error && <small role="alert">{error}</small>}
@@ -339,9 +382,14 @@ function LocalProviders({ client }: { client: BridgeNativeProvider }) {
     await useBridge.getState().refresh();
   }
   if (!data) return <p role="status">{error || 'Loading providers…'}</p>;
+  const connected = data.providers.filter((p) => p.connected).length;
   return (
     <>
-      <DefaultModel data={data} client={client} reload={reload} />
+      <p className="s-lead">
+        {connected} of {data.providers.length} providers ready. Every agent's model picker lists the
+        connected ones.
+      </p>
+      <DefaultModel key={data.defaultModel} data={data} client={client} reload={reload} />
       <Group
         title="API providers"
         description="Keys stay in your local Native home. Test checks your credentials without generating a reply."

@@ -32,6 +32,23 @@ files come from Apache-2.0 repositories (license and notices below).
 | ACP row: Gemini CLI         | `gemini-cli.svg`     | `@lobehub/icons-static-svg@1.107.0` `icons/geminicli-color.svg`                                                                             | LobeHub (secondary)                              | MIT (file). Matches the official icon in github.com/google-gemini/gemini-cli `packages/vscode-ide-companion/assets/icon.png` and geminicli.com/icon.png (both PNG only).                                                                                                                                                                                                                   |
 | ACP row: goose              | `goose.svg`          | github.com/block/goose `documentation/static/img/goose.svg`                                                                                 | Official repo                                    | Apache-2.0 (see below), Copyright 2024 Block, Inc. goose is a Block trademark.                                                                                                                                                                                                                                                                                                             |
 
+## Model providers
+
+Settings → Providers, Settings → Usage and every model picker show the provider's mark
+(`providerMark` in `platformLogos.ts`). They reuse the files above where the product is the
+same (Codex `codex.svg`, Claude Code `claude-code.svg`, Grok Build `grok.svg`, OpenCode
+`opencode.svg`, OpenAI `openai.svg`) and add these three, collected 2026-12-15, unmodified:
+
+| Provider   | File             | Source                                                                                | Source type         | License / notes                                                                                                                                          |
+| ---------- | ---------------- | ------------------------------------------------------------------------------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| OpenRouter | `openrouter.svg` | `simple-icons@16.41.0` `icons/openrouter.svg` (Simple Icons source: openrouter.ai)    | Simple Icons        | CC0-1.0. OpenRouter trademark.                                                                                                                           |
+| Anthropic  | `anthropic.svg`  | `simple-icons@16.41.0` `icons/anthropic.svg` (Simple Icons source: www.anthropic.com) | Simple Icons        | CC0-1.0. Anthropic trademark; shown for the Anthropic API provider (Claude Code keeps its own mark).                                                     |
+| xAI        | `xai.svg`        | `@lobehub/icons-static-svg@1.107.0` `icons/xai.svg`                                   | LobeHub (secondary) | MIT (file, notice below). The xAI company mark, as on x.ai; used for the xAI API provider. Grok Build, a Grok product, keeps the Grok mark (`grok.svg`). |
+
+Provider ids with no mark (custom `runtime.toml` providers, the test `mock` provider) show a
+neutral lucide `Cpu` icon. Hermes' Google and Nous providers keep the raster icons in
+`../providers/`.
+
 ## Platforms that keep a neutral icon
 
 | Platform row          | Icon           | Why                                                                                                                                                   |
@@ -54,7 +71,7 @@ Saved connections whose platform is unknown keep the lucide `Radio` icon.
 
 ### LobeHub Icons (MIT)
 
-Applies to `hermes-agent.svg`, `openclaw.svg`, `grok.svg`, `codex.svg` and `gemini-cli.svg`,
+Applies to `hermes-agent.svg`, `openclaw.svg`, `grok.svg`, `codex.svg`, `gemini-cli.svg` and `xai.svg`,
 from `@lobehub/icons-static-svg` (https://github.com/lobehub/lobe-icons). The marks
 themselves remain trademarks of their owners; the license covers LobeHub's files.
 

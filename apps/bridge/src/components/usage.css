@@ -1,0 +1,178 @@
+/* Settings → Usage. Series colours: the validated default categorical palette, light and dark
+   steps (dataviz reference palette). Text always uses text tokens, never a series colour. */
+.usage-page {
+  --series-1: #338ced;
+  --series-2: #e76624;
+  --series-3: #00a888;
+  --series-4: #d28e05;
+  --series-5: #e24d8b;
+  --series-6: #0aac23;
+  --series-7: #9887ef;
+  --series-8: #eb6263;
+  display: grid;
+}
+:root[data-theme='light'] .usage-page {
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --series-4: #f2a600;
+  --series-5: #ee7fac;
+  --series-6: #008a17;
+  --series-7: #6a4ce2;
+  --series-8: #ec4647;
+}
+.usage-provider {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--row-pad-y) var(--row-pad-x);
+}
+.usage-provider-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.usage-provider-head > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.usage-provider-head small,
+.usage-window small,
+.usage-note,
+.usage-spend {
+  color: var(--settings-row-desc);
+  font-size: var(--text-sm);
+}
+.usage-note,
+.usage-spend {
+  margin: 0;
+}
+.usage-limits {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: var(--space-3);
+}
+.usage-limits > .usage-spend {
+  grid-column: 1 / -1;
+}
+.usage-window {
+  display: grid;
+  gap: var(--space-1-5);
+  padding: var(--space-3);
+  border: 1px solid var(--settings-card-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-sunken);
+}
+.usage-window-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+.usage-window-head span {
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.usage-window progress {
+  width: 100%;
+}
+.usage-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: var(--space-3);
+  padding: var(--row-pad-y) var(--row-pad-x);
+}
+.usage-tile {
+  display: grid;
+  gap: 2px;
+}
+.usage-tile small,
+.usage-tile span {
+  color: var(--settings-row-desc);
+  font-size: var(--text-xs);
+}
+.usage-tile strong {
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: var(--tracking-tight);
+}
+.usage-chart {
+  margin: 0;
+  padding: var(--space-2) var(--row-pad-x) var(--row-pad-y);
+}
+.usage-chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.usage-axis {
+  stroke: var(--settings-divider);
+  stroke-width: 1;
+}
+.usage-tick {
+  fill: var(--color-text-tertiary);
+  font-size: 11px;
+}
+.usage-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin-bottom: var(--space-2);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+.usage-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+.usage-legend i {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+.usage-table-wrap {
+  overflow-x: auto;
+}
+.usage-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.usage-table th,
+.usage-table td {
+  padding: var(--space-2-5) var(--space-3);
+  text-align: right;
+  white-space: nowrap;
+}
+.usage-table thead th {
+  color: var(--settings-row-desc);
+  font-weight: var(--weight-regular);
+  border-bottom: 1px solid var(--settings-divider);
+}
+.usage-table tbody tr + tr > * {
+  border-top: 1px solid var(--settings-divider);
+}
+.usage-table th:first-child {
+  text-align: left;
+}
+.usage-table tbody th {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  font-weight: var(--weight-medium);
+}
+.usage-table tbody th small {
+  display: block;
+  color: var(--settings-row-desc);
+  font-weight: var(--weight-regular);
+}
+.usage-high::-webkit-progress-value {
+  background: var(--color-warning);
+}
+.usage-high::-moz-progress-bar {
+  background: var(--color-warning);
+}

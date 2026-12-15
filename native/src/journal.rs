@@ -43,6 +43,18 @@ pub struct Session {
     pub fold_seq: i64,
 }
 
+/// Model calls on one UTC day for one `provider/model` reference.
+#[derive(Debug, Clone, Serialize)]
+pub struct DayUsage {
+    pub day: i64,
+    pub model: String,
+    pub calls: u64,
+    pub input: u64,
+    pub cached: u64,
+    pub output: u64,
+    pub cost: f64,
+}
+
 pub struct Journal {
     conn: Mutex<Connection>,
     blobs: PathBuf,
@@ -616,6 +628,34 @@ impl Journal {
             |r| r.get(0),
         )?;
         Ok(n.max(0) as u64)
+    }
+
+    /// Model calls since a time, summed per UTC day and model reference (`provider/model`):
+    /// `(day_start_ms, model, calls, input, cached, output, cost)`. Input counts cache writes;
+    /// `cached` is cache reads.
+    pub fn usage_by_day_model(&self, since_ms: i64) -> Result<Vec<DayUsage>> {
+        let db = self.db();
+        let mut stmt = db.prepare(&format!(
+            "SELECT at / 86400000 * 86400000 AS day, COALESCE(json_extract(data, '$.model'), '') AS model,
+               COUNT(*),
+               SUM(COALESCE(json_extract(data, '$.usage.input'), 0) + COALESCE(json_extract(data, '$.usage.cache_write'), 0)),
+               SUM(COALESCE(json_extract(data, '$.usage.cache_read'), 0)),
+               SUM(COALESCE(json_extract(data, '$.usage.output'), 0)),
+               SUM(COALESCE(json_extract(data, '$.cost'), 0.0))
+             FROM events WHERE {SPEND} AND at >= ?1 GROUP BY day, model ORDER BY day, model"
+        ))?;
+        let rows = stmt.query_map([since_ms], |r| {
+            Ok(DayUsage {
+                day: r.get(0)?,
+                model: r.get(1)?,
+                calls: r.get::<_, i64>(2)?.max(0) as u64,
+                input: r.get::<_, i64>(3)?.max(0) as u64,
+                cached: r.get::<_, i64>(4)?.max(0) as u64,
+                output: r.get::<_, i64>(5)?.max(0) as u64,
+                cost: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn run_start(&self, routine: &str, mode: &str, trigger: &str) -> Result<i64> {
