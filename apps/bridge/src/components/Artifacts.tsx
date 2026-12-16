@@ -1,5 +1,6 @@
 import { memo, useEffect, useState } from 'react';
-import { Download, FileText, ImageOff, LoaderCircle } from 'lucide-react';
+import { Download, FileText, ImageOff, LoaderCircle, RotateCw, TriangleAlert } from 'lucide-react';
+import { Button } from '@bridge/ui';
 import type { AgentProvider, MessageAttachment } from '@bridge/core';
 import { readImage } from '../lib/artifactCache';
 import { useBridge } from '../lib/store';
@@ -49,6 +50,7 @@ export function AttachmentPreview({
         {state === 'error' ? (
           <span className="image-failed">
             <ImageOff size={18} />
+            <small>Couldn't load image</small>
           </span>
         ) : (
           <img
@@ -112,6 +114,16 @@ function Artifact({ path, profileOverride }: { path: string; profileOverride?: s
       current = false;
     };
   }, [path, provider, profile, session, image]);
+  function retry() {
+    if (!image) return void download();
+    setError('');
+    setBusy(true);
+    if (provider)
+      void readImage(provider, path, profile, session)
+        .then(setUrl)
+        .catch((e) => setError(String(e)))
+        .finally(() => setBusy(false));
+  }
   async function download() {
     setBusy(true);
     setError('');
@@ -150,45 +162,40 @@ function Artifact({ path, profileOverride }: { path: string; profileOverride?: s
           <span className="image-name">{name}</span>
         </>
       ) : (
-        <div className={`file-card file-${name.split('.').at(-1)?.toLowerCase()}`}>
+        <div
+          className={`file-card file-${name.split('.').at(-1)?.toLowerCase()}`}
+          data-failed={error ? '' : undefined}
+        >
           <span className="file-type">
-            <FileText size={24} />
+            {error ? <TriangleAlert size={24} /> : <FileText size={24} />}
             <small>{name.split('.').at(-1)?.toUpperCase()}</small>
           </span>
           <span>
             <strong>{name}</strong>
-            <small>{image ? 'Image' : `${name.split('.').at(-1)?.toUpperCase()} document`}</small>
+            <small role={error ? 'alert' : undefined}>
+              {error
+                ? image
+                  ? "Couldn't load image"
+                  : "Couldn't download file"
+                : image
+                  ? 'Image'
+                  : `${name.split('.').at(-1)?.toUpperCase()} document`}
+            </small>
           </span>
-          <button
-            className="icon-button file-download"
-            aria-label={`Download ${name}`}
-            disabled={busy || !provider?.readArtifact}
-            onClick={() => void download()}
-          >
-            {busy ? <LoaderCircle className="spin" size={19} /> : <Download size={21} />}
-          </button>
-        </div>
-      )}
-      {error && (
-        <div className="attachment-error">
-          <p role="alert">Unable to load {name}.</p>
-          <button
-            onClick={() => {
-              if (!image) {
-                void download();
-                return;
-              }
-              setError('');
-              setBusy(true);
-              if (provider)
-                void readImage(provider, path, profile, session)
-                  .then(setUrl)
-                  .catch((e) => setError(String(e)))
-                  .finally(() => setBusy(false));
-            }}
-          >
-            Retry
-          </button>
+          {error ? (
+            <Button variant="secondary" disabled={busy} onClick={retry}>
+              <RotateCw size={14} /> Retry
+            </Button>
+          ) : (
+            <button
+              className="icon-button file-download"
+              aria-label={`Download ${name}`}
+              disabled={busy || !provider?.readArtifact}
+              onClick={() => void download()}
+            >
+              {busy ? <LoaderCircle className="spin" size={19} /> : <Download size={21} />}
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -233,6 +240,7 @@ export function StoredFile({ file, compact }: { file: MessageAttachment; compact
   const [url, setUrl] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const mime = file.mime ?? 'application/octet-stream';
   const thumb = file.thumb ?? (/^image\/(png|jpeg|gif|webp)$/.test(mime) ? file.handle : undefined);
   const ext = file.name.includes('.') ? file.name.split('.').at(-1)!.toUpperCase() : 'FILE';
@@ -246,7 +254,7 @@ export function StoredFile({ file, compact }: { file: MessageAttachment; compact
     return () => {
       live = false;
     };
-  }, [provider, thumb, file.thumb, mime]);
+  }, [provider, thumb, file.thumb, mime, attempt]);
   async function download() {
     if (!provider || !file.handle) return;
     setBusy(true);
@@ -301,29 +309,46 @@ export function StoredFile({ file, compact }: { file: MessageAttachment; compact
     );
   return (
     <div className="artifact">
-      <div className={`file-card file-${ext.toLowerCase()}`}>
+      <div className={`file-card file-${ext.toLowerCase()}`} data-failed={error ? '' : undefined}>
         <span className="file-type">
-          <FileText size={24} />
+          {error ? <TriangleAlert size={24} /> : <FileText size={24} />}
           <small>{ext}</small>
         </span>
         <span>
           <strong>{file.name}</strong>
-          <small>{file.size !== undefined ? formatSize(file.size) : `${ext} file`}</small>
+          <small role={error ? 'alert' : undefined}>
+            {error
+              ? thumb
+                ? "Couldn't load image"
+                : "Couldn't download file"
+              : file.size !== undefined
+                ? formatSize(file.size)
+                : `${ext} file`}
+          </small>
         </span>
-        <button
-          className="icon-button file-download"
-          aria-label={`Download ${file.name}`}
-          disabled={busy || !provider?.file}
-          onClick={() => void download()}
-        >
-          {busy ? <LoaderCircle className="spin" size={19} /> : <Download size={21} />}
-        </button>
+        {error ? (
+          <Button
+            variant="secondary"
+            disabled={busy}
+            onClick={() => {
+              setError('');
+              if (thumb) setAttempt(attempt + 1);
+              else void download();
+            }}
+          >
+            <RotateCw size={14} /> Retry
+          </Button>
+        ) : (
+          <button
+            className="icon-button file-download"
+            aria-label={`Download ${file.name}`}
+            disabled={busy || !provider?.file}
+            onClick={() => void download()}
+          >
+            {busy ? <LoaderCircle className="spin" size={19} /> : <Download size={21} />}
+          </button>
+        )}
       </div>
-      {error && (
-        <div className="attachment-error">
-          <p role="alert">Unable to load {file.name}.</p>
-        </div>
-      )}
     </div>
   );
 }

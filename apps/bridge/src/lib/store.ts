@@ -891,6 +891,7 @@ export const useBridge = create<BridgeState>((set, get) => ({
               {
                 id: crypto.randomUUID(),
                 role: 'user',
+                at: Date.now(),
                 attachments: previews,
                 content:
                   text +

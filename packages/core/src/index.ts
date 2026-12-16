@@ -141,6 +141,8 @@ export interface AgentMessage {
   attachments?: MessageAttachment[];
   /** Generative UI shown with this reply. */
   ui?: UiBlock[];
+  /** When it was sent or received (epoch milliseconds), where the platform records it. */
+  at?: number;
 }
 export interface AgentSession {
   id: string;

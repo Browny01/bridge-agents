@@ -1453,8 +1453,7 @@ input[type='range'] {
   background: var(--color-surface-raised);
   color: var(--color-text-secondary);
 }
-.notice.error,
-.attachment-error {
+.notice.error {
   border-color: color-mix(in srgb, var(--color-danger) 28%, transparent);
   background: var(--color-danger-soft);
   color: var(--color-danger);
@@ -1737,4 +1736,179 @@ input[type='range'] {
 .bot-search input:focus {
   border: 0;
   box-shadow: none;
+}
+
+/* ───────────── chat structure, system notices and composer (UI critique #1–#4, #17) ───────────── */
+/* A failed attachment stays one card: warning tile, real name, reason, Retry. */
+.file-card[data-failed] {
+  border-color: color-mix(in srgb, var(--color-danger) 28%, transparent);
+  background: var(--color-danger-soft);
+}
+.file-card[data-failed] .file-type {
+  background: color-mix(in srgb, var(--color-danger) 12%, transparent);
+  color: var(--color-danger);
+}
+.file-card[data-failed] small {
+  color: var(--color-danger);
+}
+.image-failed {
+  flex-direction: column;
+  gap: var(--space-1);
+  text-align: center;
+}
+.image-failed small {
+  font-size: var(--text-xs);
+}
+
+/* Day separators sit between messages; the session start keeps its own line above the list. */
+.virtual-message > .chat-date {
+  width: 100%;
+  margin: var(--space-3) 0 var(--space-2);
+}
+/* Reading width: long replies stop near 720px even when the chat width is Wide. */
+:root[data-bubbles] .message-assistant .message-content {
+  max-width: min(100%, calc(720 * var(--px)));
+}
+:root[data-bubbles='true'] .message-assistant .message-content {
+  max-width: min(82%, calc(720 * var(--px)));
+}
+/* Hover actions float over the top-right corner of the message: 16px icons, 28px targets. */
+.message-actions,
+.message-user .message-actions {
+  top: calc(-12 * var(--px));
+  right: 0;
+  left: auto;
+  align-items: center;
+  gap: var(--space-0-5);
+  padding: calc(2 * var(--px));
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-sm);
+}
+.message-actions .icon-button {
+  width: calc(28 * var(--px));
+  height: calc(28 * var(--px));
+}
+.message-time {
+  padding: 0 var(--space-1-5);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* Runtime events are not replies: a quiet status row with recovery actions. */
+.message-system {
+  align-items: stretch;
+}
+.system-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  max-width: calc(720 * var(--px));
+  padding: var(--space-2-5) var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--color-warning) 28%, transparent);
+  border-radius: var(--radius-md);
+  background: var(--color-warning-soft);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+}
+.system-notice > svg {
+  flex: none;
+  color: var(--color-warning);
+}
+.system-notice-body {
+  flex: 1;
+  min-width: 0;
+}
+.system-notice-body strong {
+  font-weight: var(--weight-medium);
+}
+.system-notice summary {
+  width: fit-content;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+.system-notice code {
+  display: block;
+  margin-top: var(--space-1);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+}
+.system-notice-actions {
+  display: flex;
+  flex: none;
+  gap: var(--space-1);
+}
+@media (max-width: 600px) {
+  .system-notice {
+    flex-wrap: wrap;
+  }
+}
+
+/* Composer: model chip, shortcut hint on focus, a send button that fills once there is text. */
+.composer-plus {
+  margin-right: 0;
+}
+.composer-model {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: calc(200 * var(--px));
+  height: calc(34 * var(--px));
+  padding: 0 var(--space-2-5) 0 var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+.composer-model span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-model:hover,
+.composer-model[aria-expanded='true'] {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+.composer-hint {
+  margin-left: auto;
+  padding-right: var(--space-1);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity var(--duration-base) var(--ease-standard);
+}
+.composer:focus-within .composer-hint {
+  opacity: 1;
+}
+@media (pointer: coarse), (max-width: 600px) {
+  .composer-hint {
+    display: none;
+  }
+}
+.composer textarea::placeholder {
+  color: var(--color-text-secondary);
+  opacity: 1;
+}
+.send-button[data-empty='true']:disabled {
+  background: var(--color-surface-raised);
+  color: var(--color-text-tertiary);
+  box-shadow: none;
+  opacity: 1;
+}
+.dropdown-content [role='menuitem'] .menu-shortcut {
+  margin-left: auto;
+  padding-left: var(--space-4);
+  border: 0;
+  background: none;
+  color: var(--color-text-tertiary);
+  font: inherit;
+  font-size: var(--text-xs);
 }

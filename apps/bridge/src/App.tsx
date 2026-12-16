@@ -36,6 +36,7 @@ import { Computer } from './components/Computer';
 import { TaskSummary } from './components/TaskSummary';
 import { useActivity } from './lib/activity';
 import { usePreferences } from './lib/preferences';
+import { isMac } from './lib/platform';
 const NewAgent = lazy(() => import('./components/NewAgent').then((m) => ({ default: m.NewAgent })));
 import { AgentPanel } from './components/AgentPanel';
 type PanelTab = 'agent' | 'screen' | 'routines';
@@ -148,8 +149,13 @@ export default function App() {
   // "Open screen" on a handoff card shows the agent's screen panel.
   useEffect(() => {
     const open = () => openPanel('screen');
+    const openAgent = () => openPanel('agent');
     window.addEventListener('bridge:open-computer', open);
-    return () => window.removeEventListener('bridge:open-computer', open);
+    window.addEventListener('bridge:open-agent', openAgent);
+    return () => {
+      window.removeEventListener('bridge:open-computer', open);
+      window.removeEventListener('bridge:open-agent', openAgent);
+    };
   }, []);
   const latestActivity = useActivity((s) => s.items[0]);
   const [dismissedActivity, setDismissedActivity] = useState<string>();
@@ -393,6 +399,7 @@ export default function App() {
                       type="button"
                       className="chat-header-agent"
                       aria-label={`${bot.name} settings`}
+                      title="Open agent panel"
                       onClick={() => openPanel('agent')}
                     >
                       <BotAvatar id={bot.id} appearance={bot.appearance} small />
@@ -409,7 +416,11 @@ export default function App() {
                 <div>
                   <Dropdown.Root>
                     <Dropdown.Trigger asChild>
-                      <button className="icon-button" aria-label="Conversation options">
+                      <button
+                        className="icon-button"
+                        aria-label="Conversation options"
+                        title="Conversation options"
+                      >
                         <MoreHorizontal size={19} />
                       </button>
                     </Dropdown.Trigger>
@@ -420,14 +431,20 @@ export default function App() {
                         sideOffset={6}
                         onCloseAutoFocus={keepSettingsFocus}
                       >
+                        <Dropdown.Label className="menu-label">Conversation</Dropdown.Label>
                         <Dropdown.Item
                           disabled={s.status !== 'connected'}
+                          aria-keyshortcuts={`${isMac ? 'Meta' : 'Control'}+N`}
                           onSelect={() => s.newChat()}
                         >
                           <MessageSquarePlus size={16} />
                           New conversation
+                          <kbd className="menu-shortcut" aria-hidden="true">
+                            {isMac ? '⌘N' : 'Ctrl+N'}
+                          </kbd>
                         </Dropdown.Item>
                         <Dropdown.Item
+                          aria-keyshortcuts={`${isMac ? 'Meta' : 'Control'}+K`}
                           onSelect={() => {
                             setQuery('');
                             setPalette(true);
@@ -435,7 +452,12 @@ export default function App() {
                         >
                           <History size={16} />
                           Conversation history
+                          <kbd className="menu-shortcut" aria-hidden="true">
+                            {isMac ? '⌘K' : 'Ctrl+K'}
+                          </kbd>
                         </Dropdown.Item>
+                        <Dropdown.Separator className="menu-separator" />
+                        <Dropdown.Label className="menu-label">Configure</Dropdown.Label>
                         <Dropdown.Item disabled={!bot} onSelect={() => openPanel('agent')}>
                           <SlidersHorizontal size={16} />
                           Agent settings

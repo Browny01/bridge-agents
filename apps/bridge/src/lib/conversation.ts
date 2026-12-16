@@ -20,7 +20,13 @@ export function applyEvent(state: Conversation, event: AgentEvent): Conversation
     const last = rows.at(-1);
     if (last?.role === 'assistant' && last.id.startsWith('stream-'))
       rows[rows.length - 1] = { ...last, content: append ? last.content + text : text };
-    else rows.push({ id: `stream-${crypto.randomUUID()}`, role: 'assistant', content: text });
+    else
+      rows.push({
+        id: `stream-${crypto.randomUUID()}`,
+        role: 'assistant',
+        content: text,
+        at: Date.now(),
+      });
     return rows;
   };
   switch (event.type) {
