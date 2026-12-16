@@ -53,6 +53,10 @@ export default function App() {
       return rest;
     }),
   );
+  const openChatStatus = useBridge((st) => {
+    const chat = st.conversations[st.activeId ?? ''];
+    return chat?.running ? 'running' : chat?.error ? 'error' : undefined;
+  });
   const prefs = usePreferences();
   const [pins, setPins] = useState<string[]>(() => {
     try {
@@ -350,6 +354,7 @@ export default function App() {
                   showGateway={Object.keys(s.backgroundProfiles).length > 0}
                   showPreviews={prefs.botPreviews}
                   isSelected={isSelected}
+                  statusOf={(bot) => (isSelected(bot) ? openChatStatus : undefined)}
                   gatewayName={gatewayName}
                   togglePin={togglePin}
                   select={(bot) => void selectBot(bot.id, bot.gatewayId)}

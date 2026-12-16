@@ -15,6 +15,12 @@ import { useBridge } from '../lib/store';
 import { loadRfb } from '../lib/rfb';
 import { NativeDisplay } from '../lib/native';
 import type RFB from '@novnc/novnc';
+function unavailableReason(status?: ComputerStatus) {
+  if (status?.blocker) return status.blocker;
+  if (status?.supported === false)
+    return 'This host can’t stream the agent’s screen. Use a Linux host for a streamed desktop.';
+  return 'Install Agent Screen on the Hermes host with: hermes computer-use screen install';
+}
 function Viewer() {
   const provider = useBridge((s) => s.provider);
   const gateway = useBridge((s) => s.gateway);
@@ -34,7 +40,6 @@ function Viewer() {
   const [control, setControl] = useState(false);
   const [clipboard, setClipboard] = useState(false);
   const [clipText, setClipText] = useState('');
-  const [setup, setSetup] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   useEffect(() => {
     const update = () => setFullscreen(document.fullscreenElement === frame.current);
@@ -176,6 +181,8 @@ function Viewer() {
       setBusy(false);
     }
   }
+  const unavailable =
+    !!status && (status.supported === false || status.installed === false || !!status.blocker);
   return (
     <div className="computer-workspace" ref={frame}>
       {live && (
@@ -223,56 +230,23 @@ function Viewer() {
               >
                 Connect to view
               </Button>
+            ) : unavailable ? (
+              <>
+                <strong>Agent Screen isn’t available on this host</strong>
+                <p>{unavailableReason(status)}</p>
+                <Button disabled={busy} onClick={() => void refresh()}>
+                  <RefreshCw size={15} /> Check again
+                </Button>
+              </>
             ) : (
-              <Button
-                variant="primary"
-                disabled={busy}
-                onClick={() => {
-                  if (status?.supported === false || status?.installed === false || status?.blocker)
-                    setSetup(!setup);
-                  else void observe();
-                }}
-              >
+              <Button variant="primary" disabled={busy} onClick={() => void observe()}>
                 {busy ? <LoaderCircle size={16} className="spin" /> : <Monitor size={16} />}{' '}
-                {busy
-                  ? 'Connecting…'
-                  : status?.installed === false || status?.supported === false || status?.blocker
-                    ? 'Set up screen'
-                    : status?.running
-                      ? 'Open screen'
-                      : 'Start screen'}
+                {busy ? 'Connecting…' : status?.running ? 'Open screen' : 'Start screen'}
               </Button>
             )}
           </div>
         )}
       </div>
-      {setup && (
-        <div className="notice screen-setup">
-          {status?.blocker && status.installed !== false ? (
-            <p>{status.blocker}</p>
-          ) : status?.supported === false ? (
-            <p>
-              This host can't stream the agent's screen. Use a Linux host for a streamed desktop.
-            </p>
-          ) : status?.installed === false && status.blocker ? (
-            <p>{status.blocker}</p>
-          ) : status?.installed === false ? (
-            <p>
-              Install Agent Screen on the Hermes host with{' '}
-              <code>hermes computer-use screen install</code>.
-            </p>
-          ) : (
-            <p>{status?.blocker || 'Agent Screen is not available on this host.'}</p>
-          )}
-
-          <Button variant="ghost" onClick={() => void refresh()}>
-            Refresh status
-          </Button>
-          <Button variant="ghost" onClick={() => setSetup(false)}>
-            Close
-          </Button>
-        </div>
-      )}
       {live && (
         <div className="computer-controls">
           <span>

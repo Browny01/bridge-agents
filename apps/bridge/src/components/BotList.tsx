@@ -29,6 +29,8 @@ type Props = {
   showGateway: boolean;
   showPreviews: boolean;
   isSelected: (bot: SidebarBot) => boolean;
+  /** Live state for a row; Bridge only tracks it for the open agent. */
+  statusOf?: (bot: SidebarBot) => 'running' | 'error' | undefined;
   gatewayName: (id?: string) => string | undefined;
   togglePin: (bot: SidebarBot) => void;
   select: (bot: SidebarBot) => void;
@@ -36,7 +38,7 @@ type Props = {
 };
 
 export function BotList(props: Props) {
-  const { bots, pins, search, togglePin, select, isSelected } = props;
+  const { bots, pins, search } = props;
   const { folders, assign, moveBot } = useFolders();
   const [over, setOver] = useState<string>();
   const q = search.toLowerCase();
@@ -74,30 +76,10 @@ export function BotList(props: Props) {
   return (
     <>
       {pinned.length > 0 && (
-        <div className="pinned-bots">
-          {pinned.map((p) => (
-            <div className="pinned-tile" key={keyOf(p)}>
-              <button
-                className="pinned-select"
-                aria-label={p.name}
-                title={props.gatewayName(p.gatewayId)}
-                aria-current={isSelected(p) ? 'true' : undefined}
-                onClick={() => select(p)}
-              >
-                <BotAvatar id={p.id} appearance={p.appearance} />
-                <span>{p.name}</span>
-              </button>
-              <button
-                className="pin-bot"
-                aria-label={`Unpin ${p.name}`}
-                aria-pressed="true"
-                onClick={() => togglePin(p)}
-              >
-                <PinOff size={13} />
-              </button>
-            </div>
-          ))}
-        </div>
+        <section className="bot-pinned" aria-label="Pinned">
+          <h4 className="bot-section-label">Pinned</h4>
+          {pinned.map(row)}
+        </section>
       )}
       {folders.map((f) => {
         const items = inFolder(f);
@@ -124,7 +106,9 @@ export function BotList(props: Props) {
         );
       })}
       <div className="bot-loose" onDrop={drop(undefined)} {...dragProps('loose')}>
-        {folders.length > 0 && loose.length > 0 && <h4 className="bot-section-label">Bots</h4>}
+        {(folders.length > 0 || pinned.length > 0) && loose.length > 0 && (
+          <h4 className="bot-section-label">Bots</h4>
+        )}
         {loose.map(row)}
       </div>
       {!bots.length && (
@@ -138,6 +122,17 @@ export function BotList(props: Props) {
       {bots.length > 0 && !matches.length && <p className="sidebar-empty">No bots found</p>}
     </>
   );
+}
+
+/** Today shows the time; anything older shows the weekday or date. */
+function stamp(seconds: number) {
+  const at = new Date(seconds * 1000);
+  const age = Date.now() - at.getTime();
+  if (at.toDateString() === new Date().toDateString())
+    return at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return age < 6 * 864e5
+    ? at.toLocaleDateString([], { weekday: 'short' })
+    : at.toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
 
 function FolderHeader({ folder, count, open }: { folder: Folder; count: number; open: boolean }) {
@@ -210,12 +205,14 @@ function BotRow({
   showGateway,
   showPreviews,
   isSelected,
+  statusOf,
   gatewayName,
   togglePin,
   select,
 }: Props & { bot: SidebarBot; folders: Folder[]; assigned?: string }) {
   const { moveBot, addFolder } = useFolders();
   const pinned = pins.includes(keyOf(p));
+  const status = statusOf?.(p);
   return (
     <div
       className="bot-row-wrap"
@@ -231,25 +228,31 @@ function BotRow({
         disabled={busy}
         onClick={() => select(p)}
       >
-        <BotAvatar id={p.id} appearance={p.appearance} />
+        <span className="bot-avatar-slot">
+          <BotAvatar id={p.id} appearance={p.appearance} />
+          {status && <i className="bot-status" data-status={status} title={status} />}
+        </span>
         <span className="bot-copy">
           <span className="bot-line">
             <strong>{p.name}</strong>
-            {showGateway && (
-              <small title={gatewayName(p.gatewayId)}>{gatewayName(p.gatewayId)}</small>
-            )}
             {!!p.lastActive && (
               <time dateTime={new Date(p.lastActive * 1000).toISOString()}>
-                {new Date(p.lastActive * 1000).toLocaleTimeString([], {
-                  hour: 'numeric',
-                  minute: '2-digit',
-                })}
+                {stamp(p.lastActive)}
               </time>
             )}
           </span>
-          {showPreviews && (
+          {(showGateway || showPreviews) && (
             <span className="bot-preview">
-              <SidebarPreview text={p.preview || 'No messages yet'} />
+              {showGateway && (
+                <small className="bot-chip" title={gatewayName(p.gatewayId)}>
+                  {gatewayName(p.gatewayId)}
+                </small>
+              )}
+              {showPreviews && (
+                <span className="bot-snippet">
+                  <SidebarPreview text={p.preview || 'No messages yet'} />
+                </span>
+              )}
             </span>
           )}
         </span>

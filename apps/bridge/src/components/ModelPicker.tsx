@@ -1,6 +1,16 @@
-import { useEffect, useState, type ComponentType } from 'react';
+import { Fragment, useEffect, useState, type ComponentType } from 'react';
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
-import { Check, ChevronDown, Search, Brain, Zap, Cpu, Server, PencilLine } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Search,
+  Brain,
+  Zap,
+  Cpu,
+  Server,
+  PencilLine,
+} from 'lucide-react';
 import type { ModelCatalog } from '@bridge/core';
 import { useBridge } from '../lib/store';
 import { ProviderLogo } from './ProviderLogo';
@@ -13,6 +23,8 @@ export type PickerOption = {
   /** Model provider id whose logo leads the option. */
   logo?: string;
   disabled?: boolean;
+  /** Options sharing a group sit under one heading; keep them adjacent. */
+  group?: string;
 };
 
 /** The id of the "Custom…" entry model lists end with. */
@@ -80,22 +92,26 @@ export function Picker({
             {!filtered.some((o) => o.id !== CUSTOM) && (
               <p className="picker-empty">No matches. Try another name.</p>
             )}
-            {filtered.map((o) => (
-              <Dropdown.Item
-                data-selected={value === o.id}
-                data-custom={o.id === CUSTOM || undefined}
-                key={o.id}
-                disabled={o.disabled}
-                onSelect={() => onChange(o.id)}
-              >
-                {o.logo !== undefined && <ProviderLogo id={o.logo} size="sm" />}
-                {o.id === CUSTOM && <PencilLine size={15} />}
-                <span>
-                  <strong>{o.name}</strong>
-                  {o.detail && o.detail !== o.name && <small>{o.detail}</small>}
-                </span>
-                {value === o.id && <Check size={15} />}
-              </Dropdown.Item>
+            {filtered.map((o, i) => (
+              <Fragment key={o.id}>
+                {o.group && o.group !== filtered[i - 1]?.group && (
+                  <Dropdown.Label className="picker-menu-label">{o.group}</Dropdown.Label>
+                )}
+                <Dropdown.Item
+                  data-selected={value === o.id}
+                  data-custom={o.id === CUSTOM || undefined}
+                  disabled={o.disabled}
+                  onSelect={() => onChange(o.id)}
+                >
+                  {o.logo !== undefined && <ProviderLogo id={o.logo} size="sm" />}
+                  {o.id === CUSTOM && <PencilLine size={15} />}
+                  <span>
+                    <strong>{o.name}</strong>
+                    {o.detail && o.detail !== o.name && <small>{o.detail}</small>}
+                  </span>
+                  {value === o.id && <Check size={15} />}
+                </Dropdown.Item>
+              </Fragment>
             ))}
           </Dropdown.Content>
         </Dropdown.Portal>
@@ -175,6 +191,7 @@ export function ModelPicker({
   reasoning = '',
   serviceTier = '',
   onOptionsChange,
+  compact = false,
 }: {
   model: string;
   provider: string;
@@ -182,7 +199,10 @@ export function ModelPicker({
   reasoning?: string;
   serviceTier?: string;
   onOptionsChange?: (reasoning: string, serviceTier: string) => void;
+  /** One grouped model list; provider, custom id, effort and speed sit under "Advanced". */
+  compact?: boolean;
 }) {
+  const [advanced, setAdvanced] = useState(false);
   const backend = useBridge((s) => s.provider),
     profile = useBridge((s) => s.profile);
   const [catalog, setCatalog] = useState<ModelCatalog>(),
@@ -210,6 +230,131 @@ export function ModelPicker({
   const connected = catalog?.providers.filter((p) => p.connected) ?? [],
     selected = connected.find((p) => p.id === provider),
     cap = selected?.capabilities?.[model];
+  if (compact) {
+    const key = (p: string, m: string) => `${p}\n${m}`;
+    const current = key(provider, model);
+    const options: PickerOption[] = [
+      { id: key('', ''), name: 'Agent default' },
+      ...connected.flatMap((p) =>
+        (p.id === provider && model && !p.models.includes(model)
+          ? [...p.models, model]
+          : p.models
+        ).map((m) => ({
+          id: key(p.id, m),
+          name: m.split('/').at(-1)!,
+          detail: m,
+          logo: p.id,
+          group: p.name,
+        })),
+      ),
+    ];
+    // An agent saved with a provider that is now off keeps showing its model, unselectable.
+    if (provider && model && !options.some((o) => o.id === current))
+      options.push({
+        id: current,
+        name: model.split('/').at(-1)!,
+        logo: provider,
+        group: `${provider} (not connected)`,
+        disabled: true,
+      });
+    const reasoningSteps = ['', 'low', 'medium', 'high'];
+    if (reasoning && !reasoningSteps.includes(reasoning)) reasoningSteps.push(reasoning);
+    const label = (v: string) =>
+      v === 'xhigh' ? 'Extra high' : v ? `${v[0].toUpperCase()}${v.slice(1)}` : 'Default';
+    const hasOptions = !!onOptionsChange && !!(cap?.reasoning || cap?.fast);
+    return (
+      <div className="model-inventory">
+        <Picker
+          label="Model"
+          searchable
+          searchPlaceholder="Search models…"
+          value={current}
+          options={options}
+          onChange={(id) => {
+            const [p, ...m] = id.split('\n');
+            onChange(m.join('\n'), p);
+            onOptionsChange?.('', '');
+          }}
+        />
+        {!connected.length && !error && !!catalog && (
+          <p className="field-hint">
+            Connect or enable a provider in Settings → Providers to choose one here.
+          </p>
+        )}
+        <button
+          type="button"
+          className="text-button advanced-toggle"
+          aria-expanded={advanced}
+          onClick={() => setAdvanced(!advanced)}
+        >
+          <ChevronRight size={14} data-open={advanced} />
+          Advanced
+        </button>
+        {advanced && (
+          <div className="model-advanced">
+            <label className="model-custom">
+              Custom model ID
+              <input
+                value={model}
+                spellCheck={false}
+                autoComplete="off"
+                disabled={!provider && !connected.length}
+                placeholder="Exactly as the provider names it"
+                onChange={(e) => {
+                  const id = e.target.value.trim();
+                  onChange(id, id ? provider || connected[0]?.id || '' : '');
+                }}
+              />
+            </label>
+            {cap?.reasoning && onOptionsChange && (
+              <div className="compute-field">
+                <span className="picker-label">Reasoning effort</span>
+                <div className="segmented" role="group" aria-label="Reasoning effort">
+                  {reasoningSteps.map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      aria-pressed={reasoning === v}
+                      onClick={() => onOptionsChange(v, serviceTier)}
+                    >
+                      {label(v)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {cap?.fast && onOptionsChange && (
+              <div className="compute-field">
+                <span className="picker-label">Response speed</span>
+                <div className="segmented" role="group" aria-label="Response speed">
+                  {[
+                    ['', 'Default'],
+                    ['default', 'Standard'],
+                    ['priority', 'Fast'],
+                  ].map(([v, name]) => (
+                    <button
+                      key={v}
+                      type="button"
+                      aria-pressed={serviceTier === v}
+                      onClick={() => onOptionsChange(reasoning, v)}
+                    >
+                      {name}
+                    </button>
+                  ))}
+                </div>
+                <small className="field-hint">Priority speed uses more credits.</small>
+              </div>
+            )}
+            {!hasOptions && !!model && (
+              <p className="field-hint">This model has no reasoning or speed options.</p>
+            )}
+          </div>
+        )}
+        {!catalog && !error && <p>Loading connected models…</p>}
+        {error && <p role="alert">{error}</p>}
+      </div>
+    );
+  }
   return (
     <div className="model-inventory">
       {backend &&

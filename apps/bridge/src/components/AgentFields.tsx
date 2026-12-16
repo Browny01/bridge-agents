@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Maximize2, X } from 'lucide-react';
+import { Maximize2, Pencil, X } from 'lucide-react';
 import { Button, IconButton } from '@bridge/ui';
 
 /** A titled block in the agent editor. */
@@ -37,29 +37,44 @@ export function InstructionsField({
   onChange,
   name,
   rows = 9,
+  preview = false,
 }: {
   value: string;
   onChange: (value: string) => void;
   name: string;
   rows?: number;
+  /** Show a clipped read-only preview and an Edit button instead of an inline textarea. */
+  preview?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const words = value.trim() ? value.trim().split(/\s+/).length : 0;
   return (
     <>
       <div className="instructions-field">
-        <textarea
-          aria-label="Instructions"
-          value={value}
-          rows={rows}
-          onChange={(e) => onChange(e.target.value)}
-          placeholder={`How should ${name || 'this agent'} work? What should it always know or never do?`}
-        />
+        {preview ? (
+          <button
+            type="button"
+            className="instructions-preview"
+            data-long={value.length > 240 || value.split('\n').length > 4 || undefined}
+            aria-label="Edit instructions"
+            onClick={() => setOpen(true)}
+          >
+            {value.trim() || `How should ${name || 'this agent'} work? Not set yet.`}
+          </button>
+        ) : (
+          <textarea
+            aria-label="Instructions"
+            value={value}
+            rows={rows}
+            onChange={(e) => onChange(e.target.value)}
+            placeholder={`How should ${name || 'this agent'} work? What should it always know or never do?`}
+          />
+        )}
         <div className="instructions-meta">
           <small>{words ? `${words.toLocaleString()} words` : 'No instructions yet'}</small>
           <button type="button" className="text-button" onClick={() => setOpen(true)}>
-            <Maximize2 size={13} />
-            Open editor
+            {preview ? <Pencil size={13} /> : <Maximize2 size={13} />}
+            {preview ? 'Edit' : 'Open editor'}
           </button>
         </div>
       </div>

@@ -212,6 +212,20 @@ export function AgentPanel() {
             />
           </label>
         </AgentSection>
+        <AgentSection title="Model" hint="Used for new conversations.">
+          <ModelPicker
+            model={draft.model}
+            provider={draft.provider}
+            reasoning={draft.reasoning}
+            serviceTier={draft.serviceTier}
+            compact
+            onChange={(m, p) => change({ model: m, provider: p })}
+            onOptionsChange={(reasoning, serviceTier) => change({ reasoning, serviceTier })}
+          />
+          {native && (
+            <ComputeField value={draft.compute} onChange={(compute) => change({ compute })} />
+          )}
+        </AgentSection>
         <AgentSection
           title="Instructions"
           hint="What it always knows and how it behaves. Applies to new conversations."
@@ -221,20 +235,8 @@ export function AgentPanel() {
             value={draft.soul}
             onChange={(soul) => change({ soul })}
             name={draft.title}
+            preview
           />
-        </AgentSection>
-        <AgentSection title="Model" hint="Used for new conversations.">
-          <ModelPicker
-            model={draft.model}
-            provider={draft.provider}
-            reasoning={draft.reasoning}
-            serviceTier={draft.serviceTier}
-            onChange={(m, p) => change({ model: m, provider: p })}
-            onOptionsChange={(reasoning, serviceTier) => change({ reasoning, serviceTier })}
-          />
-          {native && (
-            <ComputeField value={draft.compute} onChange={(compute) => change({ compute })} />
-          )}
         </AgentSection>
       </fieldset>
       {native && status === 'connected' && <EvolutionSection name={draft.title || bot.name} />}

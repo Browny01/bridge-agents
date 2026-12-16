@@ -155,6 +155,7 @@ export function Plugins({ onClose }: { onClose: () => void }) {
                 </Button>
                 <h3>{selected.title ?? displayNames[selected.name] ?? selected.name}</h3>
                 <p>{selected.description}</p>
+                <p className="field-hint">Registry ID: {selected.name}</p>
                 <p className="field-hint">
                   Review this server’s configuration before adding it. Commands run on your Hermes
                   host. Authentication or additional configuration may be required.
@@ -204,8 +205,7 @@ export function Plugins({ onClose }: { onClose: () => void }) {
             <p className="directory-caption">
               {tab === 'featured' && !query
                 ? 'Featured from the MCP Registry'
-                : `${filtered.length.toLocaleString()} servers`}{' '}
-              · Directory snapshot, {updated}
+                : `${filtered.length.toLocaleString()} servers`}
             </p>
             {error && <p role="alert">{error}</p>}
             {!servers.length && !error && <p>Loading directory…</p>}
@@ -217,10 +217,9 @@ export function Plugins({ onClose }: { onClose: () => void }) {
                   </span>
                   <span>
                     <strong>{s.title ?? displayNames[s.name] ?? s.name.split('/').pop()}</strong>
-                    <small>{s.name}</small>
                     <p>{s.description}</p>
                   </span>
-                  <Plus size={18} />
+                  <span className="plugin-add">Add</span>
                 </button>
               ))}
             </div>
@@ -228,6 +227,12 @@ export function Plugins({ onClose }: { onClose: () => void }) {
               <Button onClick={() => setLimit((v) => v + 48)}>Show more servers</Button>
             )}
             {!!servers.length && !shown.length && <p>No servers match your search.</p>}
+            {updated && (
+              <p className="directory-footer">
+                Updated{' '}
+                {new Date(updated).toLocaleDateString([], { month: 'short', day: 'numeric' })}
+              </p>
+            )}
           </>
         )}
       </div>
