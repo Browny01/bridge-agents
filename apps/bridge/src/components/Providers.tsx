@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { RefreshCw, Server } from 'lucide-react';
+import { RefreshCw, Server, SquareTerminal } from 'lucide-react';
 import {
   BridgeNativeProvider,
   type NativeProviderInfo,
@@ -12,6 +12,7 @@ import { ModelChoice, Picker } from './ModelPicker';
 import { ProviderLogo } from './ProviderLogo';
 import { useBridge } from '../lib/store';
 import { nativeAvailable } from '../lib/native';
+import { connectLocalNative } from './Connections';
 import './providers.css';
 
 type Controls = { client: BridgeNativeProvider; reload: () => Promise<void> };
@@ -414,6 +415,35 @@ function LocalProviders({ client }: { client: BridgeNativeProvider }) {
   );
 }
 
+/** Shown until a current local Bridge Native runtime is connected: say why, and offer the fix. */
+function ProvidersEmpty({ local }: { local: boolean }) {
+  const connecting = useBridge((s) => s.status === 'connecting');
+  const [title, text, action] = !nativeAvailable
+    ? ['Providers are managed in the desktop app', 'Open Bridge on your computer to add API keys.']
+    : local
+      ? [
+          'Bridge Native needs an update',
+          'This version of Bridge Native can’t manage providers yet. Update Bridge, then reopen this page.',
+        ]
+      : [
+          'Bridge Native isn’t running',
+          'Connect it to add API keys and choose a default model.',
+          'Connect Bridge Native',
+        ];
+  return (
+    <div className="s-empty-state" role="status">
+      <SquareTerminal size={28} strokeWidth={1.5} aria-hidden="true" />
+      <strong>{title}</strong>
+      <p>{text}</p>
+      {action && (
+        <Button variant="primary" disabled={connecting} onClick={() => void connectLocalNative()}>
+          {connecting ? 'Connecting…' : action}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 export function Providers() {
   const client = useBridge((s) => s.provider);
   const local = useBridge(
@@ -430,10 +460,7 @@ export function Providers() {
       client.providerManagement ? (
         <LocalProviders client={client} />
       ) : (
-        <p className="s-lead">
-          Connect to an up-to-date local Bridge Native runtime in the desktop app to manage
-          providers.
-        </p>
+        <ProvidersEmpty local={local} />
       )}
     </>
   );

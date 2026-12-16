@@ -1738,3 +1738,140 @@ input[type='range'] {
   border: 0;
   box-shadow: none;
 }
+
+/* Connections: one list, single-line addresses (click to copy), one toolbar button. */
+.conn-toolbar {
+  display: flex;
+  margin: var(--space-4) 0;
+}
+.s-row-copy > small.conn-meta {
+  display: flex;
+  gap: 0;
+  min-width: 0;
+  white-space: nowrap;
+}
+.conn-meta > span {
+  flex: none;
+  white-space: pre;
+}
+.conn-url {
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: copy;
+}
+.conn-url:hover {
+  color: var(--color-text);
+}
+.dropdown-content [role='menuitem'][data-danger] {
+  color: var(--color-danger);
+}
+
+/* Empty states in settings: icon, what is wrong, why, and at most one action. */
+.s-empty-state {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  padding: var(--space-8) var(--space-4);
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-lg);
+  color: var(--color-text-secondary);
+  text-align: center;
+}
+.s-empty-state > svg {
+  color: var(--color-text-tertiary);
+}
+.s-empty-state > strong {
+  color: var(--color-text);
+  font-size: var(--text-md);
+}
+.s-empty-state > p {
+  max-width: 44ch;
+  margin: 0 0 var(--space-2);
+}
+
+/* MCP servers: name + status + a single-line address, a switch, and a "…" menu. */
+.mcp-connected-row {
+  flex-wrap: nowrap;
+}
+.mcp-connected-row > .mcp-copy {
+  flex: 1;
+  min-width: 0;
+}
+.mcp-copy p {
+  margin: var(--space-0-5) 0 0;
+  font-size: var(--text-base);
+}
+.mcp-copy .mcp-url {
+  overflow: hidden;
+  color: var(--color-text-tertiary);
+  overflow-wrap: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mcp-status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+.status-dot {
+  flex: none;
+  width: calc(7 * var(--px));
+  height: calc(7 * var(--px));
+  border-radius: 50%;
+  background: var(--color-text-tertiary);
+}
+.status-dot[data-state='on'] {
+  background: var(--color-success);
+}
+.status-dot[data-state='error'] {
+  background: var(--color-danger);
+}
+
+/* Skills & tools: full-width search, filter, grouped rows, two-line descriptions. */
+.management-search {
+  width: 100%;
+  margin-bottom: var(--space-3);
+}
+.management > .segmented {
+  display: inline-flex;
+  margin-bottom: var(--space-2);
+}
+.management-group {
+  margin: var(--space-4) 0 var(--space-1);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+.management-toggle strong {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.management-toggle small {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* Switches: neutral by default (not green); a chosen accent still tints them. */
+:root:is(:not([data-accent]), [data-accent='neutral']) input.switch:checked,
+:root:is(:not([data-accent]), [data-accent='neutral'])
+  .management-toggle
+  input[type='checkbox']:checked {
+  background: var(--color-text);
+}
+:root:is(:not([data-accent]), [data-accent='neutral']) input.switch:checked::before,
+:root:is(:not([data-accent]), [data-accent='neutral'])
+  .management-toggle
+  input[type='checkbox']:checked::before {
+  background: var(--color-bg);
+}

@@ -154,6 +154,6 @@ test('local credentials, default model, fallback and experimental CLI setup', as
 test('older Native runtimes do not expose credential fields', async ({ page }) => {
   await connectNative(page);
   await openSettings(page, 'Providers');
-  await expect(page.getByText(/up-to-date local Bridge Native/)).toBeVisible();
+  await expect(page.getByText(/can’t manage providers yet/)).toBeVisible();
   await expect(page.locator('input[type=password]')).toHaveCount(0);
 });
