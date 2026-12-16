@@ -35,6 +35,7 @@ import { Chat } from './components/Chat';
 import { Computer } from './components/Computer';
 import { TaskSummary } from './components/TaskSummary';
 import { useActivity } from './lib/activity';
+import { comboFor, matches, shortcutDefs, useShortcuts } from './lib/shortcuts';
 import { usePreferences } from './lib/preferences';
 const NewAgent = lazy(() => import('./components/NewAgent').then((m) => ({ default: m.NewAgent })));
 import { AgentPanel } from './components/AgentPanel';
@@ -183,22 +184,46 @@ export default function App() {
   }, [s.theme]);
   useEffect(() => {
     function key(e: KeyboardEvent) {
-      if (!(e.metaKey || e.ctrlKey)) return;
-      if (e.key === 'k') {
-        e.preventDefault();
-        setPalette((v) => !v);
+      const state = useBridge.getState();
+      const { overrides } = useShortcuts.getState();
+      const hit = shortcutDefs.find((d) => matches(e, comboFor(d.id, overrides)))?.id;
+      if (hit === 'stop') {
+        // Esc only stops a running reply when nothing else (menu, dialog, field) claimed it.
+        const running = state.activeId && state.conversations[state.activeId]?.running;
+        if (
+          e.defaultPrevented ||
+          state.settings ||
+          !running ||
+          document.querySelector('[role="dialog"][data-state="open"], [role="menu"]')
+        )
+          return;
+        void state.cancel().catch((err) => useBridge.setState({ error: String(err) }));
+        return;
       }
-      if (e.key === 'n') {
-        e.preventDefault();
-        useBridge.getState().newChat();
+      if (!hit) {
+        // ⌘1–9 switch between the agents in the sidebar.
+        if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key)) {
+          const bot = state.profiles[Number(e.key) - 1];
+          if (bot && !state.busy) {
+            e.preventDefault();
+            useBridge.setState({ settings: false });
+            void state.setProfile(bot.id);
+          }
+        }
+        return;
       }
-      if (e.key === ',') {
-        e.preventDefault();
-        useBridge.setState({ settings: true, settingsList: true });
-      }
-      if (e.key === 'b') {
-        e.preventDefault();
-        useBridge.setState((state) => ({ sidebar: !state.sidebar }));
+      e.preventDefault();
+      if (hit === 'palette') setPalette((v) => !v);
+      if (hit === 'newChat') state.newChat();
+      if (hit === 'settings') useBridge.setState({ settings: true, settingsList: true });
+      if (hit === 'sidebar') useBridge.setState((st) => ({ sidebar: !st.sidebar }));
+      if (hit === 'panel') setInspector((v) => !v);
+      if (hit === 'plugins') setPlugins(true);
+      if (hit === 'composer') {
+        useBridge.setState({ settings: false });
+        requestAnimationFrame(() =>
+          document.querySelector<HTMLTextAreaElement>('.composer-row textarea')?.focus(),
+        );
       }
     }
     window.addEventListener('keydown', key);

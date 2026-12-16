@@ -58,7 +58,7 @@ test('Grok Bot connects through Agent Link, issues a token and waits honestly fo
   await setup.getByRole('button', { name: 'Create link token' }).click();
   await expect(setup.getByLabel('Link token')).toHaveValue('bl_fixture_token');
   await expect(setup.getByRole('button', { name: 'Replace link token' })).toBeVisible();
-  await page.getByRole('button', { name: 'Close settings' }).click();
+  await page.getByRole('button', { name: 'Back to app' }).click();
 
   await page.getByPlaceholder('Message Grok Bot').fill('What is on my calendar?');
   await page.getByPlaceholder('Message Grok Bot').press('Enter');

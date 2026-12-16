@@ -261,3 +261,13 @@
 :root:not([data-theme='light']) {
   --seg-on: var(--color-active);
 }
+
+/* ── shared UI tokens (settings pages): one toggle colour, three radii ──
+ * Buttons: <Button variant="primary|secondary|ghost">. Status badges: <Badge tone="success|warning|danger"> or neutral. */
+:root {
+  --toggle-on: var(--color-accent);
+  --toggle-thumb: var(--color-accent-fg);
+  --radius-control: var(--radius-sm);
+  --radius-card: var(--radius-lg);
+  --radius-pill: var(--radius-full);
+}

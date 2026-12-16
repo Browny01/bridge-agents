@@ -145,7 +145,7 @@ test('Bridge onboarding, settings, theme, and honest browser connection state', 
   await expect(
     page.getByRole('alert').filter({ hasText: 'Open Bridge with npm run tauri dev' }).first(),
   ).toBeVisible();
-  await page.getByRole('button', { name: 'Close settings' }).click();
+  await page.getByRole('button', { name: 'Back to app' }).click();
   await page.getByRole('button', { name: 'Dismiss error' }).click();
   await page.screenshot({ path: `test-results/${info.project.name}-disconnected.png` });
   expect(errors).toEqual([]);
@@ -661,7 +661,7 @@ test('tool activity defaults hidden and explicit changes persist', async ({ page
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await settingsSection(page, 'Appearance');
   await page.getByLabel('Show tool activity in chats').check();
-  await page.getByRole('button', { name: 'Close settings' }).click();
+  await page.getByRole('button', { name: 'Back to app' }).click();
   await expect(page.locator('.tool-result')).toHaveCount(1);
   await expect(page.getByText('Your answer stays visible.')).toBeVisible();
   await page.reload();
