@@ -439,7 +439,7 @@ export function Connections() {
                       disabled={busy || starting || localLive}
                       onClick={() => void localNative()}
                     >
-                      {starting ? 'Starting…' : failed ? 'Retry' : 'Start'}
+                      {starting ? 'Starting…' : localLive ? 'Running' : failed ? 'Retry' : 'Start'}
                     </Button>
                   )}
                   {isHermes && !savedIds.has('local-hermes') && (
