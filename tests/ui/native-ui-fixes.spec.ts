@@ -122,21 +122,19 @@ test('the agent sidebar lists every enabled, connected provider with logos and s
   await page.getByRole('button', { name: 'Conversation options' }).click();
   await page.getByRole('menuitem', { name: 'Agent settings', exact: true }).click();
   const panel = page.getByRole('tabpanel', { name: 'Agent' });
-  await panel.getByRole('combobox', { name: 'Connected provider' }).click();
+  await panel.getByRole('combobox', { name: 'Model', exact: true }).click();
   const menu = page.getByRole('menu');
+  // One list, grouped by provider heading.
   for (const name of ['OpenRouter', 'Anthropic', 'Codex'])
-    await expect(menu.getByRole('menuitem', { name })).toBeVisible();
+    await expect(menu.getByText(name, { exact: true })).toBeVisible();
   // Not connected: no key (OpenAI, xAI) or not enabled (Claude Code, Grok Build, OpenCode).
   for (const name of ['OpenAI', 'xAI', 'Claude Code', 'Grok Build', 'OpenCode'])
-    await expect(menu.getByRole('menuitem', { name })).toHaveCount(0);
+    await expect(menu.getByText(name, { exact: true })).toHaveCount(0);
   for (const id of ['openrouter', 'anthropic', 'codex'])
-    await expect(menu.locator(`.provider-logo-tile[data-logo="${id}"]`)).toHaveCount(1);
+    await expect(menu.locator(`.provider-logo-tile[data-logo="${id}"]`).first()).toBeAttached();
   await shot(page, 'sidebar-model-picker');
-  await menu.getByRole('menuitem', { name: 'Codex' }).click();
-  await expect(panel.getByRole('combobox', { name: 'Connected provider' })).toContainText('Codex');
-  await panel.getByRole('combobox', { name: 'Available model' }).click();
-  await expect(page.getByRole('menuitem', { name: 'gpt-6.3-astra' })).toBeVisible();
-  await page.getByRole('menuitem', { name: 'gpt-6-luna', exact: true }).click();
+  await expect(menu.getByRole('menuitem', { name: 'gpt-6.3-astra' })).toBeVisible();
+  await menu.getByRole('menuitem', { name: 'gpt-6-luna', exact: true }).click();
   await page.getByRole('button', { name: 'Save changes', exact: true }).click();
   await expect
     .poll(() => native.calls.find((c) => c.method === 'agents.update')?.params.model)
@@ -146,8 +144,7 @@ test('the agent sidebar lists every enabled, connected provider with logos and s
   await expect(page.getByPlaceholder('Message Fixture Agent')).toBeVisible();
   await page.getByRole('button', { name: 'Conversation options' }).click();
   await page.getByRole('menuitem', { name: 'Agent settings', exact: true }).click();
-  await expect(panel.getByRole('combobox', { name: 'Connected provider' })).toContainText('Codex');
-  await expect(panel.getByRole('combobox', { name: 'Available model' })).toContainText(
+  await expect(panel.getByRole('combobox', { name: 'Model', exact: true })).toContainText(
     'gpt-6-luna',
   );
 });

@@ -174,9 +174,6 @@ a {
 .folder-head {
   color: var(--color-text-tertiary);
 }
-.pinned-tile {
-  border-radius: var(--radius-lg);
-}
 
 /* ───────────── chat header ───────────── */
 .chat-header {

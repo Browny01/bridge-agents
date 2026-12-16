@@ -277,7 +277,7 @@ test('agent settings live in the side panel: edit, restyle, save and delete', as
   await expect(panel.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue(
     'Test description',
   );
-  await expect(panel.getByRole('textbox', { name: 'Instructions', exact: true })).toHaveValue(
+  await expect(panel.getByRole('button', { name: 'Edit instructions' })).toContainText(
     'Be concise',
   );
   await panel.getByRole('textbox', { name: 'Name', exact: true }).fill('My Chief');
@@ -287,7 +287,7 @@ test('agent settings live in the side panel: edit, restyle, save and delete', as
   await panel.getByRole('textbox', { name: 'Letters or emoji' }).fill('MC');
   await panel.getByRole('button', { name: 'Gradient' }).click();
   // The long-instructions editor writes back to the same field.
-  await panel.getByRole('button', { name: 'Open editor' }).click();
+  await panel.getByRole('button', { name: 'Edit', exact: true }).click();
   await page.getByRole('textbox', { name: 'Instructions (full editor)' }).fill('Be brief.');
   await page.getByRole('button', { name: 'Done' }).click();
   await page.getByRole('button', { name: 'Save changes', exact: true }).click();
@@ -381,6 +381,39 @@ test('starting the screen without a stream says why instead of doing nothing', a
   await page.getByRole('tab', { name: 'Screen' }).click();
   await page.getByRole('button', { name: 'Start screen' }).click();
   await expect(page.getByRole('alert')).toContainText('The screen stream needs the Bridge app');
+});
+
+test('an unavailable screen shows one empty state and no Start button', async ({ page }, info) => {
+  await page.goto('/');
+  await bots(page);
+  await page.evaluate(async () => {
+    const source = '/src/lib/store.ts';
+    const { useBridge } = await import(source);
+    const p = useBridge.getState().provider;
+    const status = {
+      supported: false,
+      installed: true,
+      running: false,
+      missing: [],
+      lease: { holder: 'agent', epoch: 0 },
+    };
+    useBridge.setState({
+      provider: {
+        ...p,
+        computer: {
+          status: async () => status,
+          start: async () => ({ ...status, running: true }),
+          observe: async () => ({ ticket: 't', viewer_id: 'v' }),
+        },
+      },
+    });
+  });
+  if (info.project.name === 'mobile')
+    await page.getByRole('button', { name: 'Show agent details' }).click();
+  await page.getByRole('tab', { name: 'Screen' }).click();
+  await expect(page.getByText('Agent Screen isn’t available on this host')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Check again' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Start screen' })).toHaveCount(0);
 });
 
 test('settings are a page with saved scaling and streaming preferences', async ({ page }, info) => {
@@ -715,7 +748,7 @@ test('pins bots and filters slash commands only at the start of a message', asyn
   if (info.project.name === 'mobile')
     await page.getByRole('button', { name: 'Show agents' }).click();
   await page.getByRole('button', { name: 'Pin Research', exact: true }).click();
-  await expect(page.locator('.pinned-tile').first()).toContainText('Research');
+  await expect(page.locator('.bot-pinned .bot-row').first()).toContainText('Research');
   await expect(page.getByRole('button', { name: 'Unpin Research' })).toBeAttached();
 });
 
@@ -1082,19 +1115,16 @@ test('image expansion preserves transcript position and secure input stays out o
   );
 });
 
-test('folders group agents, persist, collapse, and pinned bots stay centred', async ({
+test('folders group agents, persist, collapse, and pinned bots get their own section', async ({
   page,
 }, info) => {
   await page.goto('/');
   await bots(page);
   if (info.project.name === 'mobile')
     await page.getByRole('button', { name: 'Show agents' }).click();
-  // pinned tiles stay centred as more are pinned
+  // pinned agents are normal rows under a "Pinned" heading
   await page.getByRole('button', { name: 'Pin Research', exact: true }).click();
-  const tile = page.locator('.pinned-tile').first();
-  const sidebar = page.locator('.bot-list');
-  const [t, s] = await Promise.all([tile.boundingBox(), sidebar.boundingBox()]);
-  expect(Math.abs(t!.x + t!.width / 2 - (s!.x + s!.width / 2))).toBeLessThan(s!.width * 0.2);
+  await expect(page.getByRole('region', { name: 'Pinned' })).toContainText('Research');
   // create a folder from the + menu, name it, and file an agent into it
   await page.getByRole('button', { name: 'Add agent or group' }).click();
   await page.getByRole('menuitem', { name: 'New folder', exact: true }).click();
