@@ -2024,6 +2024,61 @@ input[type='range'] {
   align-items: center;
   gap: var(--space-2);
 }
+/* ───────────── settings: critique pass (toggle token, shell, activity, diagnostics, shortcuts) ───────────── */
+input.switch:checked,
+.management-toggle input[type='checkbox']:checked {
+  background: var(--toggle-on);
+}
+input.switch:checked::before,
+.management-toggle input[type='checkbox']:checked::before {
+  background: var(--toggle-thumb);
+}
+/* Shell: clear the traffic lights, one exit (Back to app + Esc), a centred 760px column. */
+html[data-titlebar='true'] .settings-sidebar-top {
+  min-height: calc(68 * var(--px));
+  padding-top: calc(28 * var(--px));
+}
+.settings-page .settings-content {
+  max-width: calc(760 * var(--px));
+  margin: 0 auto;
+}
+:root:not([data-theme='light']) {
+  --settings-group-label: #a1a1aa;
+}
+
+/* Activity: 48px rows with a status icon, time and a link to the conversation. */
+.s-row.activity-row {
+  gap: var(--space-3);
+  min-height: calc(48 * var(--px));
+  padding-block: 0;
+}
+.activity-icon {
+  flex-shrink: 0;
+}
+.activity-icon.tone-success {
+  color: var(--color-success);
+}
+.activity-icon.tone-warning {
+  color: var(--color-warning);
+}
+.activity-icon.tone-danger {
+  color: var(--color-danger);
+}
+.activity-icon.tone-neutral {
+  color: var(--color-text-tertiary);
+}
+.activity-count {
+  color: var(--settings-row-desc);
+  font-style: normal;
+}
+.activity-row .s-row-copy {
+  flex: 1;
+}
+.activity-row .s-row-control {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
 .management-toggle small {
   display: -webkit-box;
   overflow: hidden;
@@ -2043,4 +2098,41 @@ input[type='range'] {
   .management-toggle
   input[type='checkbox']:checked::before {
   background: var(--color-bg);
+}
+
+/* Diagnostics */
+.diagnostics-note.security-note {
+  align-items: center;
+  margin: 0;
+  padding: var(--space-3) var(--row-pad-x) 0;
+}
+.diagnostics-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--row-pad-x);
+}
+.diagnostics-toolbar .segmented {
+  margin-right: auto;
+}
+
+/* Shortcuts: larger caps, clickable rows. */
+.s-row .keys kbd {
+  min-width: calc(26 * var(--px));
+  height: calc(26 * var(--px));
+  font-size: calc(13 * var(--px));
+}
+.keys-button {
+  padding: var(--space-1);
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+.keys-button:hover,
+.keys-button[data-recording] {
+  background: var(--color-hover);
+}
+.keys-hint {
+  padding: 0 var(--space-2);
+  color: var(--settings-row-desc);
+  font-size: var(--text-sm);
 }

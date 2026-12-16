@@ -355,7 +355,7 @@ test('keyboard focus highlights the composer and consecutive chat messages rende
   await openSettings(page, 'Appearance');
   await page.getByRole('button', { name: 'Compact', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-density', 'compact');
-  await page.getByRole('button', { name: 'Close settings' }).click();
+  await page.getByRole('button', { name: 'Back to app' }).click();
   expect(
     await userBubble.evaluate((bubble) => parseFloat(getComputedStyle(bubble).paddingTop)),
   ).toBeLessThan(comfortablePadding);
@@ -412,7 +412,7 @@ test('chat, agent details and Settings fit the viewport in both themes', async (
     await settingsSection(page, 'Connections');
     await expect(page.getByRole('heading', { name: 'Connections', exact: true })).toBeVisible();
     await expectNoOverflow('.settings-body');
-    await page.getByRole('button', { name: 'Close settings' }).click();
+    await page.getByRole('button', { name: 'Back to app' }).click();
     await expectNoOverflow('.conversation-scroll');
 
     const inspector = page.getByRole('complementary', { name: 'Agent details', exact: true });

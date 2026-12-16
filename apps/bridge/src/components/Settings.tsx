@@ -1,5 +1,5 @@
 import { useShallow } from 'zustand/react/shallow';
-import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useActivity } from '../lib/activity';
 import { Management } from './Management';
 import { Providers } from './Providers';
@@ -10,6 +10,17 @@ import { AccountSettings } from './AccountSettings';
 import { DesktopUpdate } from './DesktopUpdate';
 import { accents, defaultPreferences, usePreferences, type Accent } from '../lib/preferences';
 import { isMac } from '../lib/platform';
+import {
+  comboFor,
+  comboFromEvent,
+  comboKeys,
+  resetShortcuts,
+  setShortcut,
+  shortcutDefs,
+  useShortcuts,
+  type ShortcutGroup,
+  type ShortcutId,
+} from '../lib/shortcuts';
 import { notifyPermission } from '../lib/notify';
 import {
   ArrowLeft,
@@ -17,6 +28,7 @@ import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
+  CircleCheck,
   CircleUserRound,
   Clock3,
   Gauge,
@@ -25,13 +37,14 @@ import {
   Link,
   Plug,
   ShieldCheck,
+  ShieldQuestion,
   SquareTerminal,
   Sun,
+  TriangleAlert,
   Wrench,
-  X,
   type LucideIcon,
 } from 'lucide-react';
-import { Badge, Button, IconButton, ListItem, SearchField } from '@bridge/ui';
+import { Badge, Button, ListItem, SearchField } from '@bridge/ui';
 import { useBridge } from '../lib/store';
 import { restoreSettingsFocus } from '../lib/settingsFocus';
 import { BridgeMark } from './Brand';
@@ -328,51 +341,185 @@ function SystemNotifications() {
   );
 }
 
+/** A key-cap row; click it to record a new combo (Esc cancels, a taken combo is refused). */
+function ShortcutRow({
+  id,
+  label,
+  conflict,
+}: {
+  id: ShortcutId;
+  label: string;
+  conflict: (id: ShortcutId, combo: string) => string | undefined;
+}) {
+  const overrides = useShortcuts((s) => s.overrides);
+  const [recording, setRecording] = useState(false);
+  const [error, setError] = useState('');
+  const combo = comboFor(id, overrides);
+  useEffect(() => {
+    if (!recording) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      // Captured first so neither Settings' Esc handler nor the app's shortcuts see the press.
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') return setRecording(false);
+      const next = comboFromEvent(e);
+      if (!next) return;
+      const taken = conflict(id, next);
+      if (taken) return setError(`Already used by “${taken}”.`);
+      setShortcut(id, next);
+      setRecording(false);
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [recording, id, conflict]);
+  return (
+    <Row
+      title={label}
+      hint={recording ? error || 'Press the new keys, or Esc to cancel.' : undefined}
+    >
+      <button
+        type="button"
+        className="keys keys-button"
+        aria-label={`${label}: ${comboKeys(combo).join(' ')}. Change shortcut`}
+        data-recording={recording || undefined}
+        onClick={() => {
+          setError('');
+          setRecording((v) => !v);
+        }}
+        onBlur={() => setRecording(false)}
+      >
+        {recording ? (
+          <span className="keys-hint">Press keys…</span>
+        ) : (
+          comboKeys(combo).map((k) => <Kbd key={k}>{k}</Kbd>)
+        )}
+      </button>
+    </Row>
+  );
+}
+
 function Shortcuts() {
+  const overrides = useShortcuts((s) => s.overrides);
   const mod = isMac ? '⌘' : 'Ctrl';
-  const rows: [string, string[]][] = [
-    ['Search conversations & actions', [mod, 'K']],
-    ['New conversation', [mod, 'N']],
-    ['Open settings', [mod, ',']],
-    ['Toggle sidebar', [mod, 'B']],
-    ['Send message', ['Enter']],
-    ['New line', ['Shift', 'Enter']],
-  ];
+  const conflict = (id: ShortcutId, combo: string) =>
+    shortcutDefs.find((d) => d.id !== id && comboFor(d.id, overrides) === combo)?.label;
+  const fixed: Record<ShortcutGroup, [string, string[]][]> = {
+    Navigation: [['Switch agent', [mod, '1–9']]],
+    Chat: [
+      ['Send message', ['Enter']],
+      ['New line', ['Shift', 'Enter']],
+    ],
+    Panels: [],
+  };
   return (
     <>
       <h2>Shortcuts</h2>
-      <p className="s-lead">Move around Bridge without leaving the keyboard.</p>
-      <Group title="Keyboard">
-        {rows.map(([label, keys]) => (
-          <Row key={label} title={label}>
-            <span className="keys">
-              {keys.map((k) => (
-                <Kbd key={k}>{k}</Kbd>
-              ))}
-            </span>
-          </Row>
-        ))}
-      </Group>
+      <p className="s-lead">
+        Move around Bridge without leaving the keyboard. Click a shortcut to record a new one.
+      </p>
+      {(['Navigation', 'Chat', 'Panels'] as const).map((group) => (
+        <Group key={group} title={group}>
+          {shortcutDefs
+            .filter((d) => d.group === group)
+            .map((d) => (
+              <ShortcutRow key={d.id} id={d.id} label={d.label} conflict={conflict} />
+            ))}
+          {fixed[group].map(([label, keys]) => (
+            <Row key={label} title={label} hint="Fixed">
+              <span className="keys">
+                {keys.map((k) => (
+                  <Kbd key={k}>{k}</Kbd>
+                ))}
+              </span>
+            </Row>
+          ))}
+        </Group>
+      ))}
+      <div className="s-footer">
+        <Button variant="ghost" disabled={!Object.keys(overrides).length} onClick={resetShortcuts}>
+          Reset to defaults
+        </Button>
+      </div>
     </>
   );
 }
 
+const activityIcons = {
+  done: [CircleCheck, 'success'],
+  approval: [ShieldQuestion, 'warning'],
+  error: [TriangleAlert, 'danger'],
+  routine: [Clock3, 'neutral'],
+} as const;
+const dayFormat = new Intl.DateTimeFormat(undefined, {
+  weekday: 'long',
+  month: 'short',
+  day: 'numeric',
+});
+function dayLabel(at: number) {
+  const day = new Date(at).toDateString();
+  if (day === new Date().toDateString()) return 'Today';
+  if (day === new Date(Date.now() - 864e5).toDateString()) return 'Yesterday';
+  return dayFormat.format(at);
+}
+
 function ActivitySection() {
   const activity = useActivity((state) => state.items);
+  // Newest first. Group by day; consecutive identical events collapse into one row with a count.
+  const days: { label: string; rows: ((typeof activity)[number] & { count: number })[] }[] = [];
+  for (const item of activity) {
+    const label = dayLabel(item.at);
+    if (days.at(-1)?.label !== label) days.push({ label, rows: [] });
+    const rows = days.at(-1)!.rows;
+    const last = rows.at(-1);
+    if (last && last.title === item.title && last.kind === item.kind) last.count += 1;
+    else rows.push({ ...item, count: 1 });
+  }
+  const open = (id: string) => {
+    useBridge.setState({ settings: false });
+    void useBridge.getState().openSession(id, 'history');
+  };
   return (
     <>
       <h2>Activity</h2>
       <p className="s-lead">
         Recent events from this connection. Approval requests remain in their conversations.
       </p>
-      <Group title="Recent events">
-        {activity.map((item) => (
-          <Row key={item.id} title={item.title}>
-            <time>{new Date(item.at).toLocaleTimeString()}</time>
-          </Row>
-        ))}
-        {!activity.length && <p className="s-row s-empty">No recent events.</p>}
-      </Group>
+      {days.map((day) => (
+        <Group key={day.label} title={day.label}>
+          {day.rows.map((item) => {
+            const [Icon, tone] = activityIcons[item.kind ?? 'done'];
+            return (
+              <div className="s-row activity-row" key={item.id}>
+                <Icon size={16} className={`activity-icon tone-${tone}`} aria-hidden="true" />
+                <div className="s-row-copy">
+                  <span>
+                    {item.title}
+                    {item.count > 1 && <em className="activity-count"> ×{item.count}</em>}
+                  </span>
+                </div>
+                <div className="s-row-control">
+                  <time dateTime={new Date(item.at).toISOString()}>
+                    {new Date(item.at).toLocaleTimeString([], {
+                      hour: 'numeric',
+                      minute: '2-digit',
+                    })}
+                  </time>
+                  {item.sessionId && (
+                    <Button variant="ghost" onClick={() => open(item.sessionId!)}>
+                      Open
+                    </Button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </Group>
+      ))}
+      {!activity.length && (
+        <Group title="Recent events">
+          <p className="s-row s-empty">No recent events.</p>
+        </Group>
+      )}
     </>
   );
 }
@@ -580,9 +727,6 @@ export function Settings() {
               <ChevronLeft size={20} aria-hidden="true" />
               Settings
             </button>
-            <IconButton label="Close settings" onClick={close}>
-              <X size={18} />
-            </IconButton>
           </header>
           <div className="settings-content" key={tab}>
             {tab === 'connections' ? (

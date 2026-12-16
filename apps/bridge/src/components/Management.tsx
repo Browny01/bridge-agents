@@ -14,6 +14,7 @@ import {
 import { Badge, Button } from '@bridge/ui';
 import { Group, RowMenu } from './settings-ui';
 import { Picker } from './ModelPicker';
+import { Diagnostics } from './Diagnostics';
 import { WorkspaceDialog } from './WorkspaceDialog';
 import { McpEditor } from './McpEditor';
 import { RoutineEditor } from './RoutineEditor';
@@ -746,33 +747,15 @@ export function Management({
           </Group>
         ))}
       {section === 'logs' && (
-        <>
-          <Group
-            title="Host log"
-            description="Recent host diagnostics. Credentials are redacted before display."
-          >
-            <pre className="diagnostic-log">
-              {(Array.isArray(data.lines)
-                ? data.lines.map(String).join('\n')
-                : String(data.content ?? 'No log entries.')
-              ).replace(
-                /(bearer\s+|(?:api[_-]?key|token|password|secret)\s*[=:]\s*)[^\s,;]+/gi,
-                '$1[redacted]',
-              )}
-            </pre>
-          </Group>
-          <Group title="Connection">
-            <div className="s-row">
-              <div className="s-row-copy">
-                <span>Connection state</span>
-                <small>Host logs can include prompts and file paths; review before sharing.</small>
-              </div>
-              <div className="s-row-control">
-                <Badge>{useBridge.getState().status}</Badge>
-              </div>
-            </div>
-          </Group>
-        </>
+        <Diagnostics
+          text={(Array.isArray(data.lines)
+            ? data.lines.map(String).join('\n')
+            : String(data.content ?? 'No log entries.')
+          ).replace(
+            /(bearer\s+|(?:api[_-]?key|token|password|secret)\s*[=:]\s*)[^\s,;]+/gi,
+            '$1[redacted]',
+          )}
+        />
       )}
     </section>
   );

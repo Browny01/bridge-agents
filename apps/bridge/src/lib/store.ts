@@ -542,14 +542,19 @@ export const useBridge = create<BridgeState>((set, get) => ({
           focused: windowFocused(),
         });
         if (alert) showSystemAlert(alert);
+        const kind =
+          ({ 'message.complete': 'done', 'approval.request': 'approval', error: 'error' } as const)[
+            event.type as 'error'
+          ] ?? 'routine';
         useActivity.getState().push(
           label +
             ({
               'message.complete': ' finished a response',
               'approval.request': ' needs approval',
               error: ' reported an error',
-            }[event.type] ?? ' routine activity'),
+            }[event.type] ?? ' ran a routine'),
           event.sessionId,
+          kind,
         );
       }
       if (event.sessionId && resuming.has(event.sessionId))

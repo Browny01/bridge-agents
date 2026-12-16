@@ -53,7 +53,7 @@ test('Bridge restores a Native file checkpoint from the tool result', async ({ p
   const native = await connectNative(page, { 'checkpoints.restore': () => ({ ok: true }) });
   await openSettings(page, 'Appearance');
   await page.getByLabel('Show tool activity in chats').check();
-  await page.getByRole('button', { name: 'Close settings' }).click();
+  await page.getByRole('button', { name: 'Back to app' }).click();
 
   native.event('assistant.message', {
     text: 'Making a fixture edit.',
@@ -172,7 +172,7 @@ test('system notifications default off, respect denial, and send only generic te
   await page.evaluate(() => Object.defineProperty(document, 'hasFocus', { value: () => false }));
   await openSettings(page, 'Appearance');
   await expect(toggle).toBeChecked();
-  await page.getByRole('button', { name: 'Close settings' }).click();
+  await page.getByRole('button', { name: 'Back to app' }).click();
   native.finish('Private fixture reply after opting in.');
   await expect
     .poll(() => native.ipc.filter((r) => r.command === 'system_notification').at(-1)?.options)
