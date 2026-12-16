@@ -951,7 +951,8 @@ test('sidebar formatting and focused routine/MCP editors', async ({ page }, info
   await expect(routine).not.toBeVisible();
   await expect(page.locator('.task-row')).toContainText('Daily notes');
   await settingsSection(page, 'MCP servers');
-  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByRole('button', { name: 'More actions for notes' }).click();
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
   const editor = page.getByRole('dialog', { name: 'Edit notes' });
   await editor.getByLabel('New API key or bearer token').fill('test-key');
   await editor.getByRole('button', { name: 'Save credential' }).click();

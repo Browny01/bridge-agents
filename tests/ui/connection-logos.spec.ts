@@ -29,6 +29,7 @@ async function expectMark(tile: Locator, logo: string) {
 test('every agent platform row shows its official logo or a neutral fallback', async ({ page }) => {
   await connectNative(page);
   await openSettings(page, 'Connections');
+  await page.getByRole('button', { name: 'Add connection' }).click();
   const group = page.getByRole('region', { name: 'Settings page' });
   const rows = group.locator('.platform-row');
   await expect(rows).toHaveCount(platforms.length);
@@ -52,6 +53,7 @@ test('one-colour marks follow the text colour, so they stay visible in dark mode
 }) => {
   await connectNative(page);
   await openSettings(page, 'Connections');
+  await page.getByRole('button', { name: 'Add connection' }).click();
   const ollama = page.locator('.platform-row [data-logo="ollama"] .platform-mark');
   for (const theme of ['light', 'dark'] as const) {
     await page.evaluate((t) => (document.documentElement.dataset.theme = t), theme);
@@ -102,7 +104,7 @@ test('saved connections show a platform logo and name only when the platform is 
   for (const [name, [logo, label]] of Object.entries(expected)) {
     const row = rows.filter({ has: page.getByText(name, { exact: true }) });
     await expectMark(row.locator('.s-row-icon'), logo);
-    await expect(row.locator('.s-row-copy small')).toHaveText(new RegExp(`^${label} · `));
+    await expect(row.locator('.s-row-copy small')).toHaveText(new RegExp(`^${label}( · |$)`));
   }
   // The local Bridge Native connection keeps its name too.
   await expect(rows.filter({ hasText: 'This computer' }).locator('.s-row-copy small')).toHaveText(
