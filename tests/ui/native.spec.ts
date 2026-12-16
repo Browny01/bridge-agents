@@ -55,8 +55,8 @@ test('development builds explain manual setup', async ({ page }) => {
 test('remote setup keeps the host address and pairing token fields', async ({ page }) => {
   await page.goto('/');
   await page.locator('.welcome').getByRole('button', { name: 'Connect your first agent' }).click();
-  await page.getByRole('button', { name: 'Add Bridge Native' }).click();
+  await page.getByRole('button', { name: 'Connect to Bridge Native on another device' }).click();
   const form = page.locator('form.connection-form');
-  await expect(form.getByText(/standalone host/)).toBeVisible();
+  await expect(form.getByText(/On the other device/)).toBeVisible();
   await expect(form.getByLabel('Pairing token')).toBeVisible();
 });

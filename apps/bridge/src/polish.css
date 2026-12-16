@@ -2162,6 +2162,41 @@ kbd {
   background: var(--line);
 }
 
+/* ---- pinned bots: centred, grows outward, 3 per row ---- */
+.pinned-bots {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.6rem;
+  margin: 0.8rem 0 1.2rem;
+}
+.pinned-tile {
+  flex: 0 0 calc((100% - 1.2rem) / 3);
+  max-width: calc((100% - 1.2rem) / 3);
+}
+.pinned-bots .pin-bot {
+  position: absolute;
+  top: 0.15rem;
+  right: 0.15rem;
+  bottom: auto;
+  opacity: 0;
+  transform: scale(0.8);
+  transition:
+    opacity 0.15s,
+    transform 0.2s var(--ease-spring);
+}
+.pinned-tile:hover .pin-bot,
+.pinned-tile:focus-within .pin-bot {
+  opacity: 1;
+  transform: none;
+}
+@media (hover: none) {
+  .pinned-bots .pin-bot {
+    opacity: 0.55;
+    transform: none;
+  }
+}
+
 /* ---- row actions (move to folder / pin) ---- */
 .bot-row-wrap > .row-actions {
   position: absolute;
@@ -4194,8 +4229,28 @@ kbd {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.bot-pinned .bot-section-label {
-  margin-top: 0.2rem;
+.bot-platform {
+  display: inline-grid;
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  color: var(--muted);
+}
+.bot-platform > .platform-mark,
+.bot-platform > .bridge-native-icon {
+  width: 100%;
+  height: 100%;
+  border-radius: 0.25rem;
+  object-fit: contain;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+}
+.bot-platform > span.platform-mark {
+  background-color: currentColor;
 }
 
 /* Right panel: collapsed instructions preview, no native resize grips, model advanced block. */

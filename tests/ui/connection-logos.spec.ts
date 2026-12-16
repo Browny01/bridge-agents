@@ -29,7 +29,6 @@ async function expectMark(tile: Locator, logo: string) {
 test('every agent platform row shows its official logo or a neutral fallback', async ({ page }) => {
   await connectNative(page);
   await openSettings(page, 'Connections');
-  await page.getByRole('button', { name: 'Add connection' }).click();
   const group = page.getByRole('region', { name: 'Settings page' });
   const rows = group.locator('.platform-row');
   await expect(rows).toHaveCount(platforms.length);
@@ -41,11 +40,9 @@ test('every agent platform row shows its official logo or a neutral fallback', a
   // The combined ACP row shows Claude Code, Codex, Gemini CLI and goose together.
   await expect(rows.last().locator('.platform-mark')).toHaveCount(4);
 
-  // Saved connections and the local Hermes row reuse the same tiles.
+  // Saved connections reuse the same tiles.
   const saved = group.locator('.connection-row').first();
   await expectMark(saved.locator('.s-row-icon'), 'bridge-native');
-  const hermes = group.locator('.s-row', { hasText: 'Local Hermes' });
-  await expectMark(hermes.locator('.s-row-icon'), 'hermes');
 });
 
 test('one-colour marks follow the text colour, so they stay visible in dark mode', async ({
@@ -53,7 +50,6 @@ test('one-colour marks follow the text colour, so they stay visible in dark mode
 }) => {
   await connectNative(page);
   await openSettings(page, 'Connections');
-  await page.getByRole('button', { name: 'Add connection' }).click();
   const ollama = page.locator('.platform-row [data-logo="ollama"] .platform-mark');
   for (const theme of ['light', 'dark'] as const) {
     await page.evaluate((t) => (document.documentElement.dataset.theme = t), theme);

@@ -748,7 +748,7 @@ test('pins bots and filters slash commands only at the start of a message', asyn
   if (info.project.name === 'mobile')
     await page.getByRole('button', { name: 'Show agents' }).click();
   await page.getByRole('button', { name: 'Pin Research', exact: true }).click();
-  await expect(page.locator('.bot-pinned .bot-row').first()).toContainText('Research');
+  await expect(page.locator('.pinned-tile').first()).toContainText('Research');
   await expect(page.getByRole('button', { name: 'Unpin Research' })).toBeAttached();
 });
 
@@ -1116,16 +1116,19 @@ test('image expansion preserves transcript position and secure input stays out o
   );
 });
 
-test('folders group agents, persist, collapse, and pinned bots get their own section', async ({
+test('folders group agents, persist, collapse, and pinned bots stay centred', async ({
   page,
 }, info) => {
   await page.goto('/');
   await bots(page);
   if (info.project.name === 'mobile')
     await page.getByRole('button', { name: 'Show agents' }).click();
-  // pinned agents are normal rows under a "Pinned" heading
+  // pinned tiles stay centred as more are pinned
   await page.getByRole('button', { name: 'Pin Research', exact: true }).click();
-  await expect(page.getByRole('region', { name: 'Pinned' })).toContainText('Research');
+  const tile = page.locator('.pinned-tile').first();
+  const sidebar = page.locator('.bot-list');
+  const [t, s] = await Promise.all([tile.boundingBox(), sidebar.boundingBox()]);
+  expect(Math.abs(t!.x + t!.width / 2 - (s!.x + s!.width / 2))).toBeLessThan(s!.width * 0.2);
   // create a folder from the + menu, name it, and file an agent into it
   await page.getByRole('button', { name: 'Add agent or group' }).click();
   await page.getByRole('menuitem', { name: 'New folder', exact: true }).click();

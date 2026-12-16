@@ -25,6 +25,7 @@ import {
 import { Button, IconButton, SegmentedTabs } from '@bridge/ui';
 import { useBridge } from './lib/store';
 import { BotAvatar, BridgeMark } from './components/Brand';
+import { logoPlatform } from './components/platformLogos';
 const Plugins = lazy(() => import('./components/Plugins').then((m) => ({ default: m.Plugins })));
 import { BotList } from './components/BotList';
 import { keepSettingsFocus } from './lib/settingsFocus';
@@ -74,6 +75,10 @@ export default function App() {
   ];
   const pinKey = (bot: (typeof sidebarBots)[number]) => `${bot.gatewayId}:${bot.id}`;
   const gatewayName = (id?: string) => s.connections.find((c) => c.id === id)?.name;
+  const gatewayPlatform = (id?: string) => {
+    const c = s.connections.find((c) => c.id === id);
+    return c && logoPlatform(c);
+  };
   const isSelected = (bot: (typeof sidebarBots)[number]) =>
     s.connectionId === bot.gatewayId && s.profile === bot.id;
   const togglePin = (bot: (typeof sidebarBots)[number]) => {
@@ -381,6 +386,7 @@ export default function App() {
                   isSelected={isSelected}
                   statusOf={(bot) => (isSelected(bot) ? openChatStatus : undefined)}
                   gatewayName={gatewayName}
+                  gatewayPlatform={gatewayPlatform}
                   togglePin={togglePin}
                   select={(bot) => void selectBot(bot.id, bot.gatewayId)}
                   onAdd={() => setAdding(true)}

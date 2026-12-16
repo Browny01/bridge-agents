@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { AgentProfile } from '@bridge/core';
 import { BotAvatar } from './Brand';
+import { PlatformMark } from './ProviderLogo';
 import { SidebarPreview } from './SidebarPreview';
 import { useFolders, type Folder } from '../lib/folders';
 
@@ -32,13 +33,15 @@ type Props = {
   /** Live state for a row; Bridge only tracks it for the open agent. */
   statusOf?: (bot: SidebarBot) => 'running' | 'error' | undefined;
   gatewayName: (id?: string) => string | undefined;
+  /** The platform id whose logo marks agents from this connection. */
+  gatewayPlatform: (id?: string) => string | undefined;
   togglePin: (bot: SidebarBot) => void;
   select: (bot: SidebarBot) => void;
   onAdd: () => void;
 };
 
 export function BotList(props: Props) {
-  const { bots, pins, search } = props;
+  const { bots, pins, search, togglePin, select, isSelected } = props;
   const { folders, assign, moveBot } = useFolders();
   const [over, setOver] = useState<string>();
   const q = search.toLowerCase();
@@ -76,10 +79,30 @@ export function BotList(props: Props) {
   return (
     <>
       {pinned.length > 0 && (
-        <section className="bot-pinned" aria-label="Pinned">
-          <h4 className="bot-section-label">Pinned</h4>
-          {pinned.map(row)}
-        </section>
+        <div className="pinned-bots">
+          {pinned.map((p) => (
+            <div className="pinned-tile" key={keyOf(p)}>
+              <button
+                className="pinned-select"
+                aria-label={p.name}
+                title={props.gatewayName(p.gatewayId)}
+                aria-current={isSelected(p) ? 'true' : undefined}
+                onClick={() => select(p)}
+              >
+                <BotAvatar id={p.id} appearance={p.appearance} />
+                <span>{p.name}</span>
+              </button>
+              <button
+                className="pin-bot"
+                aria-label={`Unpin ${p.name}`}
+                aria-pressed="true"
+                onClick={() => togglePin(p)}
+              >
+                <PinOff size={13} />
+              </button>
+            </div>
+          ))}
+        </div>
       )}
       {folders.map((f) => {
         const items = inFolder(f);
@@ -106,9 +129,7 @@ export function BotList(props: Props) {
         );
       })}
       <div className="bot-loose" onDrop={drop(undefined)} {...dragProps('loose')}>
-        {(folders.length > 0 || pinned.length > 0) && loose.length > 0 && (
-          <h4 className="bot-section-label">Bots</h4>
-        )}
+        {folders.length > 0 && loose.length > 0 && <h4 className="bot-section-label">Bots</h4>}
         {loose.map(row)}
       </div>
       {!bots.length && (
@@ -207,6 +228,7 @@ function BotRow({
   isSelected,
   statusOf,
   gatewayName,
+  gatewayPlatform,
   togglePin,
   select,
 }: Props & { bot: SidebarBot; folders: Folder[]; assigned?: string }) {
@@ -244,9 +266,10 @@ function BotRow({
           {(showGateway || showPreviews) && (
             <span className="bot-preview">
               {showGateway && (
-                <small className="bot-chip" title={gatewayName(p.gatewayId)}>
-                  {gatewayName(p.gatewayId)}
-                </small>
+                <PlatformMark
+                  platform={gatewayPlatform(p.gatewayId)}
+                  label={gatewayName(p.gatewayId)}
+                />
               )}
               {showPreviews && (
                 <span className="bot-snippet">

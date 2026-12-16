@@ -63,6 +63,7 @@ impl Default for Manager {
                 .ok()
                 .map(|p| p.with_file_name("bridge-runtime"))
                 .filter(|p| p.is_file())
+                .or_else(dev_native)
         } else {
             None
         };
@@ -72,6 +73,19 @@ impl Default for Manager {
             state: Mutex::default(),
         }
     }
+}
+
+/// `tauri dev` has no bundled sidecar: use the `native/` build in this checkout instead
+/// (`cargo build` in `native/`). Release builds never look here.
+fn dev_native() -> Option<PathBuf> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../native/target");
+    ["debug", "release"]
+        .iter()
+        .map(|profile| target.join(profile).join("bridge"))
+        .find(|p| p.is_file())
 }
 
 #[tauri::command]

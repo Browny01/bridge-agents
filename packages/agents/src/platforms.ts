@@ -38,7 +38,7 @@ export const platforms: Platform[] = [
     auth: 'required',
     authLabel: 'Pairing token',
     setup: [
-      'For a standalone host, run bridge serve on the computer that should host your agents.',
+      'On the other device, start Bridge Native (bridge serve) so it can host your agents.',
       'Run bridge token there and paste the token here.',
       'For another computer, put it behind HTTPS (for example Tailscale Serve) and use that address.',
     ],
@@ -47,7 +47,7 @@ export const platforms: Platform[] = [
     id: 'hermes',
     name: 'Hermes Agent',
     provider: 'hermes',
-    status: 'native',
+    status: 'compatible',
     tagline: 'Nous Research’s personal agent: memory, skills, routines, computer use.',
     auth: 'required',
     authLabel: 'Gateway session token',

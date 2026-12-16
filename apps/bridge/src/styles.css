@@ -2970,6 +2970,51 @@ svg.lucide[width='64'] {
   overflow-anchor: none;
   scroll-behavior: auto;
 }
+.pinned-bots {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.6rem;
+  margin: 0.8rem 0 1.2rem;
+}
+.pinned-bots:empty {
+  display: none;
+}
+.pinned-tile {
+  position: relative;
+  min-width: 0;
+}
+.pinned-select {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.7rem;
+  width: 100%;
+  border-radius: 1rem;
+  padding: 0.7rem 0.15rem;
+}
+.pinned-select:hover,
+.pinned-select[aria-current='true'] {
+  background: var(--hover);
+}
+.pinned-select .bot-avatar {
+  width: 4rem;
+  height: 4rem;
+}
+.pinned-select span {
+  font-size: 0.88rem;
+  line-height: 1.3;
+  text-align: center;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.pinned-tile .pin-bot {
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: auto;
+  background: var(--panel);
+  border-radius: 50%;
+}
 .file-card {
   width: min(29rem, 100%);
   padding: 0.85rem 1rem;

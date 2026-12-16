@@ -729,6 +729,9 @@ export function Settings() {
               <ChevronLeft size={20} aria-hidden="true" />
               Settings
             </button>
+            {(agentScopedSections.includes(tab) || (tab === 'usage' && !usageClient)) && (
+              <AgentScopeSwitcher />
+            )}
             <button
               type="button"
               className="settings-close-phone"
@@ -739,9 +742,6 @@ export function Settings() {
             </button>
           </header>
           <div className="settings-content" key={tab}>
-            {(agentScopedSections.includes(tab) || (tab === 'usage' && !usageClient)) && (
-              <AgentScopeSwitcher />
-            )}
             {tab === 'connections' ? (
               <Connections />
             ) : tab === 'providers' ? (

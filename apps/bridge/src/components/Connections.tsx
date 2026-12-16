@@ -1,14 +1,5 @@
 import { Fragment, useState, type FormEvent, type ReactNode } from 'react';
-import {
-  Bot,
-  Cloud,
-  ExternalLink,
-  Laptop,
-  Plus,
-  Radio,
-  ShieldCheck,
-  type LucideIcon,
-} from 'lucide-react';
+import { Bot, Cloud, ExternalLink, Radio, ShieldCheck, type LucideIcon } from 'lucide-react';
 import { Badge, Button } from '@bridge/ui';
 import { validateEndpoint, type ConnectionConfig } from '@bridge/core';
 import {
@@ -102,6 +93,7 @@ function ConnectionRow({
   note,
   primary,
   menu,
+  nested,
 }: {
   icon: ReactNode;
   name: string;
@@ -111,10 +103,16 @@ function ConnectionRow({
   note?: ReactNode;
   primary?: { label: string; aria: string; disabled?: boolean; run: () => void };
   menu: { label: string; onSelect: () => void; danger?: boolean }[];
+  /** A saved connection shown under its platform. */
+  nested?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
   return (
-    <div className="s-row connection-row" data-live={state === 'connected'}>
+    <div
+      className="s-row connection-row"
+      data-live={state === 'connected'}
+      data-nested={nested || undefined}
+    >
       {icon}
       <div className="s-row-copy">
         <span>{name}</span>
@@ -152,7 +150,6 @@ function ConnectionRow({
 
 export function Connections() {
   const s = useBridge();
-  const [adding, setAdding] = useState(s.status !== 'connected');
   const [platform, setPlatform] = useState<Platform>();
   const [name, setName] = useState('');
   const [address, setAddress] = useState('');
@@ -200,7 +197,6 @@ export function Connections() {
           false,
         );
         setPlatform(undefined);
-        if (useBridge.getState().status === 'connected') setAdding(false);
         return;
       }
       const { url, path } = splitAddress(address);
@@ -222,7 +218,6 @@ export function Connections() {
       );
       setToken('');
       setPlatform(undefined);
-      if (useBridge.getState().status === 'connected') setAdding(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -237,7 +232,6 @@ export function Connections() {
       local: true,
     });
   }
-  const included = s.runtimeStatus && s.runtimeStatus !== 'manual';
   const starting = s.runtimeStatus === 'starting';
   const failed = s.runtimeStatus === 'failed';
   async function localNative() {
@@ -383,9 +377,9 @@ export function Connections() {
             ? s.runtimeError
             : s.runtimeStatus === 'ready'
               ? 'Ready on this computer'
-              : included
-                ? 'Starts when you connect'
-                : 'Run bridge serve on this computer, then connect.'}
+              : s.runtimeStatus === 'manual'
+                ? 'Not bundled with this build. Run bridge serve on this computer, then click Start.'
+                : 'Starts on this computer when you click Start'}
       </small>
       {!savedIds.has('local-native') && (
         <small>
@@ -406,149 +400,131 @@ export function Connections() {
           You’re in the browser preview. Launch the Tauri app to use secure connections.
         </div>
       )}
-      <Group title="Your agents">
-        {s.connections.map((c) => {
-          const live = isLive(c.id);
-          const native = c.id === 'local-native';
-          const state: ConnState = live ? 'connected' : 'disconnected';
+      <Group title="Choose a platform">
+        {platforms.map((p) => {
+          const unavailable = p.desktopOnly && acpUnavailable() ? p.desktopOnly : undefined;
+          const available = !!p.provider && !unavailable;
+          const selected = platform?.id === p.id && !editing;
+          const isNative = p.id === 'bridge-native';
+          const isHermes = p.id === 'hermes';
+          const saved = s.connections.filter((c) => platformFor(c)?.id === p.id);
+          const localLive = isLive('local-native');
           return (
-            <Fragment key={c.id}>
-              <ConnectionRow
-                icon={<RowIcon platform={logoPlatform(c)} fallback={Radio} />}
-                name={c.name}
-                kind={
-                  c.local
-                    ? `${savedConnectionLabel(c)} · ${c.provider === 'native' ? 'This computer' : 'Runs locally'}`
-                    : savedConnectionLabel(c)
-                }
-                address={
-                  c.local ? undefined : c.provider === 'acp' ? c.cwd : c.url + (c.path ?? '')
-                }
-                state={state}
-                note={native && !live ? nativeNote : undefined}
-                primary={
-                  live
-                    ? undefined
-                    : {
-                        label: native && failed ? 'Retry' : 'Connect',
-                        aria: native ? 'Connect local Bridge Native' : `Connect ${c.name}`,
-                        disabled: busy || (native && starting),
-                        run: () => void (native ? localNative() : s.connect(c)),
+            <Fragment key={p.id}>
+              <div className="s-row platform-row" data-selected={selected || undefined}>
+                <RowIcon platform={p.id} fallback={Bot} />
+                <div className="s-row-copy">
+                  <span>{p.name}</span>
+                  <small>{p.tagline}</small>
+                  {isNative && nativeAvailable && !localLive && nativeNote}
+                </div>
+                <div className="s-row-control">
+                  {available && (
+                    <span className="platform-badge" data-status={p.status}>
+                      {p.status === 'native'
+                        ? 'Native'
+                        : p.status === 'compatible'
+                          ? p.provider === 'link'
+                            ? 'Agent Link'
+                            : 'Compatible'
+                          : 'Soon'}
+                    </span>
+                  )}
+                  {/* Start runs the bundled runtime on this computer; phones cannot host it. */}
+                  {isNative && nativeAvailable && (
+                    <Button
+                      className="conn-start"
+                      variant="primary"
+                      aria-label="Start local Bridge Native"
+                      disabled={busy || starting || localLive}
+                      onClick={() => void localNative()}
+                    >
+                      {starting ? 'Starting…' : failed ? 'Retry' : 'Start'}
+                    </Button>
+                  )}
+                  {isHermes && !savedIds.has('local-hermes') && (
+                    <Button
+                      aria-label="Connect local Hermes"
+                      disabled={busy}
+                      onClick={() => void local()}
+                    >
+                      This computer
+                    </Button>
+                  )}
+                  {/* Unavailable platforms say why on the (disabled) button itself. */}
+                  <Button
+                    disabled={!available}
+                    title={p.blocker ?? unavailable}
+                    aria-label={
+                      available
+                        ? isNative
+                          ? 'Connect to Bridge Native on another device'
+                          : `Add ${p.name}`
+                        : unavailable
+                          ? `${p.name} (desktop app only)`
+                          : `${p.name} (coming soon)`
+                    }
+                    aria-expanded={available ? selected : undefined}
+                    onClick={() => pick(p)}
+                  >
+                    {available ? 'Connect' : unavailable ? 'Desktop app only' : 'Coming soon'}
+                  </Button>
+                </div>
+              </div>
+              {selected && form}
+              {saved.map((c) => {
+                const live = isLive(c.id);
+                const native = c.id === 'local-native';
+                return (
+                  <Fragment key={c.id}>
+                    <ConnectionRow
+                      nested
+                      icon={<RowIcon platform={logoPlatform(c)} fallback={Radio} />}
+                      name={c.name}
+                      kind={
+                        c.local
+                          ? `${savedConnectionLabel(c)} · ${c.provider === 'native' ? 'This computer' : 'Runs locally'}`
+                          : savedConnectionLabel(c)
                       }
-                }
-                menu={[
-                  ...(live
-                    ? [{ label: 'Disconnect', onSelect: () => void s.disconnect(c.id) }]
-                    : []),
-                  ...(!c.local ? [{ label: 'Edit', onSelect: () => pick(platformFor(c), c) }] : []),
-                  {
-                    label: 'Remove',
-                    danger: true,
-                    onSelect: () => void s.remove(c.id).catch((e) => setError(String(e))),
-                  },
-                ]}
-              />
-              {editing === c.id && form}
+                      address={
+                        c.local ? undefined : c.provider === 'acp' ? c.cwd : c.url + (c.path ?? '')
+                      }
+                      state={live ? 'connected' : 'disconnected'}
+                      primary={
+                        live
+                          ? undefined
+                          : {
+                              label: native && failed ? 'Retry' : 'Connect',
+                              aria: native ? 'Connect local Bridge Native' : `Connect ${c.name}`,
+                              disabled: busy || (native && starting),
+                              run: () => void (native ? localNative() : s.connect(c)),
+                            }
+                      }
+                      menu={[
+                        ...(live
+                          ? [{ label: 'Disconnect', onSelect: () => void s.disconnect(c.id) }]
+                          : []),
+                        ...(!c.local
+                          ? [{ label: 'Edit', onSelect: () => pick(platformFor(c), c) }]
+                          : []),
+                        {
+                          label: 'Remove',
+                          danger: true,
+                          onSelect: () => void s.remove(c.id).catch((e) => setError(String(e))),
+                        },
+                      ]}
+                    />
+                    {editing === c.id && form}
+                  </Fragment>
+                );
+              })}
             </Fragment>
           );
         })}
-        {!savedIds.has('local-hermes') && (
-          <ConnectionRow
-            icon={<RowIcon platform="hermes" fallback={Laptop} />}
-            name="Local Hermes"
-            kind="Hermes Agent · Runs locally"
-            state="available"
-            primary={{
-              label: 'Connect',
-              aria: 'Connect local Hermes',
-              disabled: busy,
-              run: () => void local(),
-            }}
-            menu={[]}
-          />
-        )}
-        {nativeAvailable && !savedIds.has('local-native') && (
-          <ConnectionRow
-            icon={<RowIcon platform="bridge-native" fallback={Bot} />}
-            name={`Bridge Native${included ? ' — Included with Bridge' : ''}`}
-            kind="Bridge Native · This computer"
-            state="available"
-            note={nativeNote}
-            primary={{
-              label: failed ? 'Retry' : 'Connect',
-              aria: 'Connect local Bridge Native',
-              disabled: busy || starting,
-              run: () => void localNative(),
-            }}
-            menu={[]}
-          />
-        )}
       </Group>
       {s.status === 'connected' && s.provider instanceof AgentLinkProvider && (
         <Group title="Agent Link">
           <AgentLinkSetup provider={s.provider} />
-        </Group>
-      )}
-      <div className="conn-toolbar">
-        <Button
-          aria-expanded={adding || !!platform}
-          onClick={() => {
-            setAdding(!adding);
-            if (adding) pick(undefined);
-          }}
-        >
-          <Plus size={16} aria-hidden="true" />
-          {adding ? 'Hide platforms' : 'Add connection'}
-        </Button>
-      </div>
-      {(adding || (platform && !editing)) && (
-        <Group title="Choose a platform">
-          {platforms.map((p) => {
-            const unavailable = p.desktopOnly && acpUnavailable() ? p.desktopOnly : undefined;
-            const available = !!p.provider && !unavailable;
-            const selected = platform?.id === p.id && !editing;
-            return (
-              <Fragment key={p.id}>
-                <div className="s-row platform-row" data-selected={selected || undefined}>
-                  <RowIcon platform={p.id} fallback={Bot} />
-                  <div className="s-row-copy">
-                    <span>{p.name}</span>
-                    <small>{p.tagline}</small>
-                  </div>
-                  <div className="s-row-control">
-                    {available && (
-                      <span className="platform-badge" data-status={p.status}>
-                        {p.status === 'native'
-                          ? 'Native'
-                          : p.status === 'compatible'
-                            ? p.provider === 'link'
-                              ? 'Agent Link'
-                              : 'Compatible'
-                            : 'Soon'}
-                      </span>
-                    )}
-                    {/* Unavailable platforms say why on the (disabled) button itself. */}
-                    <Button
-                      disabled={!available}
-                      title={p.blocker ?? unavailable}
-                      aria-label={
-                        available
-                          ? `Add ${p.name}`
-                          : unavailable
-                            ? `${p.name} (desktop app only)`
-                            : `${p.name} (coming soon)`
-                      }
-                      aria-expanded={available ? selected : undefined}
-                      onClick={() => pick(p)}
-                    >
-                      {available ? 'Connect' : unavailable ? 'Desktop app only' : 'Coming soon'}
-                    </Button>
-                  </div>
-                </div>
-                {selected && form}
-              </Fragment>
-            );
-          })}
         </Group>
       )}
       {!platform && (error || s.error) && (
