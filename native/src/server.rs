@@ -289,7 +289,11 @@ async fn connection(
             {
                 if matches!(
                     method.as_str(),
-                    "providers.install" | "providers.probe" | "providers.test"
+                    "providers.install"
+                        | "providers.probe"
+                        | "providers.test"
+                        | "providers.models"
+                        | "providers.usage"
                 ) {
                     while provider_jobs.try_join_next().is_some() {}
                     if provider_jobs.len() < 8 {
@@ -1000,7 +1004,8 @@ async fn handle(engine: &Arc<Engine>, method: &str, p: &Value) -> Result<Value> 
             "journal": j.id()?,
             "providerManagement":true,
             "defaultModel":engine.default_model()?,
-            "providers": engine.config.providers.iter().map(|p|crate::providers::describe(&engine.config,p)).collect::<Vec<_>>(),
+            // Enabled CLIs count as connected, so every model picker can offer them.
+            "providers": crate::providers::catalog(engine)?,
             "memoryHistory": engine.memory.history_available,
             "sandbox": crate::sandbox::support(),
             "desktop": crate::desktop::support(),

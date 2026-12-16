@@ -1,67 +1,116 @@
-.settings-content .provider-fields {
+/* Settings → Providers: one card per provider inside the settings group. */
+.settings-content .provider-card {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
-  gap: 12px;
-  padding: 16px;
+  text-align: left;
+  gap: var(--space-3);
   min-width: 0;
   margin: 0;
+  padding: var(--row-pad-y) var(--row-pad-x);
   border: 0;
   overflow-wrap: anywhere;
 }
-.settings-content .provider-fields + .provider-fields {
-  border-top: 1px solid var(--border);
+.provider-head,
+.provider-current {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
 }
-.provider-fields > :not(label) {
-  grid-column: 1 / -1;
+.provider-title,
+.provider-current > div {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
 }
-.provider-fields label {
+.provider-title strong,
+.provider-current strong {
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+}
+.provider-card small,
+.provider-note {
+  color: var(--settings-row-desc);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+}
+.provider-note {
+  margin: 0;
+}
+.provider-pickers,
+.provider-model {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  align-items: end;
+  gap: var(--space-3);
+}
+.provider-model .provider-refresh {
+  justify-self: start;
+}
+.provider-key {
   display: grid;
   gap: 6px;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
 }
-.provider-fields :is(input, select) {
+.provider-key input {
   width: 100%;
   min-width: 0;
 }
-.provider-fields :is(code, pre) {
-  font-size: 12px;
+.provider-status {
+  display: grid;
+  gap: var(--space-1-5);
+  padding: var(--space-2-5) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+}
+.provider-card :is(code, pre) {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
   white-space: pre-wrap;
   max-height: 12rem;
   overflow: auto;
 }
-.provider-fields small {
-  color: var(--muted);
-  line-height: 1.5;
-}
-.provider-fields [role='alert'] {
-  color: var(--danger);
+.provider-card [role='alert'] {
+  color: var(--color-danger);
 }
 .provider-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2);
   align-items: center;
+  justify-content: flex-end;
 }
-.provider-actions > :is(small, strong):first-child {
+.provider-actions > small:first-child {
   margin-right: auto;
 }
 .provider-warning {
   display: grid;
-  gap: 8px;
-  padding: 12px;
-  border: 1px solid var(--danger);
-  border-radius: 8px;
-  font-size: 13px;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--color-danger);
+  border-radius: var(--radius-md);
+  background: var(--color-danger-soft);
+  font-size: var(--text-sm);
 }
 .provider-warning p {
   margin: 0;
 }
 .provider-warning label {
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
   align-items: center;
 }
 .provider-warning input[type='checkbox'] {
   width: auto;
+}
+.settings-content .provider-warning label {
+  flex-direction: row;
+  justify-content: flex-start;
+  text-align: left;
+  color: var(--color-text);
+}
+.provider-warning p {
+  color: var(--color-text);
 }

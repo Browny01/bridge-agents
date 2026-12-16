@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::{fs, io::ErrorKind, path::Path};
 
 pub mod cli;
+pub mod usage;
 /// The folder under the runtime home that holds CLI providers' per-step scratch directories.
 pub const CLI_SCRATCH: &str = "cli";
 struct Api {
@@ -237,22 +238,19 @@ pub fn describe(c: &Config, p: &ProviderConfig) -> Value {
     json!({"id":p.id,"name":a.map(|a|a.label).unwrap_or(&p.id),"kind":format!("{:?}",p.kind).to_lowercase(),"managed":a.is_some(),"connected":connected,"source":source,"models":p.models.iter().map(|m|&m.id).collect::<Vec<_>>()})
 }
 
-async fn test(a: &Api, key: &str) -> Result<Value> {
-    let suffix = match a.id {
-        "anthropic" => "/v1/models",
-        "openrouter" => "/key",
-        _ => "/models",
-    };
+/// GET `suffix` on a built-in API with the given key (OpenRouter's model list needs none).
+async fn get(a: &Api, suffix: &str, key: Option<&str>) -> Result<Value> {
     let req = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(15))
         .build()?
         .get(format!("{}{suffix}", a.base));
-    let req = if a.id == "anthropic" {
-        req.header("anthropic-version", "2023-06-01")
-            .header("x-api-key", key)
-    } else {
-        req.bearer_auth(key)
+    let req = match key {
+        Some(key) if a.id == "anthropic" => req
+            .header("anthropic-version", "2023-06-01")
+            .header("x-api-key", key),
+        Some(key) => req.bearer_auth(key),
+        None => req,
     };
     let res = req
         .send()
@@ -260,13 +258,23 @@ async fn test(a: &Api, key: &str) -> Result<Value> {
         .map_err(|_| anyhow::anyhow!("Unable to contact provider"))?;
     let status = res.status();
     if !status.is_success() {
-        let body = redact_with(&res.text().await.unwrap_or_default(), &[key.to_string()]);
+        let secrets: Vec<String> = key.into_iter().map(String::from).collect();
+        let body = redact_with(&res.text().await.unwrap_or_default(), &secrets);
         bail!(
             "Credential check failed ({status}){}{body}",
             if body.is_empty() { "" } else { ": " }
         );
     }
-    let data: Value = res.json().await.context("Invalid provider response")?;
+    res.json().await.context("Invalid provider response")
+}
+
+async fn test(a: &Api, key: &str) -> Result<Value> {
+    let suffix = match a.id {
+        "anthropic" => "/v1/models",
+        "openrouter" => "/key",
+        _ => "/models",
+    };
+    let data = get(a, suffix, Some(key)).await?;
     ensure!(
         data["data"].is_array() || (a.id == "openrouter" && data["data"].is_object()),
         "Unexpected provider response"
@@ -282,23 +290,118 @@ async fn test(a: &Api, key: &str) -> Result<Value> {
     Ok(json!({"models":ids}))
 }
 
+/// Chat model ids from a provider's model list: newest first where the list carries a
+/// creation time, without embedding, speech, image and moderation models.
+pub fn chat_models(provider: &str, data: &Value) -> Vec<String> {
+    const SKIP: &[&str] = &[
+        "embed",
+        "whisper",
+        "tts",
+        "dall-e",
+        "moderation",
+        "transcribe",
+        "audio",
+        "realtime",
+        "image",
+        "imagine",
+        "sora",
+        "davinci",
+        "babbage",
+    ];
+    let mut rows: Vec<(&str, i64)> = data["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| Some((m["id"].as_str()?, m["created"].as_i64().unwrap_or(0))))
+        .filter(|(id, _)| {
+            !id.is_empty()
+                && id.len() <= 160
+                && !id.contains(char::is_whitespace)
+                && (provider == "openrouter" || !SKIP.iter().any(|s| id.contains(s)))
+        })
+        .collect();
+    // OpenRouter and Anthropic already list newest first; OpenAI and xAI do not.
+    if matches!(provider, "openai" | "xai") {
+        rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    }
+    rows.into_iter()
+        .map(|(id, _)| id.to_string())
+        .take(1000)
+        .collect()
+}
+
+/// Saves the model list a provider just reported, for every model picker (also remote ones,
+/// which see it through `runtime.describe`).
+pub fn remember_models(engine: &crate::engine::Engine, id: &str, ids: &[String]) -> Result<()> {
+    engine.journal.set_preference(
+        &format!("provider.{id}.models"),
+        &serde_json::to_string(ids)?,
+    )
+}
+
+/// A provider's models: Bridge's suggestions first, then what the provider last reported.
+pub fn models_for(engine: &crate::engine::Engine, p: &ProviderConfig) -> Result<Vec<String>> {
+    let mut out: Vec<String> = if p.kind == ProviderKind::Cli {
+        cli::describe(p)["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m.as_str().map(String::from))
+            .collect()
+    } else {
+        p.models.iter().map(|m| m.id.clone()).collect()
+    };
+    let live: Vec<String> = engine
+        .journal
+        .preference(&format!("provider.{}.models", p.id))?
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    for id in live {
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    Ok(out)
+}
+
+/// Every provider as model pickers see it: only enabled CLIs count as connected, and each row
+/// lists the models the provider last reported after Bridge's suggestions.
+pub fn catalog(engine: &crate::engine::Engine) -> Result<Vec<Value>> {
+    let c = &engine.config;
+    let mut rows = vec![];
+    for p in &c.providers {
+        let mut row = describe(c, p);
+        if p.kind == ProviderKind::Cli
+            && let (Some(row), Value::Object(extra)) =
+                (row.as_object_mut(), cli::settings(engine, p)?)
+        {
+            row.extend(extra);
+        }
+        row["models"] = json!(models_for(engine, p)?);
+        row["live"] = json!(
+            engine
+                .journal
+                .preference(&format!("provider.{}.models", p.id))?
+                .is_some()
+        );
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
 pub async fn rpc(engine: &crate::engine::Engine, method: &str, args: &Value) -> Result<Value> {
     let c = &engine.config;
     let j = &engine.journal;
     if method == "providers.list" {
-        let mut rows = vec![];
-        for p in &c.providers {
-            let mut row = describe(c, p);
-            row["selected"] = json!(j.preference(&format!("provider.{}", p.id))?);
-            if p.kind == ProviderKind::Cli
-                && let (Some(row), Value::Object(extra)) =
-                    (row.as_object_mut(), cli::settings(engine, p)?)
-            {
-                row.extend(extra);
-            }
-            rows.push(row);
+        let mut rows = catalog(engine)?;
+        for row in &mut rows {
+            let id = row["id"].as_str().unwrap_or_default().to_string();
+            row["selected"] = json!(j.preference(&format!("provider.{id}"))?);
         }
         return Ok(json!({"defaultModel":engine.default_model()?,"providers":rows}));
+    }
+    if method == "providers.usage" {
+        return usage::report(engine).await;
     }
     let id = args["id"].as_str().context("Missing provider")?;
     let p = c
@@ -331,6 +434,23 @@ pub async fn rpc(engine: &crate::engine::Engine, method: &str, args: &Value) -> 
         "Invalid API key"
     );
     match method {
+        "providers.models" => {
+            let saved = credential(&c.home, p)?.0;
+            ensure!(
+                saved.is_some() || a.id == "openrouter",
+                "Add an API key to list {} models",
+                a.label
+            );
+            let suffix = if a.id == "anthropic" {
+                "/v1/models?limit=1000"
+            } else {
+                "/models"
+            };
+            let ids = chat_models(a.id, &get(a, suffix, saved.as_deref()).await?);
+            ensure!(!ids.is_empty(), "{} listed no models", a.label);
+            remember_models(engine, a.id, &ids)?;
+            return Ok(json!({"models": models_for(engine, p)?, "live": true}));
+        }
         "providers.test" => {
             let value = if key.is_empty() {
                 credential(&c.home, p)?.0.context("Enter an API key")?
@@ -366,7 +486,23 @@ pub async fn rpc(engine: &crate::engine::Engine, method: &str, args: &Value) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{redact, redact_with};
+    use super::{chat_models, redact, redact_with};
+    use serde_json::json;
+    #[test]
+    fn model_lists_keep_chat_models_newest_first() {
+        let data = json!({"data":[
+            {"id":"gpt-4.1","created":10},
+            {"id":"text-embedding-3-large","created":30},
+            {"id":"gpt-5.4","created":20},
+            {"id":"whisper-1","created":5},
+            {"id":"gpt-realtime","created":40}
+        ]});
+        assert_eq!(chat_models("openai", &data), ["gpt-5.4", "gpt-4.1"]);
+        // OpenRouter's list is already ordered and only holds text models.
+        let data = json!({"data":[{"id":"z/new"},{"id":"a/old-image"}]});
+        assert_eq!(chat_models("openrouter", &data), ["z/new", "a/old-image"]);
+        assert!(chat_models("xai", &json!({})).is_empty());
+    }
     #[test]
     fn error_bodies_keep_the_reason_but_not_secrets() {
         let body = r#"{"error":{"message":"Model gpt-9 not found","api_key":"abc123secret","hint":"Authorization: Bearer sk-proj-AAAAAAAAAAAAAAAAAAAA"}}"#;

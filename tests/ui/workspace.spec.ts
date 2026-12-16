@@ -774,6 +774,8 @@ test('pages older transcript rows without duplicating existing message IDs', asy
     useBridge.setState({
       provider: {
         ...provider,
+        // A Hermes-style provider whose transcript pages older messages.
+        historyPaging: true,
         management: {
           ...provider.management,
           read: async (section: string) =>

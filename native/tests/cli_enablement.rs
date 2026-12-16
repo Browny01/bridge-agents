@@ -215,3 +215,40 @@ async fn an_experimental_cli_without_a_warning_still_needs_the_click() {
     .unwrap();
     assert_eq!(row(&e, "opencode").await["enabled"], true);
 }
+
+/// Model pickers outside Settings (the agent's sidebar) read `runtime.describe`: enabled CLIs
+/// must be connected there, with the models their provider last reported, and an agent can
+/// keep a CLI model as its own.
+#[tokio::test]
+async fn enabled_clis_are_offered_to_every_model_picker() {
+    let (_d, e) = engine("");
+    let catalog = bridge_native::providers::catalog(&e).unwrap();
+    let find = |rows: &[Value], id: &str| rows.iter().find(|p| p["id"] == id).unwrap().clone();
+    assert_eq!(find(&catalog, "codex")["connected"], true);
+    assert_eq!(find(&catalog, "claude-code")["connected"], false);
+    bridge_native::providers::remember_models(&e, "codex", &["gpt-6.3-astra".into()]).unwrap();
+    let catalog = bridge_native::providers::catalog(&e).unwrap();
+    let models = find(&catalog, "codex")["models"].clone();
+    assert_eq!(models[0], "gpt-6.2-sol");
+    assert!(
+        models
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m == "gpt-6.3-astra")
+    );
+    rpc(&e, "providers.save", &json!({"id":"codex","enabled":false}))
+        .await
+        .unwrap();
+    let catalog = bridge_native::providers::catalog(&e).unwrap();
+    assert_eq!(find(&catalog, "codex")["connected"], false);
+    // Settings → Usage: every provider has limits or says why not, never invented numbers.
+    let usage = rpc(&e, "providers.usage", &json!({})).await.unwrap();
+    let anthropic = find(usage["providers"].as_array().unwrap(), "anthropic");
+    assert!(anthropic["limits"].is_null());
+    assert_eq!(anthropic["note"], "Not reported by provider");
+    let codex = find(usage["providers"].as_array().unwrap(), "codex");
+    assert!(codex["limits"].is_null());
+    assert!(codex["note"].as_str().unwrap().contains("Turn on Codex"));
+    assert_eq!(usage["rows"], json!([]));
+}

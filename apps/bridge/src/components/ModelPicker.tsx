@@ -1,32 +1,50 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ComponentType } from 'react';
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
-import { Check, ChevronDown, Search, Brain, Zap, Cpu, Server } from 'lucide-react';
+import { Check, ChevronDown, Search, Brain, Zap, Cpu, Server, PencilLine } from 'lucide-react';
 import type { ModelCatalog } from '@bridge/core';
 import { useBridge } from '../lib/store';
-function Picker({
+import { ProviderLogo } from './ProviderLogo';
+
+export type PickerOption = {
+  id: string;
+  name: string;
+  /** A second line under the name (shown when it differs from the name). */
+  detail?: string;
+  /** Model provider id whose logo leads the option. */
+  logo?: string;
+  disabled?: boolean;
+};
+
+/** The id of the "Custom…" entry model lists end with. */
+export const CUSTOM = '\u0000custom';
+
+/**
+ * Bridge's standard dropdown for providers, models and model options: a labelled trigger, an
+ * optional search box, provider logos and a check on the current choice.
+ */
+export function Picker({
   label,
   value,
   options,
   onChange,
+  searchable = false,
+  icon: Icon = Cpu,
+  placeholder = 'Agent default',
+  searchPlaceholder = 'Search…',
 }: {
   label: string;
   value: string;
-  options: { id: string; name: string; icon?: string }[];
+  options: PickerOption[];
   onChange: (id: string) => void;
+  searchable?: boolean;
+  icon?: ComponentType<{ size?: number }>;
+  placeholder?: string;
+  searchPlaceholder?: string;
 }) {
   const selectedOption = options.find((o) => o.id === value);
-  const Icon =
-    label === 'Reasoning effort'
-      ? Brain
-      : label === 'Response speed'
-        ? Zap
-        : label === 'Connected provider'
-          ? Server
-          : Cpu;
-  const searchable = ['Available model', 'Connected provider'].includes(label);
   const [query, setQuery] = useState('');
-  const filtered = options.filter((o) =>
-    `${o.name} ${o.id}`.toLowerCase().includes(query.toLowerCase()),
+  const filtered = options.filter(
+    (o) => o.id === CUSTOM || `${o.name} ${o.id}`.toLowerCase().includes(query.toLowerCase()),
   );
   return (
     <label className="picker-field">
@@ -37,10 +55,10 @@ function Picker({
       <Dropdown.Root onOpenChange={() => setQuery('')}>
         <Dropdown.Trigger asChild>
           <button type="button" role="combobox" aria-label={label} className="picker-trigger">
-            {selectedOption?.icon && (
-              <img className="provider-logo" src={selectedOption.icon} alt="" />
+            {selectedOption?.logo !== undefined && (
+              <ProviderLogo id={selectedOption.logo} size="sm" />
             )}
-            <span>{selectedOption?.name || value || 'Agent default'}</span>
+            <span>{selectedOption?.name || value || placeholder}</span>
             <ChevronDown size={17} />
           </button>
         </Dropdown.Trigger>
@@ -51,7 +69,7 @@ function Picker({
                 <Search size={16} />
                 <input
                   aria-label={`Search ${label.toLowerCase()}`}
-                  placeholder={label === 'Available model' ? 'Search models…' : 'Search providers…'}
+                  placeholder={searchPlaceholder}
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   onKeyDown={(e) => e.stopPropagation()}
@@ -59,21 +77,22 @@ function Picker({
               </div>
             )}
             <Dropdown.Label className="picker-menu-label">{label}</Dropdown.Label>
-            {!filtered.length && <p className="picker-empty">No matches. Try another name.</p>}
+            {!filtered.some((o) => o.id !== CUSTOM) && (
+              <p className="picker-empty">No matches. Try another name.</p>
+            )}
             {filtered.map((o) => (
               <Dropdown.Item
                 data-selected={value === o.id}
+                data-custom={o.id === CUSTOM || undefined}
                 key={o.id}
+                disabled={o.disabled}
                 onSelect={() => onChange(o.id)}
               >
-                {o.icon && <img className="provider-logo" src={o.icon} alt="" />}
+                {o.logo !== undefined && <ProviderLogo id={o.logo} size="sm" />}
+                {o.id === CUSTOM && <PencilLine size={15} />}
                 <span>
                   <strong>{o.name}</strong>
-                  {o.id &&
-                    o.id !== o.name &&
-                    ['Available model', 'Connected provider'].includes(label) && (
-                      <small>{o.id}</small>
-                    )}
+                  {o.detail && o.detail !== o.name && <small>{o.detail}</small>}
                 </span>
                 {value === o.id && <Check size={15} />}
               </Dropdown.Item>
@@ -84,18 +103,71 @@ function Picker({
     </label>
   );
 }
-const providerIcon = (id: string) =>
-  /codex|openai|chatgpt/i.test(id)
-    ? 'openai'
-    : /anthropic|claude/i.test(id)
-      ? 'anthropic'
-      : /google|gemini/i.test(id)
-        ? 'google'
-        : /nous/i.test(id)
-          ? 'nous'
-          : /openrouter/i.test(id)
-            ? 'openrouter'
-            : undefined;
+
+/**
+ * A model dropdown for one provider's models, ending with "Custom…" for an id the provider did
+ * not list. Choosing it shows a text field; no other path types a model id.
+ */
+export function ModelChoice({
+  label = 'Available model',
+  value,
+  models,
+  onChange,
+  placeholder = 'Agent default',
+  allowDefault = false,
+}: {
+  label?: string;
+  value: string;
+  models: string[];
+  onChange: (model: string) => void;
+  placeholder?: string;
+  allowDefault?: boolean;
+}) {
+  const listed = !value || models.includes(value);
+  const [custom, setCustom] = useState(!listed);
+  useEffect(() => {
+    if (value && !models.includes(value)) setCustom(true);
+  }, [value, models]);
+  return (
+    <div className="model-choice">
+      <Picker
+        label={label}
+        searchable
+        searchPlaceholder="Search models…"
+        placeholder={placeholder}
+        value={custom ? CUSTOM : value}
+        options={[
+          ...(allowDefault ? [{ id: '', name: 'Agent default' }] : []),
+          ...models.map((id) => ({ id, name: id.split('/').at(-1)!, detail: id })),
+          { id: CUSTOM, name: custom && value ? `Custom: ${value}` : 'Custom…' },
+        ]}
+        onChange={(id) => {
+          if (id === CUSTOM) {
+            setCustom(true);
+            return;
+          }
+          setCustom(false);
+          onChange(id);
+        }}
+      />
+      {custom && (
+        <label className="model-custom">
+          Custom model ID
+          <input
+            value={value}
+            spellCheck={false}
+            autoComplete="off"
+            placeholder="Exactly as the provider names it"
+            onChange={(e) => onChange(e.target.value.trim())}
+          />
+        </label>
+      )}
+    </div>
+  );
+}
+
+const efforts = ['', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+
 export function ModelPicker({
   model,
   provider,
@@ -154,37 +226,46 @@ export function ModelPicker({
         )}
       <Picker
         label="Connected provider"
+        icon={Server}
+        searchable
+        searchPlaceholder="Search providers…"
         value={provider}
         options={[
           { id: '', name: 'Agent default' },
-          ...connected.map((p) => ({
-            id: p.id,
-            name: p.name,
-            icon: providerIcon(p.id) ? `/providers/${providerIcon(p.id)}.png` : undefined,
-          })),
+          ...connected.map((p) => ({ id: p.id, name: p.name, detail: p.id, logo: p.id })),
+          // An agent saved with a provider that is now off keeps showing it, unselectable.
+          ...(provider && catalog && !selected
+            ? [
+                {
+                  id: provider,
+                  name: `${provider} (not connected)`,
+                  logo: provider,
+                  disabled: true,
+                },
+              ]
+            : []),
         ]}
         onChange={(p) => {
-          onChange('', p);
+          onChange(p ? (catalog?.providers.find((x) => x.id === p)?.models[0] ?? '') : '', p);
           onOptionsChange?.('', '');
         }}
       />
-      <Picker
-        label="Available model"
-        value={model}
-        options={[
-          { id: '', name: 'Agent default' },
-          ...(selected?.models ?? []).map((id) => ({ id, name: id.split('/').at(-1)! })),
-        ]}
-        onChange={(m) => {
-          onChange(m, provider);
-          onOptionsChange?.('', '');
-        }}
-      />
+      {provider && (
+        <ModelChoice
+          value={model}
+          models={selected?.models ?? []}
+          onChange={(m) => {
+            onChange(m, provider);
+            onOptionsChange?.('', '');
+          }}
+        />
+      )}
       {cap?.reasoning && onOptionsChange && (
         <Picker
           label="Reasoning effort"
+          icon={Brain}
           value={reasoning}
-          options={['', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].map((id) => ({
+          options={efforts.map((id) => ({
             id,
             name:
               id === 'xhigh'
@@ -201,6 +282,7 @@ export function ModelPicker({
       {cap?.fast && onOptionsChange && (
         <Picker
           label="Response speed"
+          icon={Zap}
           value={serviceTier}
           options={[
             { id: '', name: 'Agent default' },
@@ -211,22 +293,12 @@ export function ModelPicker({
         />
       )}
       <p className="field-hint">
-        Applied to new conversations. Reasoning and speed depend on the model; priority may cost
-        more.
+        {connected.length > 0
+          ? 'Lists every enabled and connected provider. Reasoning and speed depend on the model; priority may cost more.'
+          : 'Connect or enable a provider in Settings → Providers to choose one here.'}
       </p>
       {!catalog && !error && <p>Loading connected models…</p>}
       {error && <p role="alert">{error}</p>}
-      <details>
-        <summary>Custom model ID</summary>
-        <label>
-          Model ID
-          <input value={model} onChange={(e) => onChange(e.target.value, provider)} />
-        </label>
-        <label>
-          Provider
-          <input value={provider} onChange={(e) => onChange(model, e.target.value)} />
-        </label>
-      </details>
     </div>
   );
 }

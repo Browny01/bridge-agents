@@ -293,6 +293,8 @@ export type NativeProviderInfo = {
   source: string;
   connected: boolean;
   models: string[];
+  /** True once the list holds what the provider itself reported (`providers.models`). */
+  live?: boolean;
   selected?: string;
   login?: string;
   install?: string;
@@ -305,6 +307,59 @@ export type NativeProviderInfo = {
   acknowledged?: boolean;
 };
 export type NativeProviderList = { defaultModel: string; providers: NativeProviderInfo[] };
+
+/** A provider's usage window as it reported it (`providers.usage`). */
+export type NativeUsageWindow = {
+  label: string;
+  windowMinutes?: number | null;
+  /** Percent of the window used, or null when the provider gave no share. */
+  usedPercent?: number | null;
+  /** Unix milliseconds. */
+  resetsAt?: number | null;
+  status?: string | null;
+};
+export type NativeProviderLimits = {
+  source: string;
+  /** When the provider reported these numbers (Unix milliseconds). */
+  asOf?: number | null;
+  plan?: string | null;
+  windows: NativeUsageWindow[];
+  credits?: {
+    unit: string;
+    used?: number | null;
+    limit?: number | null;
+    remaining?: number | null;
+    resets?: string | null;
+    unlimited?: boolean;
+  } | null;
+  spend?: { day?: number | null; week?: number | null; month?: number | null } | null;
+};
+/** One day of Bridge's own counted model calls for one provider and model. */
+export type NativeCountedUsage = {
+  day: number;
+  provider: string;
+  model: string;
+  calls: number;
+  input: number;
+  cached: number;
+  output: number;
+  cost: number;
+};
+export type NativeUsageReport = {
+  now: number;
+  days: number;
+  since: number;
+  rows: NativeCountedUsage[];
+  providers: {
+    id: string;
+    name: string;
+    kind: string;
+    connected: boolean;
+    limits: NativeProviderLimits | null;
+    /** Why there are no limits: "Not reported by provider", or what to do first. */
+    note: string | null;
+  }[];
+};
 export type Probe = {
   installed: boolean;
   version?: string;
@@ -495,14 +550,18 @@ export class BridgeNativeProvider implements AgentProvider {
     return this.rpc.call<NativeProviderList>('providers.list');
   }
   manageProvider(
-    action: 'save' | 'remove' | 'test' | 'probe' | 'install' | 'setDefault',
+    action: 'save' | 'remove' | 'test' | 'probe' | 'install' | 'setDefault' | 'models',
     params: Record<string, unknown>,
   ) {
-    return this.rpc.call<Partial<Probe>>(
+    return this.rpc.call<Partial<Probe> & { live?: boolean }>(
       'providers.' + action,
       params,
       action === 'install' ? 150000 : 30000,
     );
+  }
+  /** Limits each provider reports, and the tokens Bridge counted per provider and model. */
+  providerUsage() {
+    return this.rpc.call<NativeUsageReport>('providers.usage', {}, 60000);
   }
   private listeners = new Set<(event: AgentEvent) => void>();
   private lastSeq?: number;

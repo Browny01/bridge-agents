@@ -296,6 +296,8 @@ export class HermesProvider implements AgentProvider {
       throw new Error('No downloadable file returned.');
     return r.dataUrl;
   }
+  /** `session.transcript` pages older messages. */
+  readonly historyPaging = true;
   readonly management: ManagementApi = {
     read: async (section, profile, params = {}) => {
       const rpc: Record<string, string> = {

@@ -53,6 +53,37 @@ export const platformLogos: Record<string, LogoMark[]> = {
 };
 
 /**
+ * Model providers (Settings → Providers and Usage, and every model picker), by the provider id
+ * Bridge Native and Hermes use. Files and sources are in public/platforms/ATTRIBUTION.md.
+ */
+const openai = mark('openai.svg', 'mono', undefined, 1.8);
+const providerMarks: Record<string, LogoMark> = {
+  openrouter: mark('openrouter.svg'),
+  openai,
+  anthropic: mark('anthropic.svg'),
+  xai: mark('xai.svg'),
+  codex: mark('codex.svg', 'color'),
+  'openai-codex': mark('codex.svg', 'color'),
+  'claude-code': mark('claude-code.svg', 'mono', '#D97757'),
+  'grok-build': grok,
+  opencode: mark('opencode.svg'),
+  ollama: mark('ollama.svg'),
+  lmstudio: mark('lmstudio.svg'),
+};
+
+/**
+ * The mark for a model provider id, or undefined for a neutral icon. Exact ids first, then the
+ * vendor a runtime.toml or Hermes id names (`openai-api`, `anthropic-main`).
+ */
+export function providerMark(id: string): LogoMark | undefined {
+  if (providerMarks[id]) return providerMarks[id];
+  const vendor = /^(openrouter|anthropic|xai|ollama|lmstudio|opencode)\b/.exec(id)?.[1];
+  if (vendor) return providerMarks[vendor];
+  if (/^(openai|chatgpt)\b/.test(id)) return openai;
+  return undefined;
+}
+
+/**
  * Platforms with no official mark Bridge can use; they keep a neutral icon.
  * - openai-compatible: a category of servers (vLLM, LiteLLM, OpenRouter…), not one product.
  *   The OpenAI logo would suggest the connection goes to OpenAI.

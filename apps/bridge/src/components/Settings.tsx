@@ -3,6 +3,8 @@ import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useActivity } from '../lib/activity';
 import { Management } from './Management';
 import { Providers } from './Providers';
+import { Usage } from './Usage';
+import { useNativeUsageClient } from '../lib/nativeUsage';
 import { Connections } from './Connections';
 import { AccountSettings } from './AccountSettings';
 import { DesktopUpdate } from './DesktopUpdate';
@@ -428,6 +430,7 @@ function closesOnEscape(e: KeyboardEvent<HTMLElement>) {
 }
 
 export function Settings() {
+  const usageClient = useNativeUsageClient();
   const s = useBridge(
     useShallow((state) => ({
       settings: state.settings,
@@ -586,6 +589,8 @@ export function Settings() {
               <Connections />
             ) : tab === 'providers' ? (
               <Providers />
+            ) : tab === 'usage' && usageClient ? (
+              <Usage client={usageClient} />
             ) : tab === 'appearance' ? (
               <Appearance />
             ) : tab === 'account' ? (

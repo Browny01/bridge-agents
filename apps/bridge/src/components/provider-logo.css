@@ -1,0 +1,62 @@
+/* A model provider's official mark on a small neutral tile (ProviderLogo.tsx). One-colour
+   marks are masks in the text colour, so they read in both themes. */
+.provider-logo-tile {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  overflow: hidden;
+  border: 1px solid var(--settings-card-border, var(--line));
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised, var(--panel));
+  color: var(--color-text);
+}
+.provider-logo-tile[data-size='lg'] {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-md);
+}
+.provider-logo-tile[data-size='sm'] {
+  width: 20px;
+  height: 20px;
+}
+.provider-logo-tile > .platform-mark,
+.provider-logo-tile > img {
+  display: block;
+  width: 62%;
+  height: 62%;
+  object-fit: contain;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+}
+.provider-logo-tile > span.platform-mark {
+  background-color: currentColor;
+}
+.provider-logo-tile > svg {
+  color: var(--color-text-secondary);
+}
+.model-choice {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.model-custom {
+  display: grid;
+  gap: 6px;
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}
+.model-menu [data-custom] {
+  border-top: 1px solid var(--line);
+}
+/* Dropdown rows and triggers stretch their text spans; the logo tile keeps its size. */
+.picker-trigger > span.provider-logo-tile,
+.model-menu [role='menuitem'] span.provider-logo-tile,
+.model-menu [role='menuitem'] span.provider-logo-tile > span.platform-mark {
+  flex: none;
+}

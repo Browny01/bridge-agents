@@ -482,17 +482,6 @@ a {
   color: var(--color-text-secondary);
   font-size: var(--text-sm);
 }
-.budget-chip {
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-full);
-  background: var(--color-surface);
-  color: var(--color-text-secondary);
-  font-size: var(--text-xs);
-}
-.budget-chip.near-cap {
-  border-color: color-mix(in srgb, var(--color-warning) 40%, transparent);
-  color: var(--color-warning);
-}
 
 /* ───────────── composer ───────────── */
 /* Desktop: a roomy card, text on top and controls underneath (reference 3). */
@@ -1701,7 +1690,6 @@ input[type='range'] {
 /* Numbers line up in columns: times, percentages, counters. */
 .bot-row time,
 .chat-date,
-.budget-chip,
 .usage-row strong,
 .settings-content time,
 .s-slider-control output {

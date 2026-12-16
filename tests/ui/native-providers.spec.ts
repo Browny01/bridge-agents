@@ -43,6 +43,7 @@ test('local credentials, default model, fallback and experimental CLI setup', as
       ],
     }),
     'providers.test': () => ({ models: ['vendor/nested'] }),
+    'providers.models': () => ({ models: ['vendor/nested'], live: true }),
     'providers.save': (params) => {
       const id = String(params.id);
       if (typeof params.enabled === 'boolean') {
@@ -89,7 +90,8 @@ test('local credentials, default model, fallback and experimental CLI setup', as
     await expect(input).toHaveValue('');
     await expect(row.getByText('Key saved')).toBeVisible();
   }
-  await page.getByRole('combobox', { name: 'Provider', exact: true }).selectOption('openai');
+  await page.getByRole('combobox', { name: 'Provider', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'openai', exact: true }).click();
   await page.getByRole('button', { name: 'Set default' }).click();
   await expect(page.getByText('Current model · openai/vendor/nested')).toBeVisible();
   await page.getByRole('group', { name: 'openrouter' }).getByText('Remove').click();
@@ -144,9 +146,10 @@ test('local credentials, default model, fallback and experimental CLI setup', as
   const opencode = page.getByRole('group', { name: 'opencode', exact: true });
   await opencode.getByRole('button', { name: 'Enable' }).click();
   await expect(opencode.getByText('Experimental · on')).toBeVisible();
-  await expect(
-    page.getByRole('combobox', { name: 'Provider', exact: true }).locator('option[value=opencode]'),
-  ).toBeEnabled();
+  await page.getByRole('combobox', { name: 'Provider', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: 'opencode', exact: true })).not.toHaveAttribute(
+    'data-disabled',
+  );
 });
 test('older Native runtimes do not expose credential fields', async ({ page }) => {
   await connectNative(page);
