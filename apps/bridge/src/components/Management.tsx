@@ -9,12 +9,10 @@ import {
   Shield,
   Plug,
   Gauge,
-  Bot,
   Clock3,
 } from 'lucide-react';
 import { Badge, Button, Chip } from '@bridge/ui';
 import { Group, RowMenu } from './settings-ui';
-import { Picker } from './ModelPicker';
 import { Diagnostics } from './Diagnostics';
 import { WorkspaceDialog } from './WorkspaceDialog';
 import { McpEditor } from './McpEditor';
@@ -82,8 +80,7 @@ export function Management({
   };
 }) {
   const provider = useBridge((s) => s.provider),
-    profile = useBridge((s) => s.profile),
-    profiles = useBridge((s) => s.profiles);
+    profile = useBridge((s) => s.profile);
   const [data, setData] = useState<Row>({}),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false),

@@ -1908,6 +1908,7 @@ input[type='range'] {
   color: var(--color-text-tertiary);
   font: inherit;
   font-size: var(--text-xs);
+}
 /* Connections: one list, single-line addresses (click to copy), one toolbar button. */
 .conn-toolbar {
   display: flex;
