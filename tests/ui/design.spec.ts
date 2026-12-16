@@ -372,6 +372,8 @@ test('keyboard focus highlights the composer and consecutive chat messages rende
   await input.focus();
   for (const next of order.slice(1)) {
     await page.keyboard.press('Tab');
+    // The optional model chip sits between the message options and Send.
+    if (await page.locator('.composer-model:focus').count()) await page.keyboard.press('Tab');
     await expect(next).toBeFocused();
   }
   expect(
@@ -379,8 +381,8 @@ test('keyboard focus highlights the composer and consecutive chat messages rende
       [...form.querySelectorAll('[tabindex]')].some((el) => (el as HTMLElement).tabIndex > 0),
     ),
   ).toBe(false);
-  await page.keyboard.press('Shift+Tab');
-  await page.keyboard.press('Shift+Tab');
+  const backSteps = 2 + (await page.locator('.composer-model').count());
+  for (let i = 0; i < backSteps; i++) await page.keyboard.press('Shift+Tab');
   await expect(input).toBeFocused();
   const focused = await composer.evaluate((form) => getComputedStyle(form).boxShadow);
   await expect(input).toHaveCSS('box-shadow', 'none');

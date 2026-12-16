@@ -28,6 +28,7 @@ import {
   Bell,
   BookOpen,
   ChevronLeft,
+  X,
   ChevronRight,
   CircleCheck,
   CircleUserRound,
@@ -727,6 +728,14 @@ export function Settings() {
             >
               <ChevronLeft size={20} aria-hidden="true" />
               Settings
+            </button>
+            <button
+              type="button"
+              className="settings-close-phone"
+              aria-label="Back to app"
+              onClick={close}
+            >
+              <X size={18} aria-hidden="true" />
             </button>
           </header>
           <div className="settings-content" key={tab}>

@@ -892,7 +892,8 @@ html[data-titlebar='true'] .settings-sidebar-top {
   border: 0;
   background: linear-gradient(var(--settings-content-bg) 70%, transparent);
 }
-.settings-list-back {
+.settings-list-back,
+.settings-close-phone {
   display: none;
 }
 .settings-page .settings-content {
@@ -1594,6 +1595,15 @@ input[type='range'] {
     min-height: calc(52 * var(--px));
     margin: 0 calc(-1 * var(--space-2)) 0 calc(-1 * var(--space-1));
   }
+  .settings-close-phone {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: calc(40 * var(--px));
+    height: calc(40 * var(--px));
+    border-radius: var(--radius-sm);
+    color: var(--color-text);
+  }
   .settings-list-back {
     display: inline-flex;
     align-items: center;
@@ -1769,10 +1779,11 @@ input[type='range'] {
 :root[data-bubbles='true'] .message-assistant .message-content {
   max-width: min(82%, calc(720 * var(--px)));
 }
-/* Hover actions float over the top-right corner of the message: 16px icons, 28px targets. */
-.message-actions,
-.message-user .message-actions {
-  top: calc(-12 * var(--px));
+/* Hover actions float above the top-right corner of the message (never over its content): 16px icons, 28px targets. */
+.virtual-message .message-actions,
+.virtual-message .message-user .message-actions {
+  top: calc(-34 * var(--px));
+  bottom: auto;
   right: 0;
   left: auto;
   align-items: center;
@@ -1782,6 +1793,14 @@ input[type='range'] {
   border-radius: var(--radius-md);
   background: var(--color-surface);
   box-shadow: var(--shadow-sm);
+}
+/* The toolbar sits over the previous message's tail, so it only takes clicks while its own message is hovered. */
+.virtual-message .message-actions {
+  pointer-events: none;
+}
+.virtual-message .message:hover .message-actions,
+.virtual-message .message:focus-within .message-actions {
+  pointer-events: auto;
 }
 .message-actions .icon-button {
   width: calc(28 * var(--px));

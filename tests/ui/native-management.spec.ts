@@ -110,10 +110,7 @@ test('Native memory edits, forgets, shows a diff and undoes the change', async (
   ];
   for (const [index, [label, kind, text]] of settings.entries()) {
     const editor = page.getByRole('textbox', { name: label, exact: true });
-    const save = page
-      .locator('.memory-editor + .memory-actions')
-      .nth(index)
-      .getByRole('button', { name: 'Save' });
+    const save = page.locator('.memory-body').nth(index).getByRole('button', { name: /^Save/ });
     // An unsaved draft in the other editor must survive the reload this save triggers.
     const other = page.getByRole('textbox', { name: settings[1 - index][0], exact: true });
     const draft = `Draft ${index}`;
@@ -139,10 +136,10 @@ test('Native memory edits, forgets, shows a diff and undoes the change', async (
   await memory.getByRole('button', { name: 'Save' }).click();
   await expect(memory).toContainText('Use metric units');
   await memory.getByRole('button', { name: 'Forget' }).click();
-  await expect(page.getByText('Nothing saved yet.')).toBeVisible();
+  await expect(page.getByText('Nothing saved yet', { exact: true })).toBeVisible();
   await page.getByText('Forget Units', { exact: true }).click();
   await expect(page.getByText('-Use metric units', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Undo this change' }).click();
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(memory).toContainText('Use metric units');
   expect(native.calls).toEqual(
     expect.arrayContaining([
