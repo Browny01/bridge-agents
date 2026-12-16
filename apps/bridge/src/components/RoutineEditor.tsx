@@ -14,8 +14,11 @@ export function RoutineEditor({
   onClose,
   onSaved,
   advanced = false,
+  initial,
 }: {
   id?: string;
+  /** Prefills a new routine, such as from an example chip. */
+  initial?: { name: string; schedule: string; prompt: string };
   onClose: () => void;
   onSaved: () => void;
   /** Watches, scripts and recordings (Bridge Native). */
@@ -23,7 +26,7 @@ export function RoutineEditor({
 }) {
   const provider = useBridge((s) => s.provider),
     profile = useBridge((s) => s.profile);
-  const [task, setTask] = useState({ name: '', schedule: '', prompt: '' }),
+  const [task, setTask] = useState(initial ?? { name: '', schedule: '', prompt: '' }),
     [script, setScript] = useState(''),
     [kind, setKind] = useState<WatchKind>('none'),
     [target, setTarget] = useState(''),

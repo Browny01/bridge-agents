@@ -7,6 +7,7 @@ import { Usage } from './Usage';
 import { useNativeUsageClient } from '../lib/nativeUsage';
 import { Connections } from './Connections';
 import { AccountSettings } from './AccountSettings';
+import { AgentScopeSwitcher, agentScopedSections } from './AgentScope';
 import { DesktopUpdate } from './DesktopUpdate';
 import { accents, defaultPreferences, usePreferences, type Accent } from '../lib/preferences';
 import { isMac } from '../lib/platform';
@@ -729,6 +730,9 @@ export function Settings() {
             </button>
           </header>
           <div className="settings-content" key={tab}>
+            {(agentScopedSections.includes(tab) || (tab === 'usage' && !usageClient)) && (
+              <AgentScopeSwitcher />
+            )}
             {tab === 'connections' ? (
               <Connections />
             ) : tab === 'providers' ? (

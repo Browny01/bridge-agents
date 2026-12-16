@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react';
-import { Undo2, Trash2, Pencil, Plus, ChevronDown } from 'lucide-react';
-import { Button } from '@bridge/ui';
+import { useEffect, useRef, useState } from 'react';
+import { Undo2, Trash2, Pencil, Plus, ChevronDown, Check, BookOpen } from 'lucide-react';
+import { Button, ProgressBar } from '@bridge/ui';
 import { useBridge } from '../lib/store';
+import { Group } from './settings-ui';
+import './settings-extras.css';
 
 type Row = Record<string, unknown>;
 interface Belief {
@@ -26,6 +28,7 @@ function when(ms: number) {
   if (s < 60) return 'just now';
   if (s < 3600) return `${Math.round(s / 60)} min ago`;
   if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  if (s < 7 * 86400) return `${Math.round(s / 86400)} d ago`;
   return new Date(ms).toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
 
@@ -43,6 +46,9 @@ export function NativeMemory({ data, reload }: { data: Row; reload: () => Promis
   const [changes, setChanges] = useState<Change[]>([]);
   const [diff, setDiff] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState<'profile' | 'persona'>();
+  const savedTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const [openDiff, setOpenDiff] = useState<string>();
   const [error, setError] = useState('');
   const beliefs = (Array.isArray(data.beliefs) ? data.beliefs : []) as Belief[];
   const limit = Number(data.profileLimit ?? 600);
@@ -85,6 +91,36 @@ export function NativeMemory({ data, reload }: { data: Row; reload: () => Promis
     `${b.subject} ${b.text}`.toLowerCase().includes(query.trim().toLowerCase()),
   );
   const key = (b: Belief) => `${b.scope}/${b.subject}`;
+  const tokens = estimate(about);
+  const meter = tokens > limit ? 'over' : tokens >= limit * 0.8 ? 'near' : 'ok';
+  const aboutDirty = about !== String(data.profile ?? '');
+  const personaDirty = persona !== String(data.persona ?? '');
+
+  async function save(kind: 'profile' | 'persona', text: string) {
+    if (!(await run('memory.write', { kind, text }))) return;
+    setSaved(kind);
+    clearTimeout(savedTimer.current);
+    savedTimer.current = setTimeout(() => setSaved(undefined), 2500);
+  }
+  useEffect(() => () => clearTimeout(savedTimer.current), []);
+  const saveLabel = (kind: 'profile' | 'persona') =>
+    saved === kind ? (
+      <>
+        <Check size={15} /> Saved
+      </>
+    ) : (
+      'Save'
+    );
+
+  function toggleDiff(commit: string) {
+    const opening = openDiff !== commit;
+    setOpenDiff(opening ? commit : undefined);
+    if (opening && !diff[commit] && api)
+      void api
+        .read('memory.show', profile, { commit })
+        .then((r) => setDiff((d) => ({ ...d, [commit]: String(r.diff ?? '') })))
+        .catch(() => {});
+  }
 
   return (
     <div className="native-memory">
@@ -93,212 +129,253 @@ export function NativeMemory({ data, reload }: { data: Row; reload: () => Promis
           {error}
         </p>
       )}
-      <h3>About you</h3>
-      <p className="field-hint">
-        Shared by all your agents and part of every conversation, so keep it to lasting preferences.
-        Agents add to it when you tell them something about yourself.
-      </p>
-      <textarea
-        className="memory-editor"
-        aria-label="About you (user.md)"
-        rows={6}
-        value={about}
-        placeholder="- Use metric units.&#10;- I work 9 to 5 Pacific time."
-        onChange={(e) => setAbout(e.target.value)}
-      />
-      <div className="memory-actions">
-        <small className={estimate(about) > limit ? 'over' : ''}>
-          About {estimate(about)} of {limit} tokens
-        </small>
-        <Button
-          variant="primary"
-          disabled={busy || about === String(data.profile ?? '') || estimate(about) > limit}
-          onClick={() => void run('memory.write', { kind: 'profile', text: about })}
-        >
-          Save
-        </Button>
-      </div>
-
-      <h3>Persona</h3>
-      <p className="field-hint">Who this agent is and how it works. Only this agent sees it.</p>
-      <textarea
-        className="memory-editor"
-        aria-label="Persona"
-        rows={5}
-        value={persona}
-        onChange={(e) => setPersona(e.target.value)}
-      />
-      <div className="memory-actions">
-        <span />
-        <Button
-          variant="primary"
-          disabled={busy || persona === String(data.persona ?? '')}
-          onClick={() => void run('memory.write', { kind: 'persona', text: persona })}
-        >
-          Save
-        </Button>
-      </div>
-
-      <div className="memory-heading">
-        <h3>Saved memories</h3>
-        <Button onClick={() => setAdding((v) => !v)} disabled={busy}>
-          <Plus size={15} />
-          Add
-        </Button>
-      </div>
-      <p className="field-hint">
-        Recalled automatically when a message is about them. Saving a subject again replaces it.{' '}
-        {historyAvailable && 'The old version stays in the history below.'}
-      </p>
-      {adding && (
-        <div className="memory-new">
-          <input
-            aria-label="Subject"
-            placeholder="Subject, such as Coffee or Deploys"
-            value={fresh.subject}
-            onChange={(e) => setFresh({ ...fresh, subject: e.target.value })}
-          />
+      <Group
+        title="About you"
+        description="Shared by all your agents. Keep it to lasting preferences."
+      >
+        <div className="memory-body">
           <textarea
-            aria-label="What to remember"
-            rows={3}
-            placeholder="What to remember"
-            value={fresh.text}
-            onChange={(e) => setFresh({ ...fresh, text: e.target.value })}
+            className="memory-editor"
+            aria-label="About you (user.md)"
+            rows={6}
+            value={about}
+            placeholder="e.g. Use metric units. I work 9 to 5 Pacific time."
+            onChange={(e) => setAbout(e.target.value)}
           />
-          <label className="memory-check">
-            <input
-              type="checkbox"
-              checked={fresh.shared}
-              onChange={(e) => setFresh({ ...fresh, shared: e.target.checked })}
-            />
-            All agents can recall this
-          </label>
-          <Button
-            variant="primary"
-            disabled={busy || !fresh.subject.trim() || !fresh.text.trim()}
-            onClick={async () => {
-              if (await run('memory.write', { kind: 'belief', ...fresh })) {
-                setFresh({ subject: '', text: '', shared: true });
-                setAdding(false);
-              }
-            }}
-          >
-            Save memory
-          </Button>
-        </div>
-      )}
-      {beliefs.length > 4 && (
-        <input
-          aria-label="Search memories"
-          placeholder="Search memories"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-      )}
-      {shown.map((b) => (
-        <div className="memory-item" key={key(b)}>
-          <div className="memory-item-head">
-            <strong>{b.subject}</strong>
-            <span className="memory-badge">
-              {b.scope === 'shared' ? 'All agents' : 'This agent'}
-            </span>
-            <small>
-              {[b.provenance && `from ${b.provenance}`, b.observed].filter(Boolean).join(' · ')}
+          <div className="memory-meter" data-state={meter}>
+            <ProgressBar value={tokens / limit} label="Tokens used" />
+            <small aria-live="polite">
+              About {tokens} of {limit} tokens
+              {meter === 'over' && '. Shorten it to save'}
             </small>
+            <Button
+              variant="primary"
+              disabled={busy || !aboutDirty || tokens > limit}
+              onClick={() => void save('profile', about)}
+            >
+              {saveLabel('profile')}
+            </Button>
           </div>
-          {editing === key(b) ? (
-            <>
-              <textarea
-                aria-label={`Edit ${b.subject}`}
-                rows={3}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
+        </div>
+      </Group>
+
+      <Group
+        title="Persona"
+        description="Who this agent is and how it works. Only this agent sees it."
+      >
+        <div className="memory-body">
+          <textarea
+            className="memory-editor"
+            aria-label="Persona"
+            rows={5}
+            value={persona}
+            placeholder="e.g. You are a concise finance analyst. Lead with the number, then the reason."
+            onChange={(e) => setPersona(e.target.value)}
+          />
+          <div className="memory-meter">
+            <span />
+            <Button
+              variant="primary"
+              disabled={busy || !personaDirty}
+              onClick={() => void save('persona', persona)}
+            >
+              {saveLabel('persona')}
+            </Button>
+          </div>
+        </div>
+      </Group>
+
+      <Group
+        title="Saved memories"
+        description="Recalled automatically when relevant. Saving a subject again replaces it."
+      >
+        <div className="memory-body">
+          {(beliefs.length > 0 || adding) && (
+            <div className="memory-toolbar">
+              {beliefs.length > 4 ? (
+                <input
+                  aria-label="Search memories"
+                  placeholder="Search memories"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              ) : (
+                <span />
+              )}
+              {!adding && (
+                <Button onClick={() => setAdding(true)} disabled={busy}>
+                  <Plus size={15} />
+                  Add memory
+                </Button>
+              )}
+            </div>
+          )}
+          {adding && (
+            <div className="memory-new">
+              <input
+                aria-label="Subject"
+                placeholder="Subject, such as Coffee or Deploys"
+                value={fresh.subject}
+                onChange={(e) => setFresh({ ...fresh, subject: e.target.value })}
               />
+              <textarea
+                aria-label="What to remember"
+                rows={3}
+                placeholder="What to remember"
+                value={fresh.text}
+                onChange={(e) => setFresh({ ...fresh, text: e.target.value })}
+              />
+              <label className="memory-check">
+                <input
+                  type="checkbox"
+                  checked={fresh.shared}
+                  onChange={(e) => setFresh({ ...fresh, shared: e.target.checked })}
+                />
+                All agents can recall this
+              </label>
               <div className="memory-actions">
-                <Button onClick={() => setEditing(undefined)}>Cancel</Button>
+                <Button onClick={() => setAdding(false)}>Cancel</Button>
                 <Button
                   variant="primary"
-                  disabled={busy || !draft.trim()}
+                  disabled={busy || !fresh.subject.trim() || !fresh.text.trim()}
                   onClick={async () => {
-                    if (
-                      await run('memory.write', {
-                        kind: 'belief',
-                        subject: b.subject,
-                        text: draft,
-                        shared: b.scope === 'shared',
-                      })
-                    )
-                      setEditing(undefined);
+                    if (await run('memory.write', { kind: 'belief', ...fresh })) {
+                      setFresh({ subject: '', text: '', shared: true });
+                      setAdding(false);
+                    }
                   }}
                 >
-                  Save
+                  Save memory
                 </Button>
               </div>
-            </>
-          ) : (
-            <>
-              <p>{b.text}</p>
-              <div className="memory-actions">
-                <span />
-                <Button
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() => {
-                    setEditing(key(b));
-                    setDraft(b.text);
-                  }}
-                >
-                  <Pencil size={14} />
-                  Edit
-                </Button>
-                <Button
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() =>
-                    void run('memory.forget', { subject: b.subject, shared: b.scope === 'shared' })
-                  }
-                >
-                  <Trash2 size={14} />
-                  Forget
-                </Button>
+            </div>
+          )}
+          {shown.map((b) => (
+            <div className="memory-item" key={key(b)}>
+              <div className="memory-item-head">
+                <strong>{b.subject}</strong>
+                <span className="memory-badge">
+                  {b.scope === 'shared' ? 'All agents' : 'This agent'}
+                </span>
+                <small>
+                  {[b.provenance && `from ${b.provenance}`, b.observed].filter(Boolean).join(' · ')}
+                </small>
               </div>
-            </>
+              {editing === key(b) ? (
+                <>
+                  <textarea
+                    aria-label={`Edit ${b.subject}`}
+                    rows={3}
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                  />
+                  <div className="memory-actions">
+                    <Button onClick={() => setEditing(undefined)}>Cancel</Button>
+                    <Button
+                      variant="primary"
+                      disabled={busy || !draft.trim()}
+                      onClick={async () => {
+                        if (
+                          await run('memory.write', {
+                            kind: 'belief',
+                            subject: b.subject,
+                            text: draft,
+                            shared: b.scope === 'shared',
+                          })
+                        )
+                          setEditing(undefined);
+                      }}
+                    >
+                      Save
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p>{b.text}</p>
+                  <div className="memory-actions">
+                    <span />
+                    <Button
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() => {
+                        setEditing(key(b));
+                        setDraft(b.text);
+                      }}
+                    >
+                      <Pencil size={14} />
+                      Edit
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() =>
+                        void run('memory.forget', {
+                          subject: b.subject,
+                          shared: b.scope === 'shared',
+                        })
+                      }
+                    >
+                      <Trash2 size={14} />
+                      Forget
+                    </Button>
+                  </div>
+                </>
+              )}
+            </div>
+          ))}
+          {!beliefs.length && !adding && (
+            <div className="memory-empty">
+              <BookOpen size={22} aria-hidden="true" />
+              <strong>Nothing saved yet</strong>
+              <span>Tell your agent something to remember in chat, or add a memory yourself.</span>
+              <Button onClick={() => setAdding(true)} disabled={busy}>
+                <Plus size={15} />
+                Add memory
+              </Button>
+            </div>
           )}
         </div>
-      ))}
-      {!beliefs.length && <p className="muted">Nothing saved yet.</p>}
+      </Group>
 
-      <h3>History</h3>
-      <p className="field-hint">
-        {historyAvailable
-          ? 'Every change to memory, newest first. Undoing a change adds a new entry, so it can be undone too.'
-          : 'Memory and search work without Git. Install Git and restart Bridge Native to enable history and undo.'}
-      </p>
-      {historyAvailable &&
-        changes.map((c) => (
-          <details
-            className="memory-change"
-            key={c.commit}
-            onToggle={(e) => {
-              if ((e.target as HTMLDetailsElement).open && !diff[c.commit] && api)
-                void api
-                  .read('memory.show', profile, { commit: c.commit })
-                  .then((r) => setDiff((d) => ({ ...d, [c.commit]: String(r.diff ?? '') })))
-                  .catch(() => {});
-            }}
-          >
-            <summary>
-              <span>{c.message}</span>
-              <time>{when(c.at)}</time>
-              <ChevronDown size={13} />
-            </summary>
-            <pre>{diff[c.commit] ?? 'Loading…'}</pre>
-            <Button disabled={busy} onClick={() => void run('memory.revert', { commit: c.commit })}>
-              <Undo2 size={14} />
-              Undo this change
-            </Button>
-          </details>
-        ))}
+      <Group
+        title="History"
+        description={
+          historyAvailable
+            ? 'Every change to memory, newest first. Undo adds a new entry, so it can be undone too.'
+            : 'Memory and search work without Git. Install Git and restart Bridge Native to enable history and undo.'
+        }
+      >
+        {historyAvailable &&
+          (changes.length ? (
+            changes.map((c) => (
+              <div className="memory-change" key={c.commit}>
+                <div className="memory-change-head">
+                  <button
+                    type="button"
+                    className="memory-change-toggle"
+                    aria-expanded={openDiff === c.commit}
+                    onClick={() => toggleDiff(c.commit)}
+                  >
+                    <span>{c.message}</span>
+                    <time>{when(c.at)}</time>
+                    <ChevronDown size={13} aria-hidden="true" />
+                  </button>
+                  <Button
+                    disabled={busy}
+                    onClick={() => void run('memory.revert', { commit: c.commit })}
+                  >
+                    <Undo2 size={14} />
+                    Undo
+                  </Button>
+                </div>
+                {openDiff === c.commit && <pre>{diff[c.commit] ?? 'Loading…'}</pre>}
+              </div>
+            ))
+          ) : (
+            <p className="s-row s-empty">No changes yet.</p>
+          ))}
+      </Group>
     </div>
   );
 }

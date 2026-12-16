@@ -1,6 +1,8 @@
 import { useState, type FormEvent } from 'react';
+import { ChevronDown, ImageUp } from 'lucide-react';
 import { Group, Row } from './settings-ui';
-import { Badge, Button } from '@bridge/ui';
+import { Badge, Button, SegmentedTabs } from '@bridge/ui';
+import './settings-extras.css';
 import {
   accountEmailStatus,
   verifyAccountEmail,
@@ -35,6 +37,9 @@ export function AccountSettings() {
   const [password, setPassword] = useState('');
   const [invite, setInvite] = useState('');
   const [creating, setCreating] = useState(false);
+  const [mode, setMode] = useState<'signin' | 'pair'>('signin');
+  const [qrName, setQrName] = useState('');
+  const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [pairing, setPairing] = useState<{ code: string; expires: number; image: string }>();
@@ -158,6 +163,7 @@ export function AccountSettings() {
         throw new Error('No QR code found. Crop the image around the pairing code and try again.');
       setServer(parsePairing(decoded.data).origin);
       setIncoming(decoded.data);
+      setQrName(file.name);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -456,73 +462,98 @@ export function AccountSettings() {
           </Group>
         </>
       ) : (
-        <form className="connection-form" onSubmit={(e) => void submit(e)}>
-          <label>
-            Email
-            <input
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              autoComplete="email"
-              maxLength={254}
-              required
-            />
-          </label>
-          <label>
-            Password
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete={creating ? 'new-password' : 'current-password'}
-              minLength={12}
-              maxLength={128}
-              required
-            />
-          </label>
-          <label>
-            Device name
-            <input
-              value={deviceName}
-              onChange={(e) => setDeviceName(e.target.value)}
-              placeholder="Optional, e.g. Lucas’s Mac"
-              maxLength={80}
-            />
-          </label>
-          <details>
-            <summary>Account server</summary>
-            <label>
-              Server origin
-              <input
-                type="url"
-                value={server}
-                onChange={(e) => setServer(e.target.value)}
-                required
-              />
-            </label>
-          </details>
-          {creating && (
+        <form
+          className="connection-form account-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (mode === 'pair') void pair();
+            else void submit(e);
+          }}
+        >
+          <SegmentedTabs
+            className="account-modes"
+            label="Account method"
+            items={[
+              { id: 'signin', label: 'Sign in' },
+              { id: 'pair', label: 'Pair a device' },
+            ]}
+            value={mode}
+            onChange={(next) => {
+              setMode(next);
+              setError('');
+            }}
+          />
+          {mode === 'signin' ? (
             <>
               <label>
-                Registration invite
+                Email
                 <input
-                  type="password"
-                  value={invite}
-                  onChange={(e) => setInvite(e.target.value)}
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  autoComplete="email"
+                  placeholder="name@example.com"
+                  maxLength={254}
                   required
                 />
               </label>
+              <label>
+                <span className="account-form-label">
+                  Password
+                  {!creating && (
+                    <button type="button" disabled={busy} onClick={() => openEmail('reset')}>
+                      Forgot password?
+                    </button>
+                  )}
+                </span>
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  autoComplete={creating ? 'new-password' : 'current-password'}
+                  placeholder="At least 12 characters"
+                  minLength={12}
+                  maxLength={128}
+                  required
+                />
+              </label>
+              {creating && (
+                <label>
+                  Registration invite
+                  <input
+                    type="password"
+                    value={invite}
+                    onChange={(e) => setInvite(e.target.value)}
+                    placeholder="Paste your invite code"
+                    required
+                  />
+                </label>
+              )}
+              <Button variant="primary" type="submit" disabled={busy}>
+                {creating ? 'Create account' : 'Sign in'}
+              </Button>
+              <Button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setCreating(!creating);
+                  setPassword('');
+                }}
+              >
+                {creating ? 'Use an existing account' : 'Create an account'}
+              </Button>
             </>
-          )}
-          {!creating && (
+          ) : (
             <>
               <label>
                 Pairing code
                 <input
                   value={incoming}
                   autoComplete="off"
+                  placeholder="Paste the code from your other device"
                   onChange={(e) => {
                     setIncoming(e.target.value);
+                    setQrName('');
                     try {
                       setServer(parsePairing(e.target.value.trim()).origin);
                     } catch {
@@ -531,46 +562,78 @@ export function AccountSettings() {
                   }}
                 />
               </label>
-              <label>
-                Upload pairing QR image
+              <label
+                className="account-dropzone"
+                data-over={dragging}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragging(true);
+                }}
+                onDragLeave={() => setDragging(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragging(false);
+                  const file = e.dataTransfer.files[0];
+                  if (file) void readPairing(file);
+                }}
+              >
+                <ImageUp size={22} aria-hidden="true" />
+                <span>
+                  {qrName ? (
+                    <strong>{qrName} loaded</strong>
+                  ) : (
+                    <>
+                      <strong>Drop a QR image</strong> or <u>browse</u>
+                    </>
+                  )}
+                </span>
                 <input
                   type="file"
                   accept="image/*"
+                  aria-label="Upload pairing QR image"
                   onChange={(e) => {
                     const file = e.currentTarget.files?.[0];
                     if (file) void readPairing(file);
+                    e.currentTarget.value = '';
                   }}
                 />
               </label>
-              <Button type="button" disabled={busy || !incoming} onClick={() => void pair()}>
+              <Button variant="primary" type="submit" disabled={busy || !incoming.trim()}>
                 Pair device
               </Button>
+              {!incoming.trim() && (
+                <p className="account-hint">
+                  Enter a pairing code or drop its QR image to continue.
+                </p>
+              )}
             </>
           )}
-          {!creating && (
-            <Button
-              type="button"
-              variant="ghost"
-              disabled={busy}
-              onClick={() => openEmail('reset')}
-            >
-              Forgot password?
-            </Button>
-          )}
-          <Button variant="primary" type="submit" disabled={busy}>
-            {creating ? 'Create account' : 'Sign in'}
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            disabled={busy}
-            onClick={() => {
-              setCreating(!creating);
-              setPassword('');
-            }}
-          >
-            {creating ? 'Use an existing account' : 'Create an account'}
-          </Button>
+          <details className="account-advanced">
+            <summary>
+              Advanced
+              <ChevronDown size={14} aria-hidden="true" />
+            </summary>
+            <label>
+              Account server
+              <input
+                type="url"
+                value={server}
+                onChange={(e) => setServer(e.target.value)}
+                required
+              />
+            </label>
+            {mode === 'signin' && (
+              <label>
+                Device name (optional)
+                <input
+                  value={deviceName}
+                  onChange={(e) => setDeviceName(e.target.value)}
+                  placeholder="e.g. Work laptop"
+                  maxLength={80}
+                />
+              </label>
+            )}
+          </details>
         </form>
       )}
       {notice && <p role="status">{notice}</p>}
