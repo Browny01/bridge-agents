@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { RefreshCw, Play, Pause, Trash2, Plus, Check, Shield, Plug } from 'lucide-react';
-import { Badge, Button } from '@bridge/ui';
+import { RefreshCw, Play, Pause, Trash2, Plus, Check, Shield, Plug, Clock3 } from 'lucide-react';
+import { Badge, Button, Chip } from '@bridge/ui';
 import { Group } from './settings-ui';
 import { WorkspaceDialog } from './WorkspaceDialog';
 import { McpEditor } from './McpEditor';
@@ -9,6 +9,27 @@ import { NativeMemory } from './NativeMemory';
 import { useBridge } from '../lib/store';
 type Row = Record<string, unknown>;
 const rows = (v: unknown): Row[] => (Array.isArray(v) ? (v as Row[]) : []);
+/** Example routines that prefill the editor. Hermes expects cron; Bridge Native reads plain English. */
+const routineExamples = (native: boolean) => [
+  {
+    label: 'Summarise my inbox every weekday at 8am',
+    name: 'Inbox summary',
+    schedule: native ? 'every weekday at 8am' : '0 8 * * 1-5',
+    prompt: 'Summarise my unread email and flag anything that needs a reply today.',
+  },
+  {
+    label: 'Weekly report every Friday at 5pm',
+    name: 'Weekly report',
+    schedule: native ? 'every friday at 5pm' : '0 17 * * 5',
+    prompt: 'Write a short report of what got done this week and what is planned for next week.',
+  },
+  {
+    label: 'Check my site is up every hour',
+    name: 'Site check',
+    schedule: native ? 'every hour' : '0 * * * *',
+    prompt: 'Check that my website loads and tell me if it is down or slow.',
+  },
+];
 export function Management({
   section,
   initialMcp,
@@ -38,6 +59,11 @@ export function Management({
     [baseline, setBaseline] = useState(''),
     [memoryPath, setMemoryPath] = useState('');
   const [creatingRoutine, setCreatingRoutine] = useState(false);
+  const [routineSeed, setRoutineSeed] = useState<{
+    name: string;
+    schedule: string;
+    prompt: string;
+  }>();
   const [mcpOpen, setMcpOpen] = useState(Boolean(initialMcp) || autoCreate);
   const [mcp, setMcp] = useState(
     initialMcp ?? { name: '', url: '', command: '', args: '', token: '' },
@@ -161,9 +187,11 @@ export function Management({
         <RoutineEditor
           advanced={data.native === true}
           id={editingRoutine}
+          initial={routineSeed}
           onClose={() => {
             setEditingRoutine(undefined);
             setCreatingRoutine(false);
+            setRoutineSeed(undefined);
           }}
           onSaved={() => void load()}
         />
@@ -180,9 +208,6 @@ export function Management({
               logs: 'Diagnostics',
             }[section] ?? section}
           </h2>
-          <p>
-            Managing {useBridge.getState().profiles.find((p) => p.id === profile)?.name ?? profile}
-          </p>
         </div>
         <Button onClick={() => void load()} disabled={busy}>
           <RefreshCw size={15} />
@@ -568,10 +593,27 @@ export function Management({
             </div>
           ))}
           {!rows(data.jobs).length && !busy && (
-            <p>
-              No routines yet. Create one here, or just ask your agent in chat, for example “every
-              weekday at 8am, summarise my inbox”.
-            </p>
+            <div className="routine-empty-card routine-empty-page">
+              <Clock3 size={22} />
+              <strong>No routines yet</strong>
+              <span>
+                Routines run on their own. Create one here, ask your agent in chat, or start from an
+                example.
+              </span>
+              <div className="routine-examples">
+                {routineExamples(data.native === true).map((example) => (
+                  <Chip
+                    key={example.label}
+                    onClick={() => {
+                      setRoutineSeed(example);
+                      setCreatingRoutine(true);
+                    }}
+                  >
+                    {example.label}
+                  </Chip>
+                ))}
+              </div>
+            </div>
           )}
           {runs.length > 0 && (
             <section>
@@ -585,7 +627,7 @@ export function Management({
               ))}
             </section>
           )}
-          <Button variant="primary" onClick={() => setCreatingRoutine(true)}>
+          <Button onClick={() => setCreatingRoutine(true)}>
             <Plus size={17} />
             Create routine
           </Button>
