@@ -37,7 +37,7 @@
   --color-accent: var(--accent, #eeeeee);
   --color-accent-fg: var(--accent-text, #111111);
   --color-accent-soft: color-mix(in srgb, var(--color-accent) 14%, transparent);
-  --color-bubble-own: #27272b;
+  --color-bubble-own: color-mix(in srgb, var(--color-info) 12%, var(--color-bg));
   --color-bubble-own-fg: var(--color-text);
   --color-success: #4ade80;
   --color-warning: #fbbf24;
@@ -166,7 +166,7 @@
   --color-text-inverse: #ffffff;
   --color-accent: var(--accent, #171717);
   --color-accent-fg: var(--accent-text, #ffffff);
-  --color-bubble-own: #f1f1f2;
+  --color-bubble-own: color-mix(in srgb, var(--color-info) 8%, var(--color-bg));
   --color-success: #166534;
   --color-warning: #9a3412;
   --color-danger: #991b1b;
@@ -260,4 +260,14 @@
 }
 :root:not([data-theme='light']) {
   --seg-on: var(--color-active);
+}
+
+/* ── shared UI tokens (settings pages): one toggle colour, three radii ──
+ * Buttons: <Button variant="primary|secondary|ghost">. Status badges: <Badge tone="success|warning|danger"> or neutral. */
+:root {
+  --toggle-on: var(--color-accent);
+  --toggle-thumb: var(--color-accent-fg);
+  --radius-control: var(--radius-sm);
+  --radius-card: var(--radius-lg);
+  --radius-pill: var(--radius-full);
 }

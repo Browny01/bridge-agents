@@ -1,5 +1,7 @@
 import { useId, type ReactNode } from 'react';
-import { Check } from 'lucide-react';
+import * as Dropdown from '@radix-ui/react-dropdown-menu';
+import { Check, MoreHorizontal } from 'lucide-react';
+import { Button } from '@bridge/ui';
 
 /** A titled group of rows rendered as one rounded card. */
 export function Group({
@@ -41,6 +43,39 @@ export function Row({
       </div>
       <div className="s-row-control">{children}</div>
     </div>
+  );
+}
+
+/** The "…" button at the end of a row: secondary actions live here, the primary one stays visible. */
+export function RowMenu({
+  label,
+  items,
+}: {
+  label: string;
+  items: { label: string; onSelect: () => void; disabled?: boolean; danger?: boolean }[];
+}) {
+  return (
+    <Dropdown.Root>
+      <Dropdown.Trigger asChild>
+        <Button variant="ghost" className="icon-button" aria-label={label} title={label}>
+          <MoreHorizontal size={16} aria-hidden="true" />
+        </Button>
+      </Dropdown.Trigger>
+      <Dropdown.Portal>
+        <Dropdown.Content className="dropdown-content" align="end" sideOffset={6}>
+          {items.map((item) => (
+            <Dropdown.Item
+              key={item.label}
+              disabled={item.disabled}
+              data-danger={item.danger || undefined}
+              onSelect={item.onSelect}
+            >
+              <span className="menu-text">{item.label}</span>
+            </Dropdown.Item>
+          ))}
+        </Dropdown.Content>
+      </Dropdown.Portal>
+    </Dropdown.Root>
   );
 }
 

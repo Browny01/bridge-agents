@@ -2940,16 +2940,6 @@ svg.lucide[width='64'] {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.attachment-error {
-  font-size: 0.85rem;
-  color: var(--muted);
-  display: flex;
-  align-items: center;
-  gap: 0.7rem;
-}
-.attachment-error button {
-  text-decoration: underline;
-}
 .user-attachments:empty {
   display: none;
 }

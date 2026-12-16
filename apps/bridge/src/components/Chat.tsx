@@ -10,8 +10,10 @@ import {
   type ClipboardEvent,
   type DragEvent,
   type FormEvent,
+  type ReactElement,
 } from 'react';
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
+import * as Tooltip from '@radix-ui/react-tooltip';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   ArrowDown,
@@ -33,6 +35,7 @@ import {
   Monitor,
   Undo2,
   Square,
+  TriangleAlert,
   Users,
   CircleCheck,
   X,
@@ -76,7 +79,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
           .catch(() => {})
       }
     >
-      {copied ? <Check size={14} /> : <Clipboard size={14} />}
+      {copied ? <Check size={16} /> : <Clipboard size={16} />}
     </IconButton>
   );
 }
@@ -88,12 +91,92 @@ function cleanText(text: string) {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
+/** Runtime notices that arrive as assistant text; they are events, not replies. */
+const SYSTEM_NOTICE = /^\s*Operation interrupted\b/i;
+const isSystemNotice = (m: AgentMessage) => m.role === 'assistant' && SYSTEM_NOTICE.test(m.content);
+/** True when row `i` is the first one on a new calendar day (rows without a time are skipped). */
+function newDay(rows: AgentMessage[], i: number) {
+  const at = rows[i].at;
+  if (!at) return false;
+  for (let j = i - 1; j >= 0; j--) {
+    const before = rows[j].at;
+    if (before) return new Date(before).toDateString() !== new Date(at).toDateString();
+  }
+  return false;
+}
+function dayLabel(at: number) {
+  const d = new Date(at);
+  const days = Math.round(
+    (new Date().setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0)) / 864e5,
+  );
+  return days === 0
+    ? 'Today'
+    : days === 1
+      ? 'Yesterday'
+      : d.toLocaleDateString([], {
+          weekday: 'short',
+          month: 'short',
+          day: 'numeric',
+          ...(d.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }),
+        });
+}
+/** The text of the user message a notice at row `i` answers, if it can be sent again as is. */
+function retryText(rows: AgentMessage[], i: number) {
+  const user = rows
+    .slice(0, i)
+    .reverse()
+    .find((m) => m.role === 'user');
+  if (!user || user.attachments?.length || peerReplyParts(user.content)) return undefined;
+  return cleanText(user.content) || undefined;
+}
+function SystemNotice({ text, retry }: { text: string; retry?: string }) {
+  const busy = useBridge((s) => s.busy || !!s.conversations[s.activeId ?? '']?.running);
+  const send = useBridge((s) => s.send);
+  return (
+    <article className="message message-system">
+      <div className="system-notice">
+        <TriangleAlert size={16} aria-hidden="true" />
+        <div className="system-notice-body">
+          <strong>
+            Reply interrupted.
+            {/waiting for model response/i.test(text) && " The model didn't respond in time."}
+          </strong>
+          <details>
+            <summary>Details</summary>
+            <code>{text.trim()}</code>
+          </details>
+        </div>
+        <div className="system-notice-actions">
+          {retry && (
+            <Button
+              variant="secondary"
+              disabled={busy}
+              onClick={() =>
+                void send(retry, []).catch((e) => useBridge.setState({ error: String(e) }))
+              }
+            >
+              Retry
+            </Button>
+          )}
+          <Button
+            variant="ghost"
+            onClick={() => window.dispatchEvent(new CustomEvent('bridge:open-agent'))}
+          >
+            Switch model
+          </Button>
+        </div>
+      </div>
+    </article>
+  );
+}
 const Message = memo(function Message({
   message,
   fresh,
+  retry,
 }: {
   message: AgentMessage;
   fresh?: boolean;
+  retry?: string;
 }) {
   // Paths in a reply become download cards only where the platform can read them back.
   const paths = useBridge((s) => !!s.provider?.readArtifact);
@@ -104,6 +187,7 @@ const Message = memo(function Message({
       ? stripAskRequests(paths ? visibleMessage(message.content) : message.content)
       : visiblePeerText(message.content),
   );
+  if (isSystemNotice(message)) return <SystemNotice text={message.content} retry={retry} />;
   if (peerReply)
     return (
       <article className="message message-peer">
@@ -186,6 +270,15 @@ const Message = memo(function Message({
         )}
       </div>
       <div className="message-actions">
+        {!!message.at && (
+          <time
+            className="message-time"
+            dateTime={new Date(message.at).toISOString()}
+            title={new Date(message.at).toLocaleString()}
+          >
+            {new Date(message.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+          </time>
+        )}
         <CopyButton
           text={text}
           label={message.role === 'user' ? 'Copy message' : 'Copy response'}
@@ -195,7 +288,7 @@ const Message = memo(function Message({
             label="Reply to response"
             onClick={() => window.dispatchEvent(new CustomEvent('bridge:reply', { detail: text }))}
           >
-            <Reply size={14} />
+            <Reply size={16} />
           </IconButton>
         )}
       </div>
@@ -558,7 +651,16 @@ export function Chat() {
                   }
                   style={{ transform: `translateY(${item.start}px)` }}
                 >
-                  <Message message={rows[item.index]} fresh={seen.fresh.has(rows[item.index].id)} />
+                  {newDay(rows, item.index) && (
+                    <p className="chat-date">{dayLabel(rows[item.index].at!)}</p>
+                  )}
+                  <Message
+                    message={rows[item.index]}
+                    fresh={seen.fresh.has(rows[item.index].id)}
+                    retry={
+                      isSystemNotice(rows[item.index]) ? retryText(rows, item.index) : undefined
+                    }
+                  />
                 </div>
               ))}
             </div>
@@ -668,6 +770,18 @@ export function Chat() {
     </section>
   );
 }
+function Tip({ label, children }: { label: string; children: ReactElement }) {
+  return (
+    <Tooltip.Root>
+      <Tooltip.Trigger asChild>{children}</Tooltip.Trigger>
+      <Tooltip.Portal>
+        <Tooltip.Content className="tooltip" sideOffset={7}>
+          {label}
+        </Tooltip.Content>
+      </Tooltip.Portal>
+    </Tooltip.Root>
+  );
+}
 function useThumbnail(file: File) {
   const [url, setUrl] = useState('');
   useEffect(() => {
@@ -771,6 +885,8 @@ function Composer({ running }: { running: boolean }) {
   const [dragging, setDragging] = useState(false);
   const [quote, setQuote] = useState('');
   const canSteer = !!s.provider?.capabilities.steering;
+  const enterToSend = usePreferences((p) => p.enterToSend);
+  const hasInput = !!(text.trim() || files.length);
   const canAttach = connected && !!s.provider?.capabilities.attachments && !running && !s.busy;
   function addFiles(selected: File[]) {
     if (!selected.length || !canAttach) return;
@@ -966,11 +1082,13 @@ function Composer({ running }: { running: boolean }) {
             }}
           />
           <Dropdown.Root>
-            <Dropdown.Trigger asChild>
-              <button type="button" className="composer-plus" aria-label="Message options">
-                <Plus size={24} strokeWidth={1.5} />
-              </button>
-            </Dropdown.Trigger>
+            <Tip label="Attach files or choose a model">
+              <Dropdown.Trigger asChild>
+                <button type="button" className="composer-plus" aria-label="Message options">
+                  <Plus size={24} strokeWidth={1.5} />
+                </button>
+              </Dropdown.Trigger>
+            </Tip>
             <Dropdown.Portal>
               <Dropdown.Content
                 className="dropdown-content"
@@ -989,6 +1107,22 @@ function Composer({ running }: { running: boolean }) {
               </Dropdown.Content>
             </Dropdown.Portal>
           </Dropdown.Root>
+          {connected && !!s.provider?.models && (
+            <Tip label="Choose the model for your next new conversation">
+              <button
+                type="button"
+                className="composer-model"
+                aria-expanded={modelOpen}
+                onClick={() => setModelOpen(!modelOpen)}
+              >
+                <span>{model ? model.split('/').at(-1) : 'Default model'}</span>
+                <ChevronDown size={14} />
+              </button>
+            </Tip>
+          )}
+          <span className="composer-hint" aria-hidden="true">
+            {enterToSend ? '⏎ send · ⇧⏎ newline' : '⏎ newline'}
+          </span>
           <input
             ref={input}
             type="file"
@@ -1010,27 +1144,31 @@ function Composer({ running }: { running: boolean }) {
               <Square size={16} />
             </IconButton>
           )}
-          {(!running || canSteer) && (text.trim() || files.length) ? (
+          {!running && (
+            <Tip label="Voice input isn't available yet">
+              <span>
+                <button
+                  type="button"
+                  className="voice-button"
+                  aria-label="Voice input isn't available yet"
+                  disabled
+                >
+                  <Mic size={21} />
+                </button>
+              </span>
+            </Tip>
+          )}
+          {(!running || (canSteer && hasInput)) && (
             <Button
               type="submit"
               className="send-button"
+              data-empty={!hasInput}
               aria-label={running ? 'Send steering message' : 'Send message'}
-              disabled={!connected || s.busy}
+              disabled={!connected || s.busy || !hasInput}
             >
               {s.busy ? <LoaderCircle size={19} className="spin" /> : <ArrowUp size={21} />}
             </Button>
-          ) : !running ? (
-            <span title="Voice is not available yet">
-              <button
-                type="button"
-                className="voice-button"
-                aria-label="Voice is not available yet"
-                disabled
-              >
-                <Mic size={21} />
-              </button>
-            </span>
-          ) : null}
+          )}
         </div>
         {modelOpen && (
           <div className="model-form">

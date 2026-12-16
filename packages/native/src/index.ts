@@ -194,6 +194,7 @@ export function snapshotFromEvents(
         id: `u-${e.seq}`,
         role: 'user',
         content: String(e.data.text ?? ''),
+        ...(e.at ? { at: e.at } : {}),
         ...(attachments.length ? { attachments } : {}),
       });
     } else if (e.kind === 'assistant.message') {
@@ -203,6 +204,7 @@ export function snapshotFromEvents(
           id: `a-${e.seq}`,
           role: 'assistant',
           content: text,
+          ...(e.at ? { at: e.at } : {}),
           ...withExtras(),
         });
         shared = [];

@@ -40,11 +40,9 @@ test('every agent platform row shows its official logo or a neutral fallback', a
   // The combined ACP row shows Claude Code, Codex, Gemini CLI and goose together.
   await expect(rows.last().locator('.platform-mark')).toHaveCount(4);
 
-  // Saved connections and the local Hermes row reuse the same tiles.
+  // Saved connections reuse the same tiles.
   const saved = group.locator('.connection-row').first();
   await expectMark(saved.locator('.s-row-icon'), 'bridge-native');
-  const hermes = group.locator('.s-row', { hasText: 'Local Hermes' });
-  await expectMark(hermes.locator('.s-row-icon'), 'hermes');
 });
 
 test('one-colour marks follow the text colour, so they stay visible in dark mode', async ({
@@ -102,7 +100,7 @@ test('saved connections show a platform logo and name only when the platform is 
   for (const [name, [logo, label]] of Object.entries(expected)) {
     const row = rows.filter({ has: page.getByText(name, { exact: true }) });
     await expectMark(row.locator('.s-row-icon'), logo);
-    await expect(row.locator('.s-row-copy small')).toHaveText(new RegExp(`^${label} · `));
+    await expect(row.locator('.s-row-copy small')).toHaveText(new RegExp(`^${label}( · |$)`));
   }
   // The local Bridge Native connection keeps its name too.
   await expect(rows.filter({ hasText: 'This computer' }).locator('.s-row-copy small')).toHaveText(

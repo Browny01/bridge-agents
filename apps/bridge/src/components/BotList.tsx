@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { AgentProfile } from '@bridge/core';
 import { BotAvatar } from './Brand';
+import { PlatformMark } from './ProviderLogo';
 import { SidebarPreview } from './SidebarPreview';
 import { useFolders, type Folder } from '../lib/folders';
 
@@ -29,7 +30,11 @@ type Props = {
   showGateway: boolean;
   showPreviews: boolean;
   isSelected: (bot: SidebarBot) => boolean;
+  /** Live state for a row; Bridge only tracks it for the open agent. */
+  statusOf?: (bot: SidebarBot) => 'running' | 'error' | undefined;
   gatewayName: (id?: string) => string | undefined;
+  /** The platform id whose logo marks agents from this connection. */
+  gatewayPlatform: (id?: string) => string | undefined;
   togglePin: (bot: SidebarBot) => void;
   select: (bot: SidebarBot) => void;
   onAdd: () => void;
@@ -140,6 +145,17 @@ export function BotList(props: Props) {
   );
 }
 
+/** Today shows the time; anything older shows the weekday or date. */
+function stamp(seconds: number) {
+  const at = new Date(seconds * 1000);
+  const age = Date.now() - at.getTime();
+  if (at.toDateString() === new Date().toDateString())
+    return at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return age < 6 * 864e5
+    ? at.toLocaleDateString([], { weekday: 'short' })
+    : at.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
 function FolderHeader({ folder, count, open }: { folder: Folder; count: number; open: boolean }) {
   const { toggleFolder, renameFolder, removeFolder, editing, setEditing } = useFolders();
   const isEditing = editing === folder.id;
@@ -210,12 +226,15 @@ function BotRow({
   showGateway,
   showPreviews,
   isSelected,
+  statusOf,
   gatewayName,
+  gatewayPlatform,
   togglePin,
   select,
 }: Props & { bot: SidebarBot; folders: Folder[]; assigned?: string }) {
   const { moveBot, addFolder } = useFolders();
   const pinned = pins.includes(keyOf(p));
+  const status = statusOf?.(p);
   return (
     <div
       className="bot-row-wrap"
@@ -231,25 +250,32 @@ function BotRow({
         disabled={busy}
         onClick={() => select(p)}
       >
-        <BotAvatar id={p.id} appearance={p.appearance} />
+        <span className="bot-avatar-slot">
+          <BotAvatar id={p.id} appearance={p.appearance} />
+          {status && <i className="bot-status" data-status={status} title={status} />}
+        </span>
         <span className="bot-copy">
           <span className="bot-line">
             <strong>{p.name}</strong>
-            {showGateway && (
-              <small title={gatewayName(p.gatewayId)}>{gatewayName(p.gatewayId)}</small>
-            )}
             {!!p.lastActive && (
               <time dateTime={new Date(p.lastActive * 1000).toISOString()}>
-                {new Date(p.lastActive * 1000).toLocaleTimeString([], {
-                  hour: 'numeric',
-                  minute: '2-digit',
-                })}
+                {stamp(p.lastActive)}
               </time>
             )}
           </span>
-          {showPreviews && (
+          {(showGateway || showPreviews) && (
             <span className="bot-preview">
-              <SidebarPreview text={p.preview || 'No messages yet'} />
+              {showGateway && (
+                <PlatformMark
+                  platform={gatewayPlatform(p.gatewayId)}
+                  label={gatewayName(p.gatewayId)}
+                />
+              )}
+              {showPreviews && (
+                <span className="bot-snippet">
+                  <SidebarPreview text={p.preview || 'No messages yet'} />
+                </span>
+              )}
             </span>
           )}
         </span>

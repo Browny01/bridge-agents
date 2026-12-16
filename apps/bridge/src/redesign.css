@@ -895,7 +895,8 @@ html[data-titlebar='true'] .settings-sidebar-top {
   border: 0;
   background: linear-gradient(var(--settings-content-bg) 70%, transparent);
 }
-.settings-list-back {
+.settings-list-back,
+.settings-close-phone {
   display: none;
 }
 .settings-page .settings-content {
@@ -1453,8 +1454,7 @@ input[type='range'] {
   background: var(--color-surface-raised);
   color: var(--color-text-secondary);
 }
-.notice.error,
-.attachment-error {
+.notice.error {
   border-color: color-mix(in srgb, var(--color-danger) 28%, transparent);
   background: var(--color-danger-soft);
   color: var(--color-danger);
@@ -1598,6 +1598,15 @@ input[type='range'] {
     min-height: calc(52 * var(--px));
     margin: 0 calc(-1 * var(--space-2)) 0 calc(-1 * var(--space-1));
   }
+  .settings-close-phone {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: calc(40 * var(--px));
+    height: calc(40 * var(--px));
+    border-radius: var(--radius-sm);
+    color: var(--color-text);
+  }
   .settings-list-back {
     display: inline-flex;
     align-items: center;
@@ -1737,4 +1746,453 @@ input[type='range'] {
 .bot-search input:focus {
   border: 0;
   box-shadow: none;
+}
+
+/* ───────────── chat structure, system notices and composer (UI critique #1–#4, #17) ───────────── */
+/* A failed attachment stays one card: warning tile, real name, reason, Retry. */
+.file-card[data-failed] {
+  border-color: color-mix(in srgb, var(--color-danger) 28%, transparent);
+  background: var(--color-danger-soft);
+}
+.file-card[data-failed] .file-type {
+  background: color-mix(in srgb, var(--color-danger) 12%, transparent);
+  color: var(--color-danger);
+}
+.file-card[data-failed] small {
+  color: var(--color-danger);
+}
+.image-failed {
+  flex-direction: column;
+  gap: var(--space-1);
+  text-align: center;
+}
+.image-failed small {
+  font-size: var(--text-xs);
+}
+
+/* Day separators sit between messages; the session start keeps its own line above the list. */
+.virtual-message > .chat-date {
+  width: 100%;
+  margin: var(--space-3) 0 var(--space-2);
+}
+/* Reading width: long replies stop near 720px even when the chat width is Wide. */
+:root[data-bubbles] .message-assistant .message-content {
+  max-width: min(100%, calc(720 * var(--px)));
+}
+:root[data-bubbles='true'] .message-assistant .message-content {
+  max-width: min(82%, calc(720 * var(--px)));
+}
+/* Hover actions float above the top-right corner of the message (never over its content): 16px icons, 28px targets. */
+.virtual-message .message-actions,
+.virtual-message .message-user .message-actions {
+  top: calc(-34 * var(--px));
+  bottom: auto;
+  right: 0;
+  left: auto;
+  align-items: center;
+  gap: var(--space-0-5);
+  padding: calc(2 * var(--px));
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-sm);
+}
+/* The toolbar sits over the previous message's tail, so it only takes clicks while its own message is hovered. */
+.virtual-message .message-actions {
+  pointer-events: none;
+}
+.virtual-message .message:hover .message-actions,
+.virtual-message .message:focus-within .message-actions {
+  pointer-events: auto;
+}
+.message-actions .icon-button {
+  width: calc(28 * var(--px));
+  height: calc(28 * var(--px));
+}
+.message-time {
+  padding: 0 var(--space-1-5);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* Runtime events are not replies: a quiet status row with recovery actions. */
+.message-system {
+  align-items: stretch;
+}
+.system-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  max-width: calc(720 * var(--px));
+  padding: var(--space-2-5) var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--color-warning) 28%, transparent);
+  border-radius: var(--radius-md);
+  background: var(--color-warning-soft);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+}
+.system-notice > svg {
+  flex: none;
+  color: var(--color-warning);
+}
+.system-notice-body {
+  flex: 1;
+  min-width: 0;
+}
+.system-notice-body strong {
+  font-weight: var(--weight-medium);
+}
+.system-notice summary {
+  width: fit-content;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+.system-notice code {
+  display: block;
+  margin-top: var(--space-1);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+}
+.system-notice-actions {
+  display: flex;
+  flex: none;
+  gap: var(--space-1);
+}
+@media (max-width: 600px) {
+  .system-notice {
+    flex-wrap: wrap;
+  }
+}
+
+/* Composer: model chip, shortcut hint on focus, a send button that fills once there is text. */
+.composer-plus {
+  margin-right: 0;
+}
+.composer-model {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: calc(200 * var(--px));
+  height: calc(34 * var(--px));
+  padding: 0 var(--space-2-5) 0 var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+.composer-model span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-model:hover,
+.composer-model[aria-expanded='true'] {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+.composer-hint {
+  margin-left: auto;
+  padding-right: var(--space-1);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity var(--duration-base) var(--ease-standard);
+}
+.composer:focus-within .composer-hint {
+  opacity: 1;
+}
+@media (pointer: coarse), (max-width: 600px) {
+  .composer-hint {
+    display: none;
+  }
+}
+.composer textarea::placeholder {
+  color: var(--color-text-secondary);
+  opacity: 1;
+}
+.send-button[data-empty='true']:disabled {
+  background: var(--color-surface-raised);
+  color: var(--color-text-tertiary);
+  box-shadow: none;
+  opacity: 1;
+}
+.dropdown-content [role='menuitem'] .menu-shortcut {
+  margin-left: auto;
+  padding-left: var(--space-4);
+  border: 0;
+  background: none;
+  color: var(--color-text-tertiary);
+  font: inherit;
+  font-size: var(--text-xs);
+}
+/* Connections: one list, single-line addresses (click to copy), one toolbar button. */
+.conn-toolbar {
+  display: flex;
+  margin: var(--space-4) 0;
+}
+.s-row-copy > small.conn-meta {
+  display: flex;
+  gap: 0;
+  min-width: 0;
+  white-space: nowrap;
+}
+.conn-meta > span {
+  flex: none;
+  white-space: pre;
+}
+.conn-url {
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: copy;
+}
+.conn-url:hover {
+  color: var(--color-text);
+}
+.dropdown-content [role='menuitem'][data-danger] {
+  color: var(--color-danger);
+}
+
+/* Empty states in settings: icon, what is wrong, why, and at most one action. */
+.s-empty-state {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  padding: var(--space-8) var(--space-4);
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-lg);
+  color: var(--color-text-secondary);
+  text-align: center;
+}
+.s-empty-state > svg {
+  color: var(--color-text-tertiary);
+}
+.s-empty-state > strong {
+  color: var(--color-text);
+  font-size: var(--text-md);
+}
+.s-empty-state > p {
+  max-width: 44ch;
+  margin: 0 0 var(--space-2);
+}
+
+/* MCP servers: name + status + a single-line address, a switch, and a "…" menu. */
+.mcp-connected-row {
+  flex-wrap: nowrap;
+}
+.mcp-connected-row > .mcp-copy {
+  flex: 1;
+  min-width: 0;
+}
+.mcp-copy p {
+  margin: var(--space-0-5) 0 0;
+  font-size: var(--text-base);
+}
+.mcp-copy .mcp-url {
+  overflow: hidden;
+  color: var(--color-text-tertiary);
+  overflow-wrap: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mcp-status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+.status-dot {
+  flex: none;
+  width: calc(7 * var(--px));
+  height: calc(7 * var(--px));
+  border-radius: 50%;
+  background: var(--color-text-tertiary);
+}
+.status-dot[data-state='on'] {
+  background: var(--color-success);
+}
+.status-dot[data-state='error'] {
+  background: var(--color-danger);
+}
+
+/* Skills & tools: full-width search, filter, grouped rows, two-line descriptions. */
+.management-search {
+  width: 100%;
+  margin-bottom: var(--space-3);
+}
+.management > .segmented {
+  display: inline-flex;
+  margin-bottom: var(--space-2);
+}
+.management-group {
+  margin: var(--space-4) 0 var(--space-1);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+.management-toggle strong {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+/* ───────────── settings: critique pass (toggle token, shell, activity, diagnostics, shortcuts) ───────────── */
+input.switch:checked,
+.management-toggle input[type='checkbox']:checked {
+  background: var(--toggle-on);
+}
+input.switch:checked::before,
+.management-toggle input[type='checkbox']:checked::before {
+  background: var(--toggle-thumb);
+}
+/* Shell: clear the traffic lights, one exit (Back to app + Esc), a centred 760px column. */
+html[data-titlebar='true'] .settings-sidebar-top {
+  min-height: calc(68 * var(--px));
+  padding-top: calc(28 * var(--px));
+}
+.settings-page .settings-content {
+  max-width: calc(760 * var(--px));
+  margin: 0 auto;
+}
+:root:not([data-theme='light']) {
+  --settings-group-label: #a1a1aa;
+}
+
+/* Activity: 48px rows with a status icon, time and a link to the conversation. */
+.s-row.activity-row {
+  gap: var(--space-3);
+  min-height: calc(48 * var(--px));
+  padding-block: 0;
+}
+.activity-icon {
+  flex-shrink: 0;
+}
+.activity-icon.tone-success {
+  color: var(--color-success);
+}
+.activity-icon.tone-warning {
+  color: var(--color-warning);
+}
+.activity-icon.tone-danger {
+  color: var(--color-danger);
+}
+.activity-icon.tone-neutral {
+  color: var(--color-text-tertiary);
+}
+.activity-count {
+  color: var(--settings-row-desc);
+  font-style: normal;
+}
+.activity-row .s-row-copy {
+  flex: 1;
+}
+.activity-row .s-row-control {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.management-toggle small {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* Switches: neutral by default (not green); a chosen accent still tints them. */
+:root:is(:not([data-accent]), [data-accent='neutral']) input.switch:checked,
+:root:is(:not([data-accent]), [data-accent='neutral'])
+  .management-toggle
+  input[type='checkbox']:checked {
+  background: var(--color-text);
+}
+:root:is(:not([data-accent]), [data-accent='neutral']) input.switch:checked::before,
+:root:is(:not([data-accent]), [data-accent='neutral'])
+  .management-toggle
+  input[type='checkbox']:checked::before {
+  background: var(--color-bg);
+}
+
+/* Diagnostics */
+.diagnostics-note.security-note {
+  align-items: center;
+  margin: 0;
+  padding: var(--space-3) var(--row-pad-x) 0;
+}
+.diagnostics-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--row-pad-x);
+}
+.diagnostics-toolbar .segmented {
+  margin-right: auto;
+}
+
+/* Shortcuts: larger caps, clickable rows. */
+.s-row .keys kbd {
+  min-width: calc(26 * var(--px));
+  height: calc(26 * var(--px));
+  font-size: calc(13 * var(--px));
+}
+.keys-button {
+  padding: var(--space-1);
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+.keys-button:hover,
+.keys-button[data-recording] {
+  background: var(--color-hover);
+}
+.keys-hint {
+  padding: 0 var(--space-2);
+  color: var(--settings-row-desc);
+  font-size: var(--text-sm);
+}
+
+/* Connections: saved connections sit under their platform; phones cannot host Bridge Native. */
+.connection-row[data-nested] {
+  padding-left: calc(var(--space-4) + var(--space-8));
+  background: color-mix(in srgb, var(--color-hover) 45%, transparent);
+}
+@media (max-width: 759px) {
+  .conn-start {
+    display: none;
+  }
+}
+/* Settings: the agent switcher lives in the top bar, aligned to the content column's right edge. */
+.settings-top .agent-scope {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-left: auto;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+@media (min-width: 760px) {
+  .settings-page.settings-page .settings-top {
+    width: 100%;
+    max-width: calc(760 * var(--px));
+    margin: 0 auto;
+  }
+}
+@media (max-width: 759px) {
+  .settings-top .agent-scope > span {
+    display: none;
+  }
+}
+/* Back to app lines up with the navigation rows below it, under the traffic lights. */
+html[data-titlebar='true'] .settings-sidebar-top {
+  padding-left: 0;
 }

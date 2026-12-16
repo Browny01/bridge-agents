@@ -110,10 +110,7 @@ test('Native memory edits, forgets, shows a diff and undoes the change', async (
   ];
   for (const [index, [label, kind, text]] of settings.entries()) {
     const editor = page.getByRole('textbox', { name: label, exact: true });
-    const save = page
-      .locator('.memory-editor + .memory-actions')
-      .nth(index)
-      .getByRole('button', { name: 'Save' });
+    const save = page.locator('.memory-body').nth(index).getByRole('button', { name: /^Save/ });
     // An unsaved draft in the other editor must survive the reload this save triggers.
     const other = page.getByRole('textbox', { name: settings[1 - index][0], exact: true });
     const draft = `Draft ${index}`;
@@ -139,10 +136,10 @@ test('Native memory edits, forgets, shows a diff and undoes the change', async (
   await memory.getByRole('button', { name: 'Save' }).click();
   await expect(memory).toContainText('Use metric units');
   await memory.getByRole('button', { name: 'Forget' }).click();
-  await expect(page.getByText('Nothing saved yet.')).toBeVisible();
+  await expect(page.getByText('Nothing saved yet', { exact: true })).toBeVisible();
   await page.getByText('Forget Units', { exact: true }).click();
   await expect(page.getByText('-Use metric units', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Undo this change' }).click();
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(memory).toContainText('Use metric units');
   expect(native.calls).toEqual(
     expect.arrayContaining([
@@ -203,18 +200,21 @@ test('Native skills and MCP settings persist fixture changes', async ({ page }) 
   await add.getByRole('button', { name: 'Add server' }).click();
   const row = page.locator('.mcp-connected-row', { hasText: 'notes' });
   await expect(row).toContainText('Enabled');
-  await row.getByRole('button', { name: 'Disable' }).click();
+  await row.getByRole('checkbox', { name: 'Disable notes' }).click();
   await expect(row).toContainText('Disabled');
-  await row.getByRole('button', { name: 'Enable', exact: true }).click();
-  await row.getByRole('button', { name: 'Test connection' }).click();
+  await row.getByRole('checkbox', { name: 'Enable notes' }).click();
+  await row.getByRole('button', { name: 'More actions for notes' }).click();
+  await page.getByRole('menuitem', { name: 'Test connection' }).click();
   await expect(page.getByText('1 tools available.')).toBeVisible();
-  await row.getByRole('button', { name: 'Edit' }).click();
+  await row.getByRole('button', { name: 'More actions for notes' }).click();
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
   const edit = page.getByRole('dialog', { name: 'Edit notes' });
   await edit.getByLabel('New API key or bearer token').fill('fixture-token');
   await edit.getByRole('button', { name: 'Save credential' }).click();
   await expect(edit).toHaveCount(0);
   page.once('dialog', (dialog) => void dialog.accept());
-  await row.getByRole('button', { name: 'Remove MCP server notes' }).click();
+  await row.getByRole('button', { name: 'More actions for notes' }).click();
+  await page.getByRole('menuitem', { name: 'Remove' }).click();
   await expect(row).toHaveCount(0);
   await settingsSection(page, 'Skills & tools');
   await expect(skill).not.toBeChecked();

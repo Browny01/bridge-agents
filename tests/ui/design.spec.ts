@@ -355,7 +355,7 @@ test('keyboard focus highlights the composer and consecutive chat messages rende
   await openSettings(page, 'Appearance');
   await page.getByRole('button', { name: 'Compact', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-density', 'compact');
-  await page.getByRole('button', { name: 'Close settings' }).click();
+  await page.getByRole('button', { name: 'Back to app' }).click();
   expect(
     await userBubble.evaluate((bubble) => parseFloat(getComputedStyle(bubble).paddingTop)),
   ).toBeLessThan(comfortablePadding);
@@ -372,6 +372,8 @@ test('keyboard focus highlights the composer and consecutive chat messages rende
   await input.focus();
   for (const next of order.slice(1)) {
     await page.keyboard.press('Tab');
+    // The optional model chip sits between the message options and Send.
+    if (await page.locator('.composer-model:focus').count()) await page.keyboard.press('Tab');
     await expect(next).toBeFocused();
   }
   expect(
@@ -379,8 +381,8 @@ test('keyboard focus highlights the composer and consecutive chat messages rende
       [...form.querySelectorAll('[tabindex]')].some((el) => (el as HTMLElement).tabIndex > 0),
     ),
   ).toBe(false);
-  await page.keyboard.press('Shift+Tab');
-  await page.keyboard.press('Shift+Tab');
+  const backSteps = 2 + (await page.locator('.composer-model').count());
+  for (let i = 0; i < backSteps; i++) await page.keyboard.press('Shift+Tab');
   await expect(input).toBeFocused();
   const focused = await composer.evaluate((form) => getComputedStyle(form).boxShadow);
   await expect(input).toHaveCSS('box-shadow', 'none');
@@ -412,7 +414,7 @@ test('chat, agent details and Settings fit the viewport in both themes', async (
     await settingsSection(page, 'Connections');
     await expect(page.getByRole('heading', { name: 'Connections', exact: true })).toBeVisible();
     await expectNoOverflow('.settings-body');
-    await page.getByRole('button', { name: 'Close settings' }).click();
+    await page.getByRole('button', { name: 'Back to app' }).click();
     await expectNoOverflow('.conversation-scroll');
 
     const inspector = page.getByRole('complementary', { name: 'Agent details', exact: true });

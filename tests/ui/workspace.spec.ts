@@ -145,7 +145,7 @@ test('Bridge onboarding, settings, theme, and honest browser connection state', 
   await expect(
     page.getByRole('alert').filter({ hasText: 'Open Bridge with npm run tauri dev' }).first(),
   ).toBeVisible();
-  await page.getByRole('button', { name: 'Close settings' }).click();
+  await page.getByRole('button', { name: 'Back to app' }).click();
   await page.getByRole('button', { name: 'Dismiss error' }).click();
   await page.screenshot({ path: `test-results/${info.project.name}-disconnected.png` });
   expect(errors).toEqual([]);
@@ -277,7 +277,7 @@ test('agent settings live in the side panel: edit, restyle, save and delete', as
   await expect(panel.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue(
     'Test description',
   );
-  await expect(panel.getByRole('textbox', { name: 'Instructions', exact: true })).toHaveValue(
+  await expect(panel.getByRole('button', { name: 'Edit instructions' })).toContainText(
     'Be concise',
   );
   await panel.getByRole('textbox', { name: 'Name', exact: true }).fill('My Chief');
@@ -287,7 +287,7 @@ test('agent settings live in the side panel: edit, restyle, save and delete', as
   await panel.getByRole('textbox', { name: 'Letters or emoji' }).fill('MC');
   await panel.getByRole('button', { name: 'Gradient' }).click();
   // The long-instructions editor writes back to the same field.
-  await panel.getByRole('button', { name: 'Open editor' }).click();
+  await panel.getByRole('button', { name: 'Edit', exact: true }).click();
   await page.getByRole('textbox', { name: 'Instructions (full editor)' }).fill('Be brief.');
   await page.getByRole('button', { name: 'Done' }).click();
   await page.getByRole('button', { name: 'Save changes', exact: true }).click();
@@ -381,6 +381,39 @@ test('starting the screen without a stream says why instead of doing nothing', a
   await page.getByRole('tab', { name: 'Screen' }).click();
   await page.getByRole('button', { name: 'Start screen' }).click();
   await expect(page.getByRole('alert')).toContainText('The screen stream needs the Bridge app');
+});
+
+test('an unavailable screen shows one empty state and no Start button', async ({ page }, info) => {
+  await page.goto('/');
+  await bots(page);
+  await page.evaluate(async () => {
+    const source = '/src/lib/store.ts';
+    const { useBridge } = await import(source);
+    const p = useBridge.getState().provider;
+    const status = {
+      supported: false,
+      installed: true,
+      running: false,
+      missing: [],
+      lease: { holder: 'agent', epoch: 0 },
+    };
+    useBridge.setState({
+      provider: {
+        ...p,
+        computer: {
+          status: async () => status,
+          start: async () => ({ ...status, running: true }),
+          observe: async () => ({ ticket: 't', viewer_id: 'v' }),
+        },
+      },
+    });
+  });
+  if (info.project.name === 'mobile')
+    await page.getByRole('button', { name: 'Show agent details' }).click();
+  await page.getByRole('tab', { name: 'Screen' }).click();
+  await expect(page.getByText('Agent Screen isn’t available on this host')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Check again' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Start screen' })).toHaveCount(0);
 });
 
 test('settings are a page with saved scaling and streaming preferences', async ({ page }, info) => {
@@ -661,7 +694,7 @@ test('tool activity defaults hidden and explicit changes persist', async ({ page
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await settingsSection(page, 'Appearance');
   await page.getByLabel('Show tool activity in chats').check();
-  await page.getByRole('button', { name: 'Close settings' }).click();
+  await page.getByRole('button', { name: 'Back to app' }).click();
   await expect(page.locator('.tool-result')).toHaveCount(1);
   await expect(page.getByText('Your answer stays visible.')).toBeVisible();
   await page.reload();
@@ -918,7 +951,8 @@ test('sidebar formatting and focused routine/MCP editors', async ({ page }, info
   await expect(routine).not.toBeVisible();
   await expect(page.locator('.task-row')).toContainText('Daily notes');
   await settingsSection(page, 'MCP servers');
-  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByRole('button', { name: 'More actions for notes' }).click();
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
   const editor = page.getByRole('dialog', { name: 'Edit notes' });
   await editor.getByLabel('New API key or bearer token').fill('test-key');
   await editor.getByRole('button', { name: 'Save credential' }).click();

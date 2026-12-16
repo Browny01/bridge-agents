@@ -1,7 +1,19 @@
 import { useEffect, useState } from 'react';
-import { RefreshCw, Play, Pause, Trash2, Plus, Check, Shield, Plug } from 'lucide-react';
-import { Badge, Button } from '@bridge/ui';
-import { Group } from './settings-ui';
+import {
+  RefreshCw,
+  Play,
+  Pause,
+  Trash2,
+  Plus,
+  Check,
+  Shield,
+  Plug,
+  Gauge,
+  Clock3,
+} from 'lucide-react';
+import { Badge, Button, Chip } from '@bridge/ui';
+import { Group, RowMenu } from './settings-ui';
+import { Diagnostics } from './Diagnostics';
 import { WorkspaceDialog } from './WorkspaceDialog';
 import { McpEditor } from './McpEditor';
 import { RoutineEditor } from './RoutineEditor';
@@ -9,6 +21,46 @@ import { NativeMemory } from './NativeMemory';
 import { useBridge } from '../lib/store';
 type Row = Record<string, unknown>;
 const rows = (v: unknown): Row[] => (Array.isArray(v) ? (v as Row[]) : []);
+/**
+ * Skills carry no category yet, so group by name keywords (first match wins). ponytail: swap for
+ * the runtime's own category once `skills.list` returns one.
+ */
+const skillGroups: [string, RegExp][] = [
+  [
+    'System',
+    /imessage|find-?my|computer|desktop|screen|apple|macos|shell|terminal|file|calendar|reminder/i,
+  ],
+  ['Dev', /git|code|dev|debug|test|review|deploy|docker|sql|lint|build|api\b/i],
+  ['Web', /web|browser|search|scrap|http|url|research|news/i],
+  ['Finance', /financ|stock|crypto|invoice|bank|trad|price|market/i],
+];
+const groupOf = (r: Row) =>
+  typeof r.category === 'string' && r.category
+    ? r.category
+    : (skillGroups.find(([, re]) => re.test(String(r.name)))?.[0] ?? 'Other');
+/** Skills that reach outside the sandbox: flagged so they aren't toggled by accident. */
+const sensitive = /imessage|find-?my|computer|desktop|screen|keychain|password|ssh/i;
+/** Example routines that prefill the editor. Hermes expects cron; Bridge Native reads plain English. */
+const routineExamples = (native: boolean) => [
+  {
+    label: 'Summarise my inbox every weekday at 8am',
+    name: 'Inbox summary',
+    schedule: native ? 'every weekday at 8am' : '0 8 * * 1-5',
+    prompt: 'Summarise my unread email and flag anything that needs a reply today.',
+  },
+  {
+    label: 'Weekly report every Friday at 5pm',
+    name: 'Weekly report',
+    schedule: native ? 'every friday at 5pm' : '0 17 * * 5',
+    prompt: 'Write a short report of what got done this week and what is planned for next week.',
+  },
+  {
+    label: 'Check my site is up every hour',
+    name: 'Site check',
+    schedule: native ? 'every hour' : '0 * * * *',
+    prompt: 'Check that my website loads and tell me if it is down or slow.',
+  },
+];
 export function Management({
   section,
   initialMcp,
@@ -38,6 +90,11 @@ export function Management({
     [baseline, setBaseline] = useState(''),
     [memoryPath, setMemoryPath] = useState('');
   const [creatingRoutine, setCreatingRoutine] = useState(false);
+  const [routineSeed, setRoutineSeed] = useState<{
+    name: string;
+    schedule: string;
+    prompt: string;
+  }>();
   const [mcpOpen, setMcpOpen] = useState(Boolean(initialMcp) || autoCreate);
   const [mcp, setMcp] = useState(
     initialMcp ?? { name: '', url: '', command: '', args: '', token: '' },
@@ -49,6 +106,8 @@ export function Management({
   const [editingMcp, setEditingMcp] = useState<Row>();
   const [runs, setRuns] = useState<Row[]>([]);
   const [cap, setCap] = useState<Row>({});
+  const [onlyEnabled, setOnlyEnabled] = useState(false);
+  const [tested, setTested] = useState<Record<string, { at: number; ok: boolean }>>({});
   async function load() {
     if (!provider?.management) return;
     setBusy(true);
@@ -161,9 +220,11 @@ export function Management({
         <RoutineEditor
           advanced={data.native === true}
           id={editingRoutine}
+          initial={routineSeed}
           onClose={() => {
             setEditingRoutine(undefined);
             setCreatingRoutine(false);
+            setRoutineSeed(undefined);
           }}
           onSaved={() => void load()}
         />
@@ -180,9 +241,6 @@ export function Management({
               logs: 'Diagnostics',
             }[section] ?? section}
           </h2>
-          <p>
-            Managing {useBridge.getState().profiles.find((p) => p.id === profile)?.name ?? profile}
-          </p>
         </div>
         <Button onClick={() => void load()} disabled={busy}>
           <RefreshCw size={15} />
@@ -207,31 +265,71 @@ export function Management({
       {section === 'capabilities' && (
         <>
           <input
+            type="search"
+            className="management-search"
             aria-label="Search skills and tools"
             placeholder="Search skills and tools"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
-          {['skills', 'toolsets'].map((key) => (
-            <div key={key}>
-              <h3>{key === 'skills' ? 'Skills' : 'Toolsets'}</h3>
-              {rows(cap[key])
-                .filter((r) => String(r.name).toLowerCase().includes(search.toLowerCase()))
-                .map((r) => (
-                  <label className="management-toggle" key={String(r.name)}>
-                    <span>
-                      <strong>{String(r.label ?? r.name)}</strong>
-                      <small>{String(r.description ?? '')}</small>
-                    </span>
-                    <input
-                      type="checkbox"
-                      checked={r.enabled !== false}
-                      onChange={() => toggle(key, String(r.name))}
-                    />
-                  </label>
+          <div className="segmented" role="group" aria-label="Show">
+            {(
+              [
+                ['All', false],
+                [
+                  `Enabled (${[...rows(cap.skills), ...rows(cap.toolsets)].filter((r) => r.enabled !== false).length})`,
+                  true,
+                ],
+              ] as const
+            ).map(([label, only]) => (
+              <button
+                key={label}
+                type="button"
+                aria-pressed={onlyEnabled === only}
+                onClick={() => setOnlyEnabled(only)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {['skills', 'toolsets'].map((key) => {
+            const list = rows(cap[key]).filter(
+              (r) =>
+                String(r.name).toLowerCase().includes(search.toLowerCase()) &&
+                (!onlyEnabled || r.enabled !== false),
+            );
+            const names = key === 'skills' ? [...new Set(list.map(groupOf))].sort() : [''];
+            return (
+              <div key={key}>
+                <h3>{key === 'skills' ? 'Skills' : 'Toolsets'}</h3>
+                {names.map((group) => (
+                  <section key={group}>
+                    {group && <h4 className="management-group">{group}</h4>}
+                    {list
+                      .filter((r) => !group || groupOf(r) === group)
+                      .map((r) => (
+                        <label className="management-toggle" key={String(r.name)}>
+                          <span>
+                            <strong>
+                              {String(r.label ?? r.name)}
+                              {sensitive.test(String(r.name)) && (
+                                <Badge tone="warning">Sensitive access</Badge>
+                              )}
+                            </strong>
+                            <small>{String(r.description ?? '')}</small>
+                          </span>
+                          <input
+                            type="checkbox"
+                            checked={r.enabled !== false}
+                            onChange={() => toggle(key, String(r.name))}
+                          />
+                        </label>
+                      ))}
+                  </section>
                 ))}
-            </div>
-          ))}
+              </div>
+            );
+          })}
           <Button
             variant="primary"
             disabled={busy}
@@ -255,54 +353,97 @@ export function Management({
           {!rows(data.servers).length && !busy && (
             <p>No MCP servers connected to this agent yet.</p>
           )}
-          {rows(data.servers).map((r) => (
-            <div className="management-row mcp-connected-row" key={String(r.name)}>
-              <span className="plugin-logo">
-                {logos[String(r.name)] ? (
-                  <img src={logos[String(r.name)]} alt="" />
-                ) : (
-                  <Plug size={24} />
-                )}
-              </span>
-              <div>
-                <strong>{String(r.name)}</strong>
-                <p>
-                  {String(r.url ?? r.command ?? 'Configured server')} ·{' '}
-                  {r.enabled === false ? 'Disabled' : 'Enabled'}
-                </p>
-              </div>
-              <Button
-                disabled={busy}
-                onClick={() =>
-                  void act('capabilities.save', {
-                    enabled_mcp_servers: rows(data.servers)
-                      .filter((server) =>
-                        server.name === r.name
-                          ? server.enabled === false
-                          : server.enabled !== false,
-                      )
-                      .map((server) => server.name),
-                  })
-                }
-              >
-                {r.enabled === false ? 'Enable' : 'Disable'}
-              </Button>
-              <Button onClick={() => setEditingMcp(r)}>Edit</Button>
-              <Button disabled={busy} onClick={() => void act('mcp.test', { name: r.name })}>
-                Test connection
-              </Button>
-              <Button
-                disabled={busy}
-                aria-label={`Remove MCP server ${r.name}`}
-                onClick={() => {
-                  if (confirm(`Remove MCP server ${r.name}?`))
-                    void act('mcp.remove', { name: r.name });
-                }}
-              >
-                <Trash2 size={15} />
-              </Button>
-            </div>
-          ))}
+          {(['Enabled', 'Disabled'] as const).map((label) => {
+            const group = rows(data.servers).filter(
+              (r) => (r.enabled === false) === (label === 'Disabled'),
+            );
+            return (
+              group.length > 0 && (
+                <section key={label}>
+                  <h3>
+                    {label} ({group.length})
+                  </h3>
+                  {group.map((r) => {
+                    const name = String(r.name);
+                    const on = r.enabled !== false;
+                    const last = tested[name];
+                    const address = String(r.url ?? r.command ?? 'Configured server');
+                    return (
+                      <div className="management-row mcp-connected-row" key={name}>
+                        <span className="plugin-logo">
+                          {logos[name] ? <img src={logos[name]} alt="" /> : <Plug size={24} />}
+                        </span>
+                        <div className="mcp-copy">
+                          <strong>{name}</strong>
+                          <p className="mcp-status">
+                            <i
+                              className="status-dot"
+                              data-state={!on ? 'off' : last?.ok === false ? 'error' : 'on'}
+                              aria-hidden="true"
+                            />
+                            {!on
+                              ? 'Disabled'
+                              : last
+                                ? last.ok
+                                  ? `Tested ${new Date(last.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
+                                  : 'Last test failed'
+                                : 'Enabled · not tested yet'}
+                          </p>
+                          <p className="mcp-url" title={address}>
+                            {address}
+                          </p>
+                        </div>
+                        <input
+                          type="checkbox"
+                          className="switch"
+                          aria-label={`${on ? 'Disable' : 'Enable'} ${name}`}
+                          checked={on}
+                          disabled={busy}
+                          onChange={() =>
+                            void act('capabilities.save', {
+                              enabled_mcp_servers: rows(data.servers)
+                                .filter((server) =>
+                                  server.name === r.name
+                                    ? server.enabled === false
+                                    : server.enabled !== false,
+                                )
+                                .map((server) => server.name),
+                            })
+                          }
+                        />
+                        <RowMenu
+                          label={`More actions for ${name}`}
+                          items={[
+                            { label: 'Edit', onSelect: () => setEditingMcp(r) },
+                            {
+                              label: 'Test connection',
+                              disabled: busy,
+                              onSelect: () =>
+                                void act('mcp.test', { name: r.name }).then((ok) =>
+                                  setTested((t) => ({
+                                    ...t,
+                                    [name]: { at: Date.now(), ok: !!ok },
+                                  })),
+                                ),
+                            },
+                            {
+                              label: 'Remove',
+                              danger: true,
+                              disabled: busy,
+                              onSelect: () => {
+                                if (confirm(`Remove MCP server ${name}?`))
+                                  void act('mcp.remove', { name: r.name });
+                              },
+                            },
+                          ]}
+                        />
+                      </div>
+                    );
+                  })}
+                </section>
+              )
+            );
+          })}
           <Button onClick={() => setMcpOpen(true)}>
             <Plus size={17} />
             Add MCP server
@@ -568,10 +709,27 @@ export function Management({
             </div>
           ))}
           {!rows(data.jobs).length && !busy && (
-            <p>
-              No routines yet. Create one here, or just ask your agent in chat, for example “every
-              weekday at 8am, summarise my inbox”.
-            </p>
+            <div className="routine-empty-card routine-empty-page">
+              <Clock3 size={22} />
+              <strong>No routines yet</strong>
+              <span>
+                Routines run on their own. Create one here, ask your agent in chat, or start from an
+                example.
+              </span>
+              <div className="routine-examples">
+                {routineExamples(data.native === true).map((example) => (
+                  <Chip
+                    key={example.label}
+                    onClick={() => {
+                      setRoutineSeed(example);
+                      setCreatingRoutine(true);
+                    }}
+                  >
+                    {example.label}
+                  </Chip>
+                ))}
+              </div>
+            </div>
           )}
           {runs.length > 0 && (
             <section>
@@ -585,7 +743,7 @@ export function Management({
               ))}
             </section>
           )}
-          <Button variant="primary" onClick={() => setCreatingRoutine(true)}>
+          <Button onClick={() => setCreatingRoutine(true)}>
             <Plus size={17} />
             Create routine
           </Button>
@@ -593,9 +751,14 @@ export function Management({
       )}
       {section === 'usage' &&
         (data.available === false ? (
-          <Group title="Provider usage">
-            <p className="s-row s-empty">Hermes does not report usage for this account/provider.</p>
-          </Group>
+          <div className="s-empty-state">
+            <Gauge size={28} strokeWidth={1.5} aria-hidden="true" />
+            <strong>Usage isn’t available for this provider yet</strong>
+            <p>
+              Hermes doesn’t report usage for this agent’s account or provider. Check the provider’s
+              own dashboard for plan limits and spend.
+            </p>
+          </div>
         ) : (
           <Group title={String(data.plan_name ?? 'Provider usage')}>
             {([data.plan_bar, data.topup_bar].filter(Boolean) as Row[]).map((r, i) => (
@@ -616,33 +779,15 @@ export function Management({
           </Group>
         ))}
       {section === 'logs' && (
-        <>
-          <Group
-            title="Host log"
-            description="Recent host diagnostics. Credentials are redacted before display."
-          >
-            <pre className="diagnostic-log">
-              {(Array.isArray(data.lines)
-                ? data.lines.map(String).join('\n')
-                : String(data.content ?? 'No log entries.')
-              ).replace(
-                /(bearer\s+|(?:api[_-]?key|token|password|secret)\s*[=:]\s*)[^\s,;]+/gi,
-                '$1[redacted]',
-              )}
-            </pre>
-          </Group>
-          <Group title="Connection">
-            <div className="s-row">
-              <div className="s-row-copy">
-                <span>Connection state</span>
-                <small>Host logs can include prompts and file paths; review before sharing.</small>
-              </div>
-              <div className="s-row-control">
-                <Badge>{useBridge.getState().status}</Badge>
-              </div>
-            </div>
-          </Group>
-        </>
+        <Diagnostics
+          text={(Array.isArray(data.lines)
+            ? data.lines.map(String).join('\n')
+            : String(data.content ?? 'No log entries.')
+          ).replace(
+            /(bearer\s+|(?:api[_-]?key|token|password|secret)\s*[=:]\s*)[^\s,;]+/gi,
+            '$1[redacted]',
+          )}
+        />
       )}
     </section>
   );

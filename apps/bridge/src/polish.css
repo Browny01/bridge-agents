@@ -3894,6 +3894,17 @@ kbd {
 .computer-empty > svg {
   color: var(--faint);
 }
+.computer-empty strong {
+  color: var(--text);
+  font-size: 0.93rem;
+  font-weight: 600;
+}
+.computer-empty p {
+  max-width: 24rem;
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
 
 /* Touch screens: actions on the latest message, and on any message you tap. */
 @media (hover: none) {
@@ -4131,4 +4142,156 @@ kbd {
 .evolution-row small {
   color: var(--faint);
   font-size: 0.72rem;
+}
+
+/* Plugins: labelled add action and footer note */
+.plugin-add {
+  flex-shrink: 0;
+  align-self: center;
+  padding: 0.3rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--text);
+  font-size: 0.82rem;
+  font-weight: 500;
+}
+.plugin-card:hover .plugin-add {
+  background: var(--selected);
+}
+.directory-footer {
+  margin: 0;
+  color: var(--faint);
+  font-size: 0.78rem;
+  text-align: center;
+}
+
+/* Sidebar rows: one 36px avatar slot, provider chip, right-aligned time, status dot. */
+.bot-row {
+  height: auto;
+  min-height: 3.6rem;
+}
+.bot-avatar-slot {
+  position: relative;
+  display: grid;
+  flex: none;
+  width: 2.25rem;
+  height: 2.25rem;
+}
+.bot-row .bot-avatar {
+  width: 100%;
+  height: 100%;
+}
+.bot-status {
+  position: absolute;
+  right: -0.1rem;
+  bottom: -0.1rem;
+  width: 0.65rem;
+  height: 0.65rem;
+  border: 2px solid var(--bg);
+  border-radius: 50%;
+  background: var(--muted);
+}
+.bot-status[data-status='running'] {
+  background: var(--accent, var(--text));
+  animation: working-pulse 2s ease-in-out infinite;
+}
+.bot-status[data-status='error'] {
+  background: var(--error);
+}
+.bot-line strong {
+  min-width: 0;
+}
+.bot-line time {
+  flex: none;
+}
+.bot-preview {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+}
+.bot-chip {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  padding: 0 0.4rem;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--muted);
+  font-size: 0.7rem;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bot-snippet {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bot-platform {
+  display: inline-grid;
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  color: var(--muted);
+}
+.bot-platform > .platform-mark,
+.bot-platform > .bridge-native-icon {
+  width: 100%;
+  height: 100%;
+  border-radius: 0.25rem;
+  object-fit: contain;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+}
+.bot-platform > span.platform-mark {
+  background-color: currentColor;
+}
+
+/* Right panel: collapsed instructions preview, no native resize grips, model advanced block. */
+.agent-section textarea {
+  resize: none;
+}
+.instructions-preview {
+  display: -webkit-box;
+  width: 100%;
+  padding: 0.65rem 0.85rem;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 0.8rem;
+  background: color-mix(in srgb, var(--text) 3.5%, var(--bg));
+  color: var(--text);
+  font-size: 0.88rem;
+  line-height: 1.55;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+.instructions-preview[data-long] {
+  mask-image: linear-gradient(to bottom, #000 65%, transparent);
+}
+.instructions-preview:hover {
+  border-color: var(--line-strong, var(--muted));
+}
+.advanced-toggle {
+  justify-self: start;
+}
+.advanced-toggle svg {
+  transition: transform 0.15s;
+}
+.advanced-toggle svg[data-open='true'] {
+  rotate: 90deg;
+}
+.model-advanced {
+  display: grid;
+  gap: 0.75rem;
+  padding-left: 0.6rem;
+  border-left: 2px solid var(--line);
 }

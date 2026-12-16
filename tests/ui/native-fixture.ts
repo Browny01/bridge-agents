@@ -157,16 +157,24 @@ export async function connectNative(
 
   await page.goto('/');
   await page.locator('.welcome').getByRole('button', { name: 'Connect your first agent' }).click();
+  // Phones cannot host Bridge Native, so they have no Start button: connect through the same
+  // action Start runs.
+  const start = page.getByRole('button', { name: 'Start local Bridge Native' });
+  const phone = !(await page.evaluate(() => matchMedia('(min-width: 760px)').matches));
   if (mode === 'manual')
     await expect(page.getByText(/Run bridge serve on this computer/)).toBeVisible();
-  else await expect(page.getByText('Bridge Native — Included with Bridge')).toBeVisible();
+  else if (phone) await expect(start).toBeHidden();
+  else await expect(start).toBeVisible();
   if (mode === 'retry') {
     await expect(page.getByText('Check runtime.toml and retry.')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Connect local Bridge Native' })).toHaveText(
-      'Retry',
-    );
+    if (!phone) await expect(start).toHaveText('Retry');
   }
-  await page.getByRole('button', { name: /Connect local Bridge Native/ }).click();
+  if (phone)
+    await page.evaluate(async () => {
+      const path = '/src/components/Connections.tsx';
+      await (await import(path)).connectLocalNative();
+    });
+  else await start.click();
   await expect(page.getByPlaceholder('Message Fixture Agent')).toBeVisible();
   await expect.poll(() => calls.some((call) => call.method === 'sessions.get')).toBe(true);
   return {
