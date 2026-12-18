@@ -82,7 +82,12 @@ jobs:
       # Desktop tests run a real virtual desktop: Xvnc, accessibility, OCR and two small apps.
       - name: Desktop test dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y tigervnc-standalone-server at-spi2-core dbus tesseract-ocr python3-gi gir1.2-gtk-3.0 python3-tk openbox
+        # Runner images ship a packages.microsoft.com apt source. When it is unsigned or returns 403,
+        # `apt-get update` fails the job. None of these packages come from it, so drop it first.
+        run: |
+          sudo grep -rlE 'packages\.microsoft\.com' /etc/apt/sources.list /etc/apt/sources.list.d 2>/dev/null | xargs -r sudo rm -f
+          sudo apt-get update
+          sudo apt-get install -y tigervnc-standalone-server at-spi2-core dbus tesseract-ocr python3-gi gir1.2-gtk-3.0 python3-tk openbox
       - run: cargo fmt --manifest-path native/Cargo.toml --check
       - run: cargo clippy --locked --manifest-path native/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --locked --manifest-path native/Cargo.toml
