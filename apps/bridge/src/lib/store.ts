@@ -1,3 +1,4 @@
+import { relay } from './relay';
 import { useActivity } from './activity';
 import { alertFor, showSystemAlert, windowFocused } from './notify';
 import { usePreferences } from './preferences';
@@ -155,6 +156,7 @@ function clearRetry() {
   retryTimer = undefined;
 }
 function retryConnection(config: ConnectionConfig) {
+  if (config.url.startsWith('relay:')) return;
   clearRetry();
   retryTimer = setTimeout(
     () => {
@@ -184,6 +186,8 @@ function removeBackground(id: string) {
 }
 
 function makeConnection(config: ConnectionConfig, token: string, remember: boolean) {
+  if (config.provider === 'hermes' && config.url.startsWith('relay:'))
+    return { provider: new HermesProvider(() => relay().connect(config.url)) } as OpenConnection;
   if (config.provider === 'openai')
     return {
       provider: new OpenAIProvider(
@@ -569,8 +573,9 @@ export const useBridge = create<BridgeState>((set, get) => ({
       if (event.type === 'connection.closed') {
         set({
           status: 'error',
-          error:
-            'Connection lost. Reconnecting automatically… Your agents keep running on their host.',
+          error: config.url.startsWith('relay:')
+            ? 'Sharing ended. Refresh agents in Account settings to reconnect.'
+            : 'Connection lost. Reconnecting automatically… Your agents keep running on their host.',
         });
         retryConnection(config);
         return;
@@ -619,7 +624,10 @@ export const useBridge = create<BridgeState>((set, get) => ({
         return;
       }
       const connections = [...get().connections.filter((c) => c.id !== config.id), config];
-      localStorage.setItem(configsKey, JSON.stringify(connections));
+      localStorage.setItem(
+        configsKey,
+        JSON.stringify(connections.filter((c) => !c.url.startsWith('relay:'))),
+      );
       activeConnection = entry;
       set({
         provider,
@@ -708,6 +716,7 @@ export const useBridge = create<BridgeState>((set, get) => ({
     sessionTokens.delete(id);
     if (!config) return;
     if (
+      !config.url.startsWith('relay:') &&
       config.local !== true &&
       !get().connections.some((c) => c.id !== id && c.url === config.url)
     ) {
@@ -728,7 +737,10 @@ export const useBridge = create<BridgeState>((set, get) => ({
     get().disconnect(id);
     setConnectionPaused(id, false);
     const connections = get().connections.filter((c) => c.id !== id);
-    localStorage.setItem(configsKey, JSON.stringify(connections));
+    localStorage.setItem(
+      configsKey,
+      JSON.stringify(connections.filter((c) => !c.url.startsWith('relay:'))),
+    );
     set({ connections });
   },
   setProfile: async (profile) => {

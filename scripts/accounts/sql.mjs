@@ -1,6 +1,6 @@
 export const queries = {
   create:
-    'INSERT OR IGNORE INTO accounts (credential, email_hash) SELECT ?, ? WHERE (SELECT COUNT(*) FROM accounts) < ?',
+    'INSERT OR IGNORE INTO accounts (credential, email_hash, account_id) SELECT ?1, ?2, ?4 WHERE (SELECT COUNT(*) FROM accounts) < ?3',
   emailOwner: 'SELECT credential FROM accounts WHERE email_hash = ?',
   owner: 'SELECT 1 FROM accounts WHERE credential = ?',
   lookup: `SELECT revision, snapshot FROM accounts WHERE

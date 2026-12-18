@@ -1,3 +1,4 @@
+import { relay } from './relay.mjs';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
@@ -51,6 +52,21 @@ export function accountServer(
         'utf8',
       ),
     );
+  if (
+    !db
+      .prepare('PRAGMA table_info(accounts)')
+      .all()
+      .some((c) => c.name === 'account_id')
+  )
+    db.exec(
+      'BEGIN;' +
+        readFileSync(
+          new URL('./cloudflare/migrations/0005_account_id.sql', import.meta.url),
+          'utf8',
+        ) +
+        'COMMIT;',
+    );
+  const hub = relay(db);
   const statements = Object.fromEntries(
     Object.entries(queries).map(([name, sql]) => [name, db.prepare(sql)]),
   );
@@ -68,7 +84,10 @@ export function accountServer(
       verifyEmail: (...args) => statements.verifyEmail.get(...args),
       resetPassword: (...args) => statements.resetPassword.get(...args),
       prune: (...args) => statements.prune.run(...args),
-      lookup: (...args) => statements.lookup.get(...args),
+      lookup: (...args) => {
+        const row = statements.lookup.get(...args);
+        return row && { ...row, relayAvailable: true };
+      },
       update: (...args) => statements.update.run(...args).changes === 1,
       issue: (owner, claim, sealed, expires, now) => {
         statements.expire.run(now);
@@ -97,14 +116,33 @@ export function accountServer(
     attempts.set(bucket, count);
     return count > (req.method === 'POST' ? 30 : 180);
   }
+  let relayWindow = 0;
+  let relayCount = 0;
+  function limitedRelay() {
+    const second = Math.floor(Date.now() / 1000);
+    if (second !== relayWindow) {
+      relayWindow = second;
+      relayCount = 0;
+    }
+    return ++relayCount > 256;
+  }
   const server = createServer(async (req, res) => {
-    const result = await api({
-      path: req.url,
-      method: req.method,
-      authorization: req.headers.authorization,
-      limited: () => limited(req),
-      body: req,
-    });
+    const result =
+      req.url === '/v1/relay'
+        ? limitedRelay()
+          ? { status: 429, body: { error: 'Relay busy' } }
+          : await hub
+              .handle(req)
+              .catch(() => ({ status: 503, body: { error: 'Relay unavailable' } }))
+        : await api({
+            path: req.url,
+            method: req.method,
+            authorization: req.headers.authorization,
+            limited: () => limited(req),
+            body: req,
+          });
+    if (result.status === 200 && ['/v1/devices/revoke', '/v1/password/reset'].includes(req.url))
+      hub.sweep();
     res.writeHead(result.status, {
       'Content-Type': 'application/json',
       'Cache-Control': 'no-store',
@@ -115,6 +153,9 @@ export function accountServer(
     res.end(JSON.stringify(result.body));
   });
   server.requestTimeout = 15000;
-  server.on('close', () => db.close());
+  server.on('close', () => {
+    hub.stop();
+    db.close();
+  });
   return server;
 }
