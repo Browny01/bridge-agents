@@ -1,3 +1,4 @@
+import { SharedAgents } from './SharedAgents';
 import { useState, type FormEvent } from 'react';
 import { ChevronDown, ImageUp } from 'lucide-react';
 import { Group, Row } from './settings-ui';
@@ -347,6 +348,7 @@ export function AccountSettings() {
               )}
             </Row>
           </Group>
+          {account.relayAvailable && <SharedAgents />}
           <Group title="Signed-in devices">
             <Row title="Devices" hint="Revoke account access for devices you no longer use.">
               <Button variant="ghost" disabled={busy} onClick={() => void manageDevices()}>

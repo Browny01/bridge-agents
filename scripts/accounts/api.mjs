@@ -183,7 +183,7 @@ export function accountAPI(store, invitation, registrationLimit, sendMail) {
         const email = normalizedEmail(payload.email);
         if (!email) return error(400, 'Enter a valid email address');
         const emailHash = emailDigest(email);
-        await store.create(credential, emailHash, registrationLimit);
+        await store.create(credential, emailHash, registrationLimit, randomUUID());
         const owner = await store.emailOwner(emailHash);
         if (owner && owner.credential !== credential)
           return error(422, 'Account already exists. Sign in instead.');

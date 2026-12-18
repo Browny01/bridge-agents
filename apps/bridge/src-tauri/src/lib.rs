@@ -168,6 +168,7 @@ async fn account_request(
     let mut url = endpoint(&origin)?;
     url.set_path(match operation.as_deref() {
         None => "/v1/account",
+        Some("relay") if method == "POST" => "/v1/relay",
         Some("security") if method == "GET" => "/v1/security",
         Some("verify") if method == "POST" => "/v1/email/verify",
         Some("reset") if method == "POST" => "/v1/password/reset",
@@ -178,11 +179,16 @@ async fn account_request(
         Some("claim") if method == "POST" => "/v1/pairing/claim",
         _ => return Err("Invalid account operation".into()),
     });
+    let bound = if operation.as_deref() == Some("relay") {
+        1 << 20
+    } else {
+        8192
+    };
     if auth.len() != 44
         || !matches!(method.as_str(), "GET" | "PUT" | "POST")
         || body
             .as_ref()
-            .is_some_and(|value| value.to_string().len() > 8192)
+            .is_some_and(|value| value.to_string().len() > bound)
     {
         return Err("Invalid account request".into());
     }
@@ -216,6 +222,7 @@ async fn account_request(
         503 if matches!(operation.as_deref(), Some("verify" | "reset")) => {
             return Err("Account email delivery is unavailable. Contact the account server operator.".into());
         }
+        403 | 410 if operation.as_deref() == Some("relay") => return Err("Relay session ended".into()),
         403 => return Err("Registration invite was refused".into()),
         409 => return Err("account_conflict".into()),
         422 => return Err("An account already exists for this email. Sign in instead.".into()),
@@ -228,7 +235,7 @@ async fn account_request(
         .await
         .map_err(|_| "Account response interrupted")?
     {
-        if bytes.len() + chunk.len() > 8192 {
+        if bytes.len() + chunk.len() > bound {
             return Err("Account response is too large".into());
         }
         bytes.extend_from_slice(&chunk);

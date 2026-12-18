@@ -1,3 +1,4 @@
+import { Relay, setRelay } from './relay';
 import { invoke } from '@tauri-apps/api/core';
 import { validateEndpoint } from '@bridge/core';
 import { create } from 'zustand';
@@ -7,14 +8,19 @@ import { useBridge } from './store';
 
 type Appearance = ReturnType<typeof appearance>;
 export type AccountDevice = { id: string; name: string; current: 0 | 1; expires: number };
-type Snapshot = { revision: number; snapshot: string | null };
+type Snapshot = { relayAvailable?: boolean; revision: number; snapshot: string | null };
 const originKey = 'bridge.account.origin.v2';
 const encoder = new TextEncoder();
 const encode = (value: ArrayBuffer | Uint8Array) =>
   btoa(String.fromCharCode(...(value instanceof Uint8Array ? value : new Uint8Array(value))));
 const decode = (value: string) => Uint8Array.from(atob(value), (c) => c.charCodeAt(0));
 type SharedHost = { origin: string; name: string };
-export const useAccount = create<{ origin?: string; error?: string; hosts: SharedHost[] }>(() => ({
+export const useAccount = create<{
+  relayAvailable?: boolean;
+  origin?: string;
+  error?: string;
+  hosts: SharedHost[];
+}>(() => ({
   hosts: [],
 }));
 
@@ -120,6 +126,7 @@ function credential(origin: string, action: 'read' | 'write' | 'forget', value?:
 }
 
 const operationPaths = {
+  relay: '/v1/relay',
   security: '/v1/security',
   verify: '/v1/email/verify',
   reset: '/v1/password/reset',
@@ -334,7 +341,12 @@ async function joinAccount(
   if (generation !== accountGeneration) return;
   stop?.();
   if (!personalWeb) localStorage.setItem(originKey, origin);
-  useAccount.setState({ origin, error: undefined });
+  useAccount.setState({ relayAvailable: row.relayAvailable, origin, error: undefined });
+  setRelay(
+    row.relayAvailable
+      ? new Relay((body) => accountRequest(origin, token, 'POST', body, 'relay'), encryptionKey)
+      : undefined,
+  );
   startSync(origin, token, cipher, row, settings);
 }
 
@@ -363,8 +375,17 @@ async function clearAccount(origin?: string) {
   ++accountGeneration;
   stop?.();
   stop = undefined;
+  const bridge = useBridge.getState();
+  if (bridge.connectionId?.startsWith('relay:')) bridge.disconnect(bridge.connectionId);
+  for (const c of bridge.connections) if (c.url.startsWith('relay:')) void bridge.remove(c.id);
+  setRelay();
   localStorage.removeItem(originKey);
-  useAccount.setState({ origin: undefined, error: undefined, hosts: [] });
+  useAccount.setState({
+    relayAvailable: undefined,
+    origin: undefined,
+    error: undefined,
+    hosts: [],
+  });
   if (origin) await credential(origin, 'forget');
 }
 
