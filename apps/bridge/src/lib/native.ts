@@ -126,6 +126,7 @@ export async function openRuntimeSocket(
   config: ConnectionConfig,
   token: string,
   remember: boolean,
+  relay = false,
 ): Promise<WireSocket> {
   if (nativeAvailable) {
     const socket = new NativeGateway();
@@ -141,7 +142,13 @@ export async function openRuntimeSocket(
       }
     };
     socket.id = await invoke<number>('open_runtime', {
-      options: { url: config.url, local: !!config.local, token, remember },
+      options: {
+        url: config.url,
+        local: !!config.local,
+        token,
+        remember,
+        ...(relay ? { relay: true } : {}),
+      },
       events,
     });
     return socket;

@@ -1,8 +1,25 @@
 import type { ConnectionConfig, WireSocket } from '@bridge/core';
-import { NativeGateway } from './native';
+import { openClawHost } from './relay-openclaw';
+import { NativeGateway, openRuntimeSocket } from './native';
 import { create } from 'zustand';
 
-type Agent = { id: string; name: string };
+type Kind = 'hermes' | 'native' | 'openclaw';
+type Agent = { id: string; name: string; kind?: Kind };
+export function shareKind(c: ConnectionConfig): Kind | undefined {
+  if (c.url.startsWith('relay:')) return;
+  if (c.provider === 'hermes' || c.provider === 'native') return c.provider;
+  if (c.provider === 'openai' && c.platform === 'openclaw') return 'openclaw';
+}
+export function sharedConfig(host: string, a: Agent): ConnectionConfig {
+  const url = 'relay:' + host + ':' + a.id;
+  const common = { id: url, name: a.name, url };
+  if (a.kind === 'openclaw') return { ...common, provider: 'openai', platform: 'openclaw' };
+  return { ...common, provider: a.kind === 'native' ? 'native' : 'hermes' };
+}
+function context(host: string, agent: string, id: string, kind: Kind) {
+  return JSON.stringify(kind === 'hermes' ? [host, agent, id] : [host, agent, id, kind]);
+}
+
 export type Host = Agent & { current: boolean; agents: Agent[] };
 type Event = { type: 'open' | 'data' | 'close'; id: string; agent: string; data: string };
 type Request = <T>(body: object) => Promise<T>;
@@ -101,13 +118,21 @@ export class Relay {
     for (const client of this.clients) client.close();
   }
   async share(configs: ConnectionConfig[]) {
-    if (configs.some((c) => c.provider !== 'hermes' || c.url.startsWith('relay:')))
-      throw new Error('Choose a direct Hermes connection.');
+    const kinds = configs.map(shareKind);
+    if (kinds.includes(undefined)) throw new Error('Choose a supported direct connection.');
     const { id, agents } = await this.request<{ id: string; agents: Agent[] }>({
       action: 'register',
+      kinds,
       names: configs.map((c) => c.name),
     });
     if (this.stopped) return;
+    if (
+      agents.length !== configs.length ||
+      agents.some((a, i) => (a.kind ?? 'hermes') !== kinds[i])
+    ) {
+      await this.revoke(id);
+      throw new Error('Update the account server to share these providers.');
+    }
     this.endHost();
     this.host = id;
     useSharing.setState({ host: id, error: undefined });
@@ -127,9 +152,13 @@ export class Relay {
       if (e.type !== 'open' || peer) continue;
       const config = configs.get(e.agent);
       if (!config) continue;
-      const channel = await transcript(this.secret, JSON.stringify([host, e.agent, e.id]), true);
+      const channel = await transcript(
+        this.secret,
+        context(host, e.agent, e.id, shareKind(config)!),
+        true,
+      );
       if (this.host !== host) return;
-      let gateway: NativeGateway | undefined;
+      let gateway: WireSocket | undefined;
       let sending = Promise.resolve();
       const challenge = crypto.randomUUID();
       const close = () => {
@@ -155,7 +184,12 @@ export class Relay {
             if (this.host !== host || !this.peers.has(e.id)) return;
             if (gateway) return await gateway.send(text);
             if (text !== challenge) return close();
-            gateway = await NativeGateway.open(config, '', false);
+            gateway =
+              config.provider === 'native'
+                ? await openRuntimeSocket(config, '', false, true)
+                : config.provider === 'openai'
+                  ? openClawHost(config)
+                  : await NativeGateway.open(config, '', false);
             if (this.host !== host || !this.peers.has(e.id)) return gateway.close();
             gateway.onclose = close;
             gateway.onmessage = forward;
@@ -167,12 +201,12 @@ export class Relay {
       forward(challenge);
     }
   }
-  async connect(url: string): Promise<WireSocket> {
+  async connect(url: string, kind: Kind = 'hermes'): Promise<WireSocket> {
     const [, host, agent] = url.split(':');
     const { ticket } = await this.request<{ ticket: string }>({ action: 'ticket', host, agent });
     if (this.stopped) throw new Error('Signed out');
     const { id } = await this.request<{ id: string }>({ action: 'open', host, agent, ticket });
-    const channel = await transcript(this.secret, JSON.stringify([host, agent, id]), false);
+    const channel = await transcript(this.secret, context(host, agent, id, kind), false);
     let sending = Promise.resolve();
     const close = () => {
       if (!this.clients.delete(socket)) return;

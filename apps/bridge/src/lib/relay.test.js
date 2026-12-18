@@ -1,3 +1,8 @@
+import { BridgeNativeProvider } from '@bridge/native';
+import * as native from './native';
+import * as agent from './agent-http';
+import { openClawHost, SharedOpenClaw } from './relay-openclaw';
+import { shareKind, sharedConfig } from './relay';
 import { test, expect, vi } from 'vitest';
 import { once } from 'node:events';
 import { randomBytes } from 'node:crypto';
@@ -111,5 +116,172 @@ test('two devices connect a real Hermes provider through an opaque relay and rev
     open.mockRestore();
     server.closeAllConnections();
     server.close();
+  }
+});
+
+test('only direct OpenClaw, Native and Hermes connections can be registered', () => {
+  for (const [provider, platform] of [
+    ['openai', 'ollama'],
+    ['link', 'grok-bot'],
+    ['link', 'muse'],
+    ['acp', 'muse-code'],
+  ]) {
+    expect(shareKind({ provider, platform, url: 'https://example.test' })).toBeUndefined();
+  }
+  expect(shareKind({ provider: 'native', url: 'relay:host:agent' })).toBeUndefined();
+  expect(sharedConfig('h', { id: 'a', name: 'legacy' }).provider).toBe('hermes');
+});
+
+test('one host streams OpenClaw and routes Native RPCs until revoked', async () => {
+  const invite = key(),
+    password = key(),
+    secret = key();
+  const server = accountServer(':memory:', invite);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const wire = [];
+  async function post(path, token, body) {
+    const data = JSON.stringify(body);
+    if (path === 'relay') wire.push(data);
+    const response = await globalThis.fetch(
+      'http://127.0.0.1:' + server.address().port + '/v1/' + path,
+      { method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: data },
+    );
+    if (!response.ok) throw new Error(String(response.status));
+    return response.json();
+  }
+  const device = async (name) => {
+    const { token } = await post('devices/enroll', password, { name });
+    return new Relay((body) => post('relay', token, body), secret);
+  };
+  const runtime = new NativeGateway();
+  runtime.close = vi.fn();
+  runtime.send = vi.fn(async (text) => {
+    const { method, id } = JSON.parse(text);
+    const results = {
+      'runtime.describe': { seq: 0 },
+      'events.subscribe': {},
+      'agents.list': [{ id: 'bot', name: 'Private bot' }],
+    };
+    runtime.onmessage(JSON.stringify({ id, result: results[method] }));
+  });
+  const open = vi.spyOn(native, 'openRuntimeSocket').mockResolvedValue(runtime);
+  const request = vi.fn(async () => ({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({ data: [{ id: 'openclaw/ops' }] }),
+  }));
+  let active;
+  const stream = vi.fn(async (req, chunk, signal) => {
+    if (JSON.parse(req.body).messages[0].content === 'wait') {
+      active = signal;
+      await new Promise((resolve) => signal.addEventListener('abort', resolve));
+    } else {
+      chunk('data: {"choices":[{"delta":');
+      chunk('{"content":"private reply"}}]}\n\ndata: [DONE]\n\n');
+    }
+    return { status: 200, contentType: 'text/event-stream', body: '' };
+  });
+  const http = vi.spyOn(agent, 'agentHttp').mockReturnValue({ request, stream });
+  let host, client;
+  try {
+    await post('account', password, { invite, email: 'mixed@example.test' });
+    host = await device('Laptop');
+    client = await device('Phone');
+    const local = { provider: 'native', local: true, url: 'http://127.0.0.1', name: 'Runtime' };
+    const claw = {
+      provider: 'openai',
+      platform: 'openclaw',
+      url: 'https://private.test',
+      path: '/prefix/v1',
+      name: 'Claw',
+    };
+    await expect(post('relay', password, { action: 'list' })).rejects.toThrow('401');
+    await host.share([local, claw]);
+    const {
+      hosts: [h],
+    } = await client.list();
+    expect(h.agents.map((a) => a.kind)).toEqual(['native', 'openclaw']);
+    const [n, c] = h.agents.map((a) => sharedConfig(h.id, a));
+    await expect(client.connect(c.url, 'native')).rejects.toThrow();
+    const bridge = new BridgeNativeProvider(() => client.connect(n.url, 'native'));
+    await bridge.connect();
+    expect(open).toHaveBeenCalledWith(local, '', false, true);
+    expect((await bridge.profiles())[0].name).toBe('Private bot');
+    const provider = new SharedOpenClaw(() => client.connect(c.url, 'openclaw'));
+    const events = [];
+    provider.subscribe((e) => events.push(e));
+    await provider.connect();
+    expect(http).toHaveBeenCalledWith(claw, '', false);
+    expect(request.mock.calls[0][0].path).toBe('/prefix/v1/models');
+    const profile = (await provider.profiles())[0].id;
+    const { id } = await provider.create(profile);
+    await provider.submit(id, profile, 'secret prompt');
+    await vi.waitFor(() =>
+      expect(events.find((e) => e.type === 'message.complete')?.payload.text).toBe('private reply'),
+    );
+    expect(stream.mock.calls[0][0]).toMatchObject({
+      path: '/prefix/v1/chat/completions',
+      method: 'POST',
+      headers: { 'x-openclaw-session-key': 'bridge-' + id },
+    });
+    expect(wire.join('')).not.toMatch(
+      /private|secret prompt|runtime.describe|openclaw\/ops|agents.list/,
+    );
+    await provider.submit(id, profile, 'wait');
+    await vi.waitFor(() => expect(active).toBeDefined());
+    await provider.cancel(id);
+    await vi.waitFor(() => expect(active.aborted).toBe(true));
+    active = undefined;
+    await provider.submit(id, profile, 'wait');
+    await vi.waitFor(() => expect(active).toBeDefined());
+    await client.revoke(h.id);
+    await vi.waitFor(() => {
+      expect(active.aborted).toBe(true);
+      expect(runtime.close).toHaveBeenCalled();
+      expect(events.some((e) => e.type === 'connection.closed')).toBe(true);
+    });
+  } finally {
+    host?.stop();
+    client?.stop();
+    http.mockRestore();
+    open.mockRestore();
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test('OpenClaw accepts only host-defined routes and ignores peer headers', async () => {
+  const request = vi.fn(async () => ({ status: 404, body: '', contentType: 'text/plain' }));
+  const stream = vi.fn();
+  const http = vi.spyOn(agent, 'agentHttp').mockReturnValue({ request, stream });
+  try {
+    const socket = openClawHost({
+      url: 'https://gateway.test',
+      path: '/proxy',
+      model: 'openclaw/default',
+    });
+    const replies = [];
+    socket.onmessage = (text) => replies.push(JSON.parse(text));
+    socket.send(
+      JSON.stringify({
+        op: 'models',
+        id: 1,
+        path: '/admin',
+        headers: { authorization: 'untrusted' },
+      }),
+    );
+    socket.send(JSON.stringify({ op: 'delete', id: 2, path: '/admin' }));
+    socket.send(JSON.stringify({ op: 'chat', id: 3, session: 'invalid', body: '{}' }));
+    await vi.waitFor(() => expect(replies).toHaveLength(3));
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0][0]).toEqual({ path: '/proxy/v1/models' });
+    expect(stream).not.toHaveBeenCalled();
+    expect(replies.filter((r) => r.error)).toHaveLength(2);
+    expect(JSON.parse(replies.find((r) => r.id === 1).result.body).data).toEqual([
+      { id: 'openclaw/default' },
+    ]);
+  } finally {
+    http.mockRestore();
   }
 });

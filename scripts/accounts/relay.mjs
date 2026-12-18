@@ -103,9 +103,16 @@ export function relay(db, now = () => Date.now()) {
         p.names.some((n) => typeof n !== 'string' || !n.trim() || n.length > 80)
       )
         return fail(400);
+      const kinds = p.kinds === undefined ? p.names.map(() => 'hermes') : p.kinds;
+      if (
+        !Array.isArray(kinds) ||
+        kinds.length !== p.names.length ||
+        kinds.some((k) => !['hermes', 'native', 'openclaw'].includes(k))
+      )
+        return fail(400);
       for (const h of owned) if (h.device.id === row.id) revoke(h);
       const id = randomUUID();
-      const agents = p.names.map((name) => ({ id: randomUUID(), name }));
+      const agents = p.names.map((name, i) => ({ id: randomUUID(), name, kind: kinds[i] }));
       hosts.set(id, { ...mailbox(device), id, agents });
       return ok({ id, agents });
     }
