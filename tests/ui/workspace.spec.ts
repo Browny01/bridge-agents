@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { settingsSection } from './native-fixture';
 
 async function bots(page: Page) {
@@ -519,6 +519,16 @@ test('working status uses the selected agent identity', async ({ page }) => {
   await expect(page.locator('.bot-working .bot-avatar')).toBeVisible();
 });
 
+// Radix places a menu after it measures it, so the first frames can sit past the screen edge.
+async function expectInsideViewport(page: Page, menu: Locator) {
+  await expect
+    .poll(async () => {
+      const box = await menu.boundingBox();
+      return box ? box.x + box.width : Infinity;
+    })
+    .toBeLessThanOrEqual(page.viewportSize()!.width + 1);
+}
+
 test('floating menus stay anchored at every interface scale', async ({ page }, info) => {
   await page.goto('/');
   await bots(page);
@@ -538,7 +548,7 @@ test('floating menus stay anchored at every interface scale', async ({ page }, i
     // The menu opens over its button (shifted inward near the screen edge).
     expect(b!.x).toBeLessThan(a!.x + a!.width);
     expect(b!.x + b!.width).toBeGreaterThan(a!.x);
-    expect(b!.x + b!.width).toBeLessThanOrEqual(page.viewportSize()!.width + 1);
+    await expectInsideViewport(page, menu);
     await page.keyboard.press('Escape');
     const headerTrigger = page.locator('[aria-label="Conversation options"]');
     await headerTrigger.click();
@@ -548,7 +558,7 @@ test('floating menus stay anchored at every interface scale', async ({ page }, i
     // On phones a wide menu shifts inward to stay inside the viewport.
     expect(dropBox!.x).toBeLessThan(headerBox!.x + headerBox!.width);
     expect(dropBox!.x + dropBox!.width).toBeGreaterThan(headerBox!.x);
-    expect(dropBox!.x + dropBox!.width).toBeLessThanOrEqual(page.viewportSize()!.width + 1);
+    await expectInsideViewport(page, page.getByRole('menu'));
     await page.keyboard.press('Escape');
   }
   if (info.project.name === 'desktop') {

@@ -623,6 +623,8 @@ label {
   z-index: 60;
   min-width: 12.85714rem;
   max-height: 25rem;
+  /* Never wider than the screen, so a menu at a large interface scale can't spill past the edge. */
+  max-width: calc(var(--radix-dropdown-menu-content-available-width, 100vw) - 0.5rem);
   overflow: auto;
   background: var(--panel);
   padding: 0.35714rem;
