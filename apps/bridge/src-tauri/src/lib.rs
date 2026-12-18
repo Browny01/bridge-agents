@@ -59,6 +59,8 @@ struct GatewayOptions {
     token: Option<String>,
     local: bool,
     remember: bool,
+    #[serde(default)]
+    relay: bool,
 }
 
 fn endpoint(raw: &str) -> Result<Url, String> {
@@ -520,7 +522,8 @@ async fn open_runtime(
         .get_mut(&id)
     {
         socket.runtime = true;
-        socket.local = options.local;
+        // A relayed peer gets the remote allowlist even when the host runs the runtime.
+        socket.local = options.local && !options.relay;
     }
     if options.remember
         && !options.local
@@ -556,7 +559,10 @@ fn permitted_runtime_frame(text: &str, local: bool) -> bool {
     let Ok(frame) = serde_json::from_str::<Value>(text) else {
         return false;
     };
-    if frame["jsonrpc"] != "2.0" || frame["id"].is_null() {
+    if (!local && frame.get("adminToken").is_some())
+        || frame["jsonrpc"] != "2.0"
+        || frame["id"].is_null()
+    {
         return false;
     }
     if matches!(
@@ -1544,6 +1550,10 @@ mod tests {
         let provider = r#"{"jsonrpc":"2.0","id":1,"method":"providers.save","params":{}}"#;
         assert!(permitted_runtime_frame(provider, true));
         assert!(!permitted_runtime_frame(provider, false));
+        assert!(!permitted_runtime_frame(
+            r#"{"jsonrpc":"2.0","id":1,"method":"runtime.describe","adminToken":"injected"}"#,
+            false
+        ));
         assert!(!permitted_frame(provider));
         // Live model lists and usage limits read with saved credentials: local only.
         for method in ["providers.models", "providers.usage"] {

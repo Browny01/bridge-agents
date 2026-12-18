@@ -1,3 +1,4 @@
+import { SharedOpenClaw } from './relay-openclaw';
 import { relay } from './relay';
 import { useActivity } from './activity';
 import { alertFor, showSystemAlert, windowFocused } from './notify';
@@ -186,6 +187,14 @@ function removeBackground(id: string) {
 }
 
 function makeConnection(config: ConnectionConfig, token: string, remember: boolean) {
+  if (
+    config.url.startsWith('relay:') &&
+    config.provider === 'openai' &&
+    config.platform === 'openclaw'
+  )
+    return {
+      provider: new SharedOpenClaw(() => relay().connect(config.url, 'openclaw')),
+    } as OpenConnection;
   if (config.provider === 'hermes' && config.url.startsWith('relay:'))
     return { provider: new HermesProvider(() => relay().connect(config.url)) } as OpenConnection;
   if (config.provider === 'openai')
@@ -200,7 +209,9 @@ function makeConnection(config: ConnectionConfig, token: string, remember: boole
     // The screen viewer opens its stream through the runtime socket, so keep the current one.
     const entry = {} as OpenConnection;
     entry.provider = new BridgeNativeProvider(async () => {
-      const socket = await openRuntimeSocket(config, token, remember);
+      const socket = config.url.startsWith('relay:')
+        ? await relay().connect(config.url, 'native')
+        : await openRuntimeSocket(config, token, remember);
       remember = false;
       entry.gateway = socket instanceof NativeGateway ? socket : undefined;
       if (useBridge.getState().provider === entry.provider)
@@ -618,6 +629,8 @@ export const useBridge = create<BridgeState>((set, get) => ({
     };
     try {
       if (!reused) await provider.connect();
+      if (config.url.startsWith('relay:') && provider instanceof BridgeNativeProvider)
+        provider.providerManagement = false;
       const profiles = await provider.profiles();
       if (generation !== connectionGeneration) {
         provider.disconnect();
