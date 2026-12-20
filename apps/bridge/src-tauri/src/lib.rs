@@ -526,7 +526,9 @@ async fn open_runtime(
         .get_mut(&id)
     {
         socket.runtime = true;
-        socket.local = options.local;
+        // A relayed peer gets the remote allowlist even when the host runs the runtime.
+        socket.local = options.local && !options.relay;
+        socket.relay = options.relay;
     }
     if options.remember
         && !options.local
@@ -556,14 +558,37 @@ fn forget_runtime_credential(url: String) -> Result<(), String> {
 }
 
 fn permitted_runtime_frame(text: &str, local: bool) -> bool {
+    runtime_frame(text, local, false)
+}
+fn runtime_frame(text: &str, local: bool, relay: bool) -> bool {
     if text.len() > 16 * 1024 * 1024 {
         return false;
     }
     let Ok(frame) = serde_json::from_str::<Value>(text) else {
         return false;
     };
-    if frame["jsonrpc"] != "2.0" || frame["id"].is_null() {
+    if ((!local || relay) && frame.get("adminToken").is_some())
+        || frame["jsonrpc"] != "2.0"
+        || frame["id"].is_null()
+    {
         return false;
+    }
+    if relay {
+        return matches!(
+            frame["method"].as_str(),
+            Some(
+                "runtime.describe"
+                    | "agents.list"
+                    | "sessions.list"
+                    | "sessions.create"
+                    | "sessions.get"
+                    | "events.subscribe"
+                    | "turn.submit"
+                    | "turn.cancel"
+                    | "usage.summary"
+                    | "approval.answer"
+            )
+        ) && frame["params"].get("attachments").is_none();
     }
     if matches!(
         frame["method"].as_str(),
@@ -876,7 +901,9 @@ async fn send_frame(id: u32, text: String, state: State<'_, Transport>) -> Resul
             socket.relay,
         )
     };
-    let allowed = if runtime {
+    let allowed = if runtime && relay {
+        runtime_frame(&text, false, true)
+    } else if runtime {
         permitted_runtime_frame(&text, local)
     } else if relay {
         hermes_frame(&text, true)
@@ -1609,10 +1636,41 @@ mod tests {
         ));
     }
     #[test]
+    fn runtime_relay_surface() {
+        for method in [
+            "providers.save",
+            "skills.configure",
+            "mcp.configure",
+            "routines.save",
+            "agents.delete",
+            "blobs.read",
+            "display.observe",
+            "agents.relay",
+        ] {
+            let frame = json!({"jsonrpc":"2.0","id":1,"method":method}).to_string();
+            assert!(permitted_runtime_frame(&frame, true));
+            assert!(!runtime_frame(&frame, true, true));
+        }
+        assert!(runtime_frame(
+            r#"{"jsonrpc":"2.0","id":1,"method":"turn.submit"}"#,
+            false,
+            true
+        ));
+        assert!(!runtime_frame(
+            r#"{"jsonrpc":"2.0","id":1,"method":"turn.submit","params":{"attachments":[{}]}}"#,
+            false,
+            true
+        ));
+    }
+    #[test]
     fn runtime_rpc_surface() {
         let provider = r#"{"jsonrpc":"2.0","id":1,"method":"providers.save","params":{}}"#;
         assert!(permitted_runtime_frame(provider, true));
         assert!(!permitted_runtime_frame(provider, false));
+        assert!(!permitted_runtime_frame(
+            r#"{"jsonrpc":"2.0","id":1,"method":"runtime.describe","adminToken":"injected"}"#,
+            false
+        ));
         assert!(!permitted_frame(provider));
         // Live model lists and usage limits read with saved credentials: local only.
         for method in ["providers.models", "providers.usage"] {

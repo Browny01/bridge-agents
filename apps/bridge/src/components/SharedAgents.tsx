@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Button } from '@bridge/ui';
 import { Group, Row } from './settings-ui';
-import { relay, useSharing, type Host } from '../lib/relay';
+import { sharedConfig, shareKind, relay, useSharing, type Host } from '../lib/relay';
 import { nativeAvailable } from '../lib/native';
 import { useBridge } from '../lib/store';
 
@@ -12,7 +12,7 @@ export function SharedAgents() {
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const choices = connections.filter((c) => c.provider === 'hermes' && !c.url.startsWith('relay:'));
+  const choices = connections.filter(shareKind);
   async function run(action?: () => Promise<void>) {
     setBusy(true);
     setError('');
@@ -27,13 +27,19 @@ export function SharedAgents() {
   }
   return (
     <Group
-      title="Shared Hermes agents"
+      title="Shared agents"
       description="Pair other devices from this computer to share chat access across all profiles. Signing in with a password alone does not transfer the sharing key. Keep Bridge open here."
     >
       {nativeAvailable &&
         !sharing.host &&
         choices.map((c) => (
-          <Row key={c.id} title={c.name} hint={c.local ? 'Local Hermes' : c.url}>
+          <Row
+            key={c.id}
+            title={c.name}
+            hint={
+              c.local ? (c.provider === 'native' ? 'Local Bridge Native' : 'Local Hermes') : c.url
+            }
+          >
             <input
               aria-label={'Share ' + c.name}
               type="checkbox"
@@ -87,14 +93,21 @@ export function SharedAgents() {
               </Button>
             </Row>
             {h.agents.map((a) => (
-              <Row key={a.id} title={a.name} hint={h.name}>
+              <Row
+                key={a.id}
+                title={a.name}
+                hint={
+                  a.kind === 'native'
+                    ? 'Bridge Native'
+                    : a.kind === 'openclaw'
+                      ? 'OpenClaw'
+                      : 'Hermes'
+                }
+              >
                 <Button
                   disabled={busy}
                   onClick={() => {
-                    const url = 'relay:' + h.id + ':' + a.id;
-                    void useBridge
-                      .getState()
-                      .connect({ id: url, name: a.name, url, provider: 'hermes' }, '', false);
+                    void useBridge.getState().connect(sharedConfig(h.id, a), '', false);
                   }}
                 >
                   Connect
