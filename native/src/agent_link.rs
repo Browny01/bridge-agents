@@ -391,10 +391,14 @@ impl AgentLink {
         Ok(addr)
     }
     /// Stops accepting connections and ends the tunnel. The caller holds `lifecycle`.
-    fn unbind_locked(&self) {
+    async fn unbind_locked(&self) {
         self.tunnel.stop();
-        if let Some(bound) = self.listener.lock().unwrap().take() {
+        let bound = self.listener.lock().unwrap().take();
+        if let Some(bound) = bound {
             bound.task.abort();
+            // An aborted task drops the listener only once it has finished, so wait for that:
+            // the port is then closed when this returns, on every platform.
+            let _ = bound.task.await;
         }
     }
     /// Starts listening when Agent Link is on (at startup). `None` when it is off.
@@ -412,13 +416,13 @@ impl AgentLink {
         if on {
             self.bind_locked().await?;
             if let Err(e) = self.update_settings(|s| s.enabled = Some(true)) {
-                self.unbind_locked();
+                self.unbind_locked().await;
                 return Err(e.context("could not save the Agent Link setting"));
             }
         } else {
             self.update_settings(|s| s.enabled = Some(false))
                 .context("could not save the Agent Link setting")?;
-            self.unbind_locked();
+            self.unbind_locked().await;
         }
         Ok(self.status())
     }
