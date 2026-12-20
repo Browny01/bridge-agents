@@ -119,3 +119,43 @@ test('refuses a malformed signature in the feed', () => {
   const result = run(['manifest', f.feed, `linux-x86_64=${f.bundles}`], {});
   assert.notEqual(result.status, 0);
 });
+
+test('v tags default to a GitHub feed with distinct flat, signed assets', () => {
+  const f = fixture();
+  const env = {
+    BRIDGE_RELEASE_VERSION: '',
+    GITHUB_REF_TYPE: 'tag',
+    GITHUB_REF_NAME: 'v1.2.3',
+    BRIDGE_UPDATE_URL: '',
+    BRIDGE_UPDATER_PUBKEY: 'YWJj',
+  };
+  const overlay = path.join(f.dir, 'config.json');
+  const config = run(['config', overlay], env);
+  assert.equal(config.status, 0, config.stderr);
+  const updater = JSON.parse(fs.readFileSync(overlay)).plugins.updater;
+  const releases = 'https://github.com/itsbrownyy/bridge-agents/releases';
+  assert.deepEqual(updater.endpoints, [`${releases}/latest/download/latest.json`]);
+  assert.equal(updater.requireSignedVersion, true);
+  const args = ['manifest', f.feed, `linux-x86_64=${f.bundles}`];
+  for (const arch of ['aarch64', 'x86_64']) {
+    const dir = path.join(f.dir, arch);
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'Bridge.app.tar.gz'), arch);
+    fs.copyFileSync(`${f.bundle}.sig`, path.join(dir, 'Bridge.app.tar.gz.sig'));
+    args.push(`darwin-${arch}=${dir}`);
+  }
+  const result = run(args, env);
+  assert.equal(result.status, 0, result.stderr);
+  const { platforms } = JSON.parse(fs.readFileSync(path.join(f.feed, 'latest.json')));
+  for (const [target, suffix, bytes] of [
+    ['darwin-aarch64', 'macOS-arm64.app.tar.gz', 'aarch64'],
+    ['darwin-x86_64', 'macOS-x86_64.app.tar.gz', 'x86_64'],
+    ['linux-x86_64', 'linux-amd64.AppImage', 'package bytes'],
+  ]) {
+    const name = `Bridge-1.2.3-${suffix}`;
+    const file = path.join(f.feed, name);
+    assert.equal(platforms[target].url, `${releases}/download/v1.2.3/${name}`);
+    assert.equal(fs.readFileSync(file, 'utf8'), bytes);
+    assert.equal(fs.readFileSync(`${file}.sig`, 'utf8'), platforms[target].signature);
+  }
+});

@@ -19,7 +19,8 @@ export async function checkDesktopUpdate(install?: string, quiet = false) {
       message: version || quiet ? undefined : 'Bridge is up to date.',
     });
   } catch (error) {
-    if (!quiet) useDesktopUpdate.setState({ message: String(error) });
+    // An install rechecks the feed. A changed release needs a fresh check before consent.
+    if (!quiet) useDesktopUpdate.setState({ version: undefined, message: String(error) });
   } finally {
     useDesktopUpdate.setState({ checking: false });
   }
