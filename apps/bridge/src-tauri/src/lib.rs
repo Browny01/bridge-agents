@@ -31,6 +31,7 @@ struct Socket {
     http_token: Option<String>,
     /// A Bridge Native runtime connection (its own RPC allowlist).
     runtime: bool,
+    relay: bool,
 }
 #[derive(Clone)]
 enum WireEvent {
@@ -59,6 +60,8 @@ struct GatewayOptions {
     token: Option<String>,
     local: bool,
     remember: bool,
+    #[serde(default)]
+    relay: bool,
 }
 
 fn endpoint(raw: &str) -> Result<Url, String> {
@@ -129,7 +132,7 @@ fn account_key(
         "write" => {
             let key = value
                 .filter(|s| {
-                    s.len() == 89
+                    matches!(s.len(), 89 | 134)
                         && s.as_bytes()[44] == b'.'
                         && s.split('.').all(|key| {
                             key.len() == 44
@@ -168,6 +171,7 @@ async fn account_request(
     let mut url = endpoint(&origin)?;
     url.set_path(match operation.as_deref() {
         None => "/v1/account",
+        Some("relay") if method == "POST" => "/v1/relay",
         Some("security") if method == "GET" => "/v1/security",
         Some("verify") if method == "POST" => "/v1/email/verify",
         Some("reset") if method == "POST" => "/v1/password/reset",
@@ -178,11 +182,16 @@ async fn account_request(
         Some("claim") if method == "POST" => "/v1/pairing/claim",
         _ => return Err("Invalid account operation".into()),
     });
+    let bound = if operation.as_deref() == Some("relay") {
+        1 << 20
+    } else {
+        8192
+    };
     if auth.len() != 44
         || !matches!(method.as_str(), "GET" | "PUT" | "POST")
         || body
             .as_ref()
-            .is_some_and(|value| value.to_string().len() > 8192)
+            .is_some_and(|value| value.to_string().len() > bound)
     {
         return Err("Invalid account request".into());
     }
@@ -203,6 +212,7 @@ async fn account_request(
         .map_err(|_| "Could not reach the Bridge account server")?;
     match response.status().as_u16() {
         200 => {}
+        429 | 500..=599 if operation.as_deref() == Some("relay") => return Err("relay_busy".into()),
         401 if operation.as_deref() == Some("claim") => {
             return Err("Pairing code expired or was already used".into());
         }
@@ -216,6 +226,7 @@ async fn account_request(
         503 if matches!(operation.as_deref(), Some("verify" | "reset")) => {
             return Err("Account email delivery is unavailable. Contact the account server operator.".into());
         }
+        403 | 410 if operation.as_deref() == Some("relay") => return Err("Relay session ended".into()),
         403 => return Err("Registration invite was refused".into()),
         409 => return Err("account_conflict".into()),
         422 => return Err("An account already exists for this email. Sign in instead.".into()),
@@ -228,7 +239,7 @@ async fn account_request(
         .await
         .map_err(|_| "Account response interrupted")?
     {
-        if bytes.len() + chunk.len() > 8192 {
+        if bytes.len() + chunk.len() > bound {
             return Err("Account response is too large".into());
         }
         bytes.extend_from_slice(&chunk);
@@ -356,6 +367,7 @@ async fn open(
                 local: false,
                 http_token: None,
                 runtime: false,
+                relay: false,
             },
         );
     tauri::async_runtime::spawn(async move {
@@ -423,6 +435,7 @@ async fn open_gateway(
         .get_mut(&id)
     {
         socket.local = options.local;
+        socket.relay = options.relay;
         socket.http_token = if options.local {
             None
         } else {
@@ -625,6 +638,10 @@ fn permitted_runtime_frame(text: &str, local: bool) -> bool {
 }
 
 fn permitted_frame(text: &str) -> bool {
+    hermes_frame(text, false)
+}
+
+fn hermes_frame(text: &str, relay: bool) -> bool {
     if text.len() > 16 * 1024 * 1024 {
         return false;
     }
@@ -633,6 +650,33 @@ fn permitted_frame(text: &str) -> bool {
     };
     if frame["jsonrpc"] != "2.0" || frame["id"].is_null() {
         return false;
+    }
+    if relay {
+        // Responses to Hermes server requests carry no method (approval/clarification).
+        return match frame.get("method") {
+            None => frame.get("result").is_some() || frame.get("error").is_some(),
+            Some(method) => matches!(
+                method.as_str(),
+                Some(
+                    "client.capabilities"
+                        | "runtime.describe"
+                        | "ping"
+                        | "session.list"
+                        | "session.create"
+                        | "session.resume"
+                        | "session.interrupt"
+                        | "session.events.since"
+                        | "session.transcript"
+                        | "prompt.submit"
+                        | "profiles.list"
+                        | "profiles.describe"
+                        | "model.options"
+                        | "usage.bars"
+                        | "approval.respond"
+                        | "clarify.respond"
+                )
+            ),
+        };
     }
     match frame["method"].as_str() {
         Some(method) => [
@@ -819,16 +863,23 @@ async fn gateway_http(
 }
 #[tauri::command]
 async fn send_frame(id: u32, text: String, state: State<'_, Transport>) -> Result<(), String> {
-    let (sender, runtime, local) = {
+    let (sender, runtime, local, relay) = {
         let sockets = state.sockets.lock().map_err(|_| "Transport unavailable")?;
         let socket = sockets.get(&id).ok_or("Connection closed")?;
         if socket.display {
             return Err("Not a gateway connection".into());
         }
-        (socket.sender.clone(), socket.runtime, socket.local)
+        (
+            socket.sender.clone(),
+            socket.runtime,
+            socket.local,
+            socket.relay,
+        )
     };
     let allowed = if runtime {
         permitted_runtime_frame(&text, local)
+    } else if relay {
+        hermes_frame(&text, true)
     } else {
         permitted_frame(&text)
     };
@@ -1530,6 +1581,31 @@ mod tests {
             "/api/cron/jobs/../pause",
             "POST",
             &Value::Null
+        ));
+    }
+    #[test]
+    fn relay_hermes_surface() {
+        for method in [
+            "config.get",
+            "mcp.servers.add",
+            "skills.manage",
+            "file.attach",
+            "image.attach_bytes",
+            "command.dispatch",
+            "display.start",
+            "profiles.configure",
+        ] {
+            let frame = json!({"jsonrpc":"2.0","id":1,"method":method}).to_string();
+            assert!(permitted_frame(&frame));
+            assert!(!hermes_frame(&frame, true));
+        }
+        assert!(hermes_frame(
+            r#"{"jsonrpc":"2.0","id":1,"method":"prompt.submit"}"#,
+            true
+        ));
+        assert!(!hermes_frame(
+            r#"{"jsonrpc":"2.0","id":1,"method":"unknown","result":{}}"#,
+            true
         ));
     }
     #[test]

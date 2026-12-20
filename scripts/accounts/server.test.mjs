@@ -1,5 +1,10 @@
+import { relay } from './relay.mjs';
+import { Buffer } from 'node:buffer';
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
 import { once } from 'node:events';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { accountServer } from './server.mjs';
@@ -37,8 +42,16 @@ test('isolates accounts and rejects stale revisions', async () => {
     const snapshot = randomBytes(128).toString('base64');
     assert.equal((await request('PUT', owner, { revision: 0, snapshot })).status, 200);
     assert.equal((await request('PUT', owner, { revision: 0, snapshot })).status, 409);
-    assert.deepEqual(await (await request('GET', owner)).json(), { revision: 1, snapshot });
-    assert.deepEqual(await (await request('GET', other)).json(), { revision: 0, snapshot: null });
+    assert.deepEqual(await (await request('GET', owner)).json(), {
+      relayAvailable: true,
+      revision: 1,
+      snapshot,
+    });
+    assert.deepEqual(await (await request('GET', other)).json(), {
+      relayAvailable: true,
+      revision: 0,
+      snapshot: null,
+    });
     const claim = randomBytes(32).toString('base64');
     assert.equal(
       (await request('POST', owner, { claim, sealed: snapshot }, 'pairing')).status,
@@ -148,6 +161,15 @@ test('email verification and password reset consume codes and revoke all old ses
       await request('POST', 'devices/enroll', passwordKey, { name: 'Mac' })
     ).json();
     assert.equal((await request('POST', 'password/reset', key(), { email })).status, 200);
+    const identity = async (token) =>
+      (await (await request('POST', 'relay', token, { action: 'list' })).json()).account;
+    const id = await identity(first);
+    assert.match(id, /^[a-f0-9-]{36}$/);
+    assert.equal(
+      (await request('POST', 'relay', first, { action: 'register', version: 2, names: ['Hermes'] }))
+        .status,
+      200,
+    );
     assert.equal(mail.length, 0);
     assert.equal((await request('POST', 'email/verify', first, { email })).status, 200);
     assert.equal((await request('POST', 'email/verify', first, { email })).status, 200);
@@ -203,12 +225,83 @@ test('email verification and password reset consume codes and revoke all old ses
     const { token: newSession } = await (
       await request('POST', 'devices/enroll', updatedKey, { name: 'Mac' })
     ).json();
+    assert.equal(await identity(newSession), id);
+    assert.deepEqual(
+      (await (await request('POST', 'relay', newSession, { action: 'list' })).json()).hosts,
+      [],
+    );
     assert.deepEqual(await (await request('GET', 'account', newSession)).json(), {
+      relayAvailable: true,
       revision: 2,
       snapshot: null,
     });
   } finally {
     server.close();
     await once(server, 'close');
+  }
+});
+
+test('existing accounts receive distinct immutable UUIDs without losing settings', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const migrate = (name) =>
+      db.exec(
+        readFileSync(new URL('./cloudflare/migrations/' + name + '.sql', import.meta.url), 'utf8'),
+      );
+    migrate('0001_accounts');
+    db.exec(
+      "INSERT INTO accounts(credential,revision,snapshot) VALUES ('a',2,'sealed'),('b',0,NULL)",
+    );
+    migrate('0005_account_id');
+    const rows = db.prepare('SELECT * FROM accounts ORDER BY credential').all();
+    for (const row of rows)
+      assert.match(
+        row.account_id,
+        /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/,
+      );
+    assert.notEqual(rows[0].account_id, rows[1].account_id);
+    assert.equal(rows[0].snapshot, 'sealed');
+    assert.equal(rows[0].revision, 2);
+    assert.throws(() => db.exec("UPDATE accounts SET account_id='replace'"), /immutable/);
+  } finally {
+    db.close();
+  }
+});
+
+test('relay authenticates before reading bodies and isolates device and account quotas', async () => {
+  const tokens = Array.from({ length: 4 }, () => randomBytes(32).toString('base64'));
+  const devices = new Map(
+    tokens.map((token, i) => [
+      createHash('sha256').update(token).digest('hex'),
+      { account: i < 3 ? 'one' : 'two', id: 'device' + i },
+    ]),
+  );
+  let time = 0;
+  const hub = relay({ prepare: () => ({ get: (token) => devices.get(token) }) }, () => time);
+  let reads = 0;
+  const send = (token) =>
+    hub.handle({
+      headers: { authorization: 'Bearer ' + token },
+      method: 'POST',
+      async *[Symbol.asyncIterator]() {
+        reads++;
+        yield Buffer.from('{"action":"list"}');
+      },
+    });
+  try {
+    for (let i = 0; i < 300; i++)
+      assert.equal((await send(randomBytes(32).toString('base64'))).status, 401);
+    assert.equal(reads, 0);
+    for (const token of tokens.slice(0, 2)) {
+      for (let i = 0; i < 256; i++) assert.equal((await send(token)).status, 200);
+      assert.equal((await send(token)).status, 429);
+    }
+    assert.equal((await send(tokens[2])).status, 429);
+    assert.equal(reads, 512);
+    assert.equal((await send(tokens[3])).status, 200);
+    time = 1000;
+    assert.equal((await send(tokens[0])).status, 200);
+  } finally {
+    hub.stop();
   }
 });

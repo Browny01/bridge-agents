@@ -1,3 +1,4 @@
+import { Relay, setRelay } from './relay';
 import { invoke } from '@tauri-apps/api/core';
 import { validateEndpoint } from '@bridge/core';
 import { create } from 'zustand';
@@ -7,14 +8,19 @@ import { useBridge } from './store';
 
 type Appearance = ReturnType<typeof appearance>;
 export type AccountDevice = { id: string; name: string; current: 0 | 1; expires: number };
-type Snapshot = { revision: number; snapshot: string | null };
+type Snapshot = { relayAvailable?: boolean; revision: number; snapshot: string | null };
 const originKey = 'bridge.account.origin.v2';
 const encoder = new TextEncoder();
 const encode = (value: ArrayBuffer | Uint8Array) =>
   btoa(String.fromCharCode(...(value instanceof Uint8Array ? value : new Uint8Array(value))));
 const decode = (value: string) => Uint8Array.from(atob(value), (c) => c.charCodeAt(0));
 type SharedHost = { origin: string; name: string };
-export const useAccount = create<{ origin?: string; error?: string; hosts: SharedHost[] }>(() => ({
+export const useAccount = create<{
+  relayAvailable?: boolean;
+  origin?: string;
+  error?: string;
+  hosts: SharedHost[];
+}>(() => ({
   hosts: [],
 }));
 
@@ -120,6 +126,7 @@ function credential(origin: string, action: 'read' | 'write' | 'forget', value?:
 }
 
 const operationPaths = {
+  relay: '/v1/relay',
   security: '/v1/security',
   verify: '/v1/email/verify',
   reset: '/v1/password/reset',
@@ -151,6 +158,8 @@ async function accountRequest<T>(
     redirect: 'error',
     credentials: 'omit',
   });
+  if (operation === 'relay' && (response.status === 429 || response.status >= 500))
+    throw 'relay_busy';
   if (response.status === 401 && operation !== 'claim' && operation !== 'enroll')
     throw 'account_session_invalid';
   if (response.status === 409) throw 'account_conflict';
@@ -319,8 +328,10 @@ async function joinAccount(
   token: string,
   encryptionKey: string,
   generation: number,
+  relayKey = randomKey(),
 ) {
-  if (!accountSupported || !keyFormat.test(token)) throw new Error('Invalid device session');
+  if (!accountSupported || !keyFormat.test(token) || !keyFormat.test(relayKey))
+    throw new Error('Invalid device session');
   const [cipher, row] = await Promise.all([
     appearanceCipher(encryptionKey),
     request(origin, token, 'GET'),
@@ -330,11 +341,16 @@ async function joinAccount(
     ...(row.snapshot ? validated(await unseal(row.snapshot, cipher)) : {}),
   };
   if (generation !== accountGeneration) return;
-  await credential(origin, 'write', token + '.' + encryptionKey);
+  await credential(origin, 'write', [token, encryptionKey, relayKey].join('.'));
   if (generation !== accountGeneration) return;
   stop?.();
   if (!personalWeb) localStorage.setItem(originKey, origin);
-  useAccount.setState({ origin, error: undefined });
+  useAccount.setState({ relayAvailable: row.relayAvailable, origin, error: undefined });
+  setRelay(
+    row.relayAvailable
+      ? new Relay((body) => accountRequest(origin, token, 'POST', body, 'relay'), relayKey)
+      : undefined,
+  );
   startSync(origin, token, cipher, row, settings);
 }
 
@@ -347,8 +363,8 @@ export async function restoreAccount() {
   try {
     const session = await credential(origin, 'read');
     if (session && generation === accountGeneration) {
-      const [token, encryptionKey] = session.split('.');
-      await joinAccount(origin, token, encryptionKey, generation);
+      const [token, encryptionKey, relayKey] = session.split('.');
+      await joinAccount(origin, token, encryptionKey, generation, relayKey);
     }
   } catch (error) {
     if (generation !== accountGeneration) return;
@@ -363,8 +379,17 @@ async function clearAccount(origin?: string) {
   ++accountGeneration;
   stop?.();
   stop = undefined;
+  const bridge = useBridge.getState();
+  if (bridge.connectionId?.startsWith('relay:')) bridge.disconnect(bridge.connectionId);
+  for (const c of bridge.connections) if (c.url.startsWith('relay:')) void bridge.remove(c.id);
+  setRelay();
   localStorage.removeItem(originKey);
-  useAccount.setState({ origin: undefined, error: undefined, hosts: [] });
+  useAccount.setState({
+    relayAvailable: undefined,
+    origin: undefined,
+    error: undefined,
+    hosts: [],
+  });
   if (origin) await credential(origin, 'forget');
 }
 
@@ -373,8 +398,8 @@ async function currentSession() {
   if (!origin) throw new Error('Sign in to manage account devices');
   const session = await credential(origin, 'read');
   if (!session) throw new Error('The saved device session is unavailable');
-  const [token, encryptionKey] = session.split('.');
-  return { origin, token, encryptionKey };
+  const [token, encryptionKey, relayKey] = session.split('.');
+  return { origin, token, encryptionKey, relayKey };
 }
 
 export async function accountEmailStatus() {
@@ -440,14 +465,14 @@ export async function leaveAccount() {
 
 const pairingPrefix = 'bridge-account-v2:';
 export async function issuePairing() {
-  const { origin, token, encryptionKey } = await currentSession();
+  const { origin, token, encryptionKey, relayKey } = await currentSession();
   const pairingKey = randomKey();
   const pairing = await keys(pairingKey);
   const { expires } = await accountRequest<{ expires: number }>(
     origin,
     token,
     'POST',
-    { claim: pairing.auth, sealed: await encrypted(encryptionKey, pairing.cipher) },
+    { claim: pairing.auth, sealed: await encrypted([encryptionKey, relayKey], pairing.cipher) },
     'pair',
   );
   return {
@@ -478,7 +503,10 @@ export async function claimPairing(code: string) {
     undefined,
     'claim',
   );
-  const encryptionKey = await unseal(sealed, cipher);
+  const bundle = await unseal(sealed, cipher);
+  const [encryptionKey, relayKey] = Array.isArray(bundle) ? bundle : [bundle, undefined];
+  if (Array.isArray(bundle) && (typeof relayKey !== 'string' || !keyFormat.test(relayKey)))
+    throw new Error('Invalid pairing response');
   if (typeof encryptionKey !== 'string') throw new Error('Invalid pairing response');
-  await joinAccount(origin, token, encryptionKey, generation);
+  await joinAccount(origin, token, encryptionKey, generation, relayKey);
 }

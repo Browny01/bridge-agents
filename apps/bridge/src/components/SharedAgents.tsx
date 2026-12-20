@@ -1,0 +1,116 @@
+import { useState } from 'react';
+import { Button } from '@bridge/ui';
+import { Group, Row } from './settings-ui';
+import { relay, useSharing, type Host } from '../lib/relay';
+import { nativeAvailable } from '../lib/native';
+import { useBridge } from '../lib/store';
+
+export function SharedAgents() {
+  const connections = useBridge((s) => s.connections);
+  const sharing = useSharing();
+  const [hosts, setHosts] = useState<Host[]>();
+  const [selected, setSelected] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const choices = connections.filter((c) => c.provider === 'hermes' && !c.url.startsWith('relay:'));
+  async function run(action?: () => Promise<void>) {
+    setBusy(true);
+    setError('');
+    try {
+      await action?.();
+      setHosts((await relay().list()).hosts);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Group
+      title="Shared Hermes agents"
+      description="Pair other devices from this computer to share chat access across all profiles. Signing in with a password alone does not transfer the sharing key. Keep Bridge open here."
+    >
+      {nativeAvailable &&
+        !sharing.host &&
+        choices.map((c) => (
+          <Row key={c.id} title={c.name} hint={c.local ? 'Local Hermes' : c.url}>
+            <input
+              aria-label={'Share ' + c.name}
+              type="checkbox"
+              checked={selected.includes(c.id)}
+              disabled={busy}
+              onChange={(e) =>
+                setSelected(
+                  e.target.checked ? [...selected, c.id] : selected.filter((id) => id !== c.id),
+                )
+              }
+            />
+          </Row>
+        ))}
+      {nativeAvailable && (sharing.host || choices.length > 0) && (
+        <Row
+          title={sharing.host ? 'Sharing from this computer' : 'Share from this computer'}
+          hint="Remote gateways need a saved token."
+        >
+          {sharing.host ? (
+            <Button disabled={busy} onClick={() => void run(() => relay().revoke(sharing.host!))}>
+              Stop sharing
+            </Button>
+          ) : (
+            <Button
+              disabled={busy || !selected.length}
+              onClick={() =>
+                void run(() => relay().share(choices.filter((c) => selected.includes(c.id))))
+              }
+            >
+              Share selected
+            </Button>
+          )}
+        </Row>
+      )}
+      <Row title="Online computers">
+        <Button variant="ghost" disabled={busy} onClick={() => void run()}>
+          Refresh agents
+        </Button>
+      </Row>
+      {hosts
+        ?.filter((h) => !h.current)
+        .map((h) => (
+          <section key={h.id}>
+            <Row title={h.name}>
+              <Button
+                disabled={busy}
+                variant="ghost"
+                onClick={() => void run(() => relay().revoke(h.id))}
+              >
+                Revoke host
+              </Button>
+            </Row>
+            {h.agents.map((a) => (
+              <Row key={a.id} title={a.name} hint={h.name}>
+                <Button
+                  disabled={busy}
+                  onClick={() => {
+                    const url = 'relay:' + h.id + ':' + a.id;
+                    void useBridge
+                      .getState()
+                      .connect({ id: url, name: a.name, url, provider: 'hermes' }, '', false);
+                  }}
+                >
+                  Connect
+                </Button>
+              </Row>
+            ))}
+          </section>
+        ))}
+      {hosts && !hosts.some((h) => !h.current) && (
+        <p className="s-row s-empty">No other computers are sharing agents.</p>
+      )}
+      {(error || sharing.error) && (
+        <p className="s-row" role="alert">
+          {error || sharing.error}
+        </p>
+      )}
+    </Group>
+  );
+}
