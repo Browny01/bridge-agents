@@ -24,6 +24,10 @@ async function json(body) {
 }
 
 export const accountRoutes = [
+  '/v1/billing',
+  '/v1/billing/checkout',
+  '/v1/billing/portal',
+  '/v1/billing/webhook',
   '/v1/account',
   '/v1/pairing',
   '/v1/pairing/claim',
@@ -56,7 +60,7 @@ function normalizedEmail(value) {
 }
 const emailDigest = (email) => hash('Bridge account email v1:' + email);
 
-export function accountAPI(store, invitation, registrationLimit, sendMail) {
+export function accountAPI(store, invitation, registrationLimit, sendMail, billing) {
   if (
     !invitation ||
     invitation.length < 32 ||
@@ -66,15 +70,19 @@ export function accountAPI(store, invitation, registrationLimit, sendMail) {
     throw new Error('Configure a high-entropy invite and positive registration limit.');
   const encoder = new TextEncoder();
   const inviteHash = encoder.encode(hash(invitation));
-  return async ({ path, method, authorization, limited, body }) => {
+  return async ({ path, method, authorization, limited, signature, body }) => {
     if (!accountRoutes.includes(path)) return error(404, 'Unknown route');
     if (await limited()) return error(429, 'Too many account requests. Try again in a minute.');
+    if (path === '/v1/billing/webhook') return billing({ path, method, signature, body });
     const secret = authorization?.slice(7);
     if (!authorization?.startsWith('Bearer ') || !isKey(secret))
       return error(401, 'Account credential required');
     const credential = hash(secret);
     let payload;
-    if (method === 'PUT' || (method === 'POST' && path !== '/v1/pairing/claim')) {
+    if (
+      method === 'PUT' ||
+      (method === 'POST' && !['/v1/pairing/claim', '/v1/billing/portal'].includes(path))
+    ) {
       try {
         payload = await json(body);
         if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error();
@@ -84,6 +92,8 @@ export function accountAPI(store, invitation, registrationLimit, sendMail) {
     }
     const now = Date.now();
     try {
+      if (path.startsWith('/v1/billing'))
+        return await billing({ path, method, credential, payload });
       if (path === '/v1/security' && method === 'GET') {
         const status = await store.security(credential, now);
         return reply(200, {

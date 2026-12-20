@@ -126,6 +126,9 @@ function credential(origin: string, action: 'read' | 'write' | 'forget', value?:
 }
 
 const operationPaths = {
+  billing: '/v1/billing',
+  checkout: '/v1/billing/checkout',
+  portal: '/v1/billing/portal',
   relay: '/v1/relay',
   security: '/v1/security',
   verify: '/v1/email/verify',
@@ -509,4 +512,18 @@ export async function claimPairing(code: string) {
     throw new Error('Invalid pairing response');
   if (typeof encryptionKey !== 'string') throw new Error('Invalid pairing response');
   await joinAccount(origin, token, encryptionKey, generation, relayKey);
+}
+
+export async function billingRequest<T>(
+  operation: 'billing' | 'checkout' | 'portal',
+  plan?: string,
+) {
+  const { origin, token } = await currentSession();
+  return accountRequest<T>(
+    origin,
+    token,
+    operation === 'billing' ? 'GET' : 'POST',
+    plan ? { plan } : undefined,
+    operation,
+  );
 }

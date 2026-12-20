@@ -161,6 +161,26 @@ fn account_key(
 }
 
 #[tauri::command]
+fn open_billing(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let parsed = url::Url::parse(&url).map_err(|_| "Invalid billing URL")?;
+    if parsed.scheme() != "https"
+        || !matches!(
+            parsed.host_str(),
+            Some("checkout.stripe.com" | "billing.stripe.com")
+        )
+        || parsed.port().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err("Invalid billing URL".into());
+    }
+    app.opener()
+        .open_url(parsed.as_str(), None::<&str>)
+        .map_err(|_| "Could not open billing".into())
+}
+
+#[tauri::command]
 async fn account_request(
     origin: String,
     operation: Option<String>,
@@ -172,6 +192,9 @@ async fn account_request(
     url.set_path(match operation.as_deref() {
         None => "/v1/account",
         Some("relay") if method == "POST" => "/v1/relay",
+        Some("billing") if method == "GET" => "/v1/billing",
+        Some("checkout") if method == "POST" => "/v1/billing/checkout",
+        Some("portal") if method == "POST" => "/v1/billing/portal",
         Some("security") if method == "GET" => "/v1/security",
         Some("verify") if method == "POST" => "/v1/email/verify",
         Some("reset") if method == "POST" => "/v1/password/reset",
@@ -212,6 +235,7 @@ async fn account_request(
         .map_err(|_| "Could not reach the Bridge account server")?;
     match response.status().as_u16() {
         200 => {}
+        503 if operation.as_deref() == Some("billing") => return Err("Billing not configured".into()),
         429 | 500..=599 if operation.as_deref() == Some("relay") => return Err("relay_busy".into()),
         401 if operation.as_deref() == Some("claim") => {
             return Err("Pairing code expired or was already used".into());
@@ -1412,6 +1436,11 @@ pub fn run() {
         builder
     };
     let builder = builder
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .plugin(tauri_plugin_notification::init())
         .manage(runtime::Manager::default())
         .manage(Transport::default())
@@ -1437,6 +1466,7 @@ pub fn run() {
             send_display,
             forget_credential,
             account_key,
+            open_billing,
             account_request,
             desktop_update,
             system_notification

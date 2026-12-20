@@ -1,3 +1,5 @@
+import process from 'node:process';
+import { billingAPI } from './billing.mjs';
 import { relay } from './relay.mjs';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
@@ -9,7 +11,13 @@ import { queries } from './sql.mjs';
 export function accountServer(
   path,
   invitation,
-  { registrationLimit = 25, behindCloudflare = false, sendMail } = {},
+  {
+    registrationLimit = 25,
+    behindCloudflare = false,
+    sendMail,
+    env = process.env,
+    stripeFetch,
+  } = {},
 ) {
   const db = new DatabaseSync(path);
   db.exec('PRAGMA foreign_keys = ON');
@@ -66,6 +74,9 @@ export function accountServer(
         ) +
         'COMMIT;',
     );
+  db.exec(
+    readFileSync(new URL('./cloudflare/migrations/0006_billing.sql', import.meta.url), 'utf8'),
+  );
   const hub = relay(db);
   const statements = Object.fromEntries(
     Object.entries(queries).map(([name, sql]) => [name, db.prepare(sql)]),
@@ -98,6 +109,7 @@ export function accountServer(
     invitation,
     registrationLimit,
     sendMail,
+    billingAPI((sql, ...args) => db.prepare(sql).get(...args), env, stripeFetch),
   );
   const attempts = new Map();
   let windowStart = 0;
@@ -123,6 +135,7 @@ export function accountServer(
         : await api({
             path: req.url,
             method: req.method,
+            signature: req.headers['stripe-signature'],
             authorization: req.headers.authorization,
             limited: () => limited(req),
             body: req,
