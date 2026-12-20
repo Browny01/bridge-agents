@@ -95,7 +95,7 @@ test('two devices connect a real Hermes provider through an opaque relay and rev
       if (e.type === 'connection.closed') disconnected();
     });
     await provider.connect();
-    expect(open).toHaveBeenCalledWith(config, '', false);
+    expect(open).toHaveBeenCalledWith(config, '', false, true);
     expect((await provider.profiles())[0].id).toBe('private-profile');
     expect(frames.length).toBeGreaterThan(4);
     expect(JSON.stringify(frames)).not.toMatch(/private|profiles.list|gateway.ready/);
@@ -111,5 +111,29 @@ test('two devices connect a real Hermes provider through an opaque relay and rev
     open.mockRestore();
     server.closeAllConnections();
     server.close();
+  }
+});
+
+test('host backs off on transient listen failures and stops on revocation', async () => {
+  vi.useFakeTimers();
+  try {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ id: 'host', agents: [{ id: 'a' }] })
+      .mockRejectedValueOnce('relay_busy')
+      .mockRejectedValueOnce('relay_busy')
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce('Relay session ended');
+    const host = new Relay(request, key());
+    await host.share([{ provider: 'hermes', name: 'Local', url: 'http://localhost' }]);
+    await vi.advanceTimersByTimeAsync(249);
+    expect(request).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(request).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(request).toHaveBeenCalledTimes(5);
+    host.stop();
+  } finally {
+    vi.useRealTimers();
   }
 });

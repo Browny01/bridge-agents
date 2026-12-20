@@ -28,7 +28,7 @@ export function SharedAgents() {
   return (
     <Group
       title="Shared Hermes agents"
-      description="Sharing gives signed-in devices control of the selected gateways, including all profiles. Keep Bridge open on this computer. Gateway tokens stay here."
+      description="Pair other devices from this computer to share chat access across all profiles. Signing in with a password alone does not transfer the sharing key. Keep Bridge open here."
     >
       {nativeAvailable &&
         !sharing.host &&

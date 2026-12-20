@@ -187,7 +187,9 @@ function removeBackground(id: string) {
 
 function makeConnection(config: ConnectionConfig, token: string, remember: boolean) {
   if (config.provider === 'hermes' && config.url.startsWith('relay:'))
-    return { provider: new HermesProvider(() => relay().connect(config.url)) } as OpenConnection;
+    return {
+      provider: new HermesProvider(() => relay().connect(config.url), undefined, true),
+    } as OpenConnection;
   if (config.provider === 'openai')
     return {
       provider: new OpenAIProvider(
