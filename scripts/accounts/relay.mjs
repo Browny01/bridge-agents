@@ -63,10 +63,29 @@ export function relay(db, now = () => Date.now()) {
   }
   const timer = setInterval(sweep, 5000);
   timer.unref();
+  const counts = new Map();
+  let window = -1;
+  function limited(row) {
+    const second = Math.floor(now() / 1000);
+    if (second !== window) {
+      counts.clear();
+      window = second;
+    }
+    const account = counts.get(row.account) ?? 0;
+    const device = counts.get(row.id) ?? 0;
+    if (account >= 512 || device >= 256) return true;
+    counts.set(row.account, account + 1);
+    counts.set(row.id, device + 1);
+    return false;
+  }
   async function handle(req) {
     const secret = req.headers.authorization?.match(/^Bearer ([A-Za-z0-9+/]{43}=)$/)?.[1];
     if (!secret || req.method !== 'POST') return fail(401);
     const token = createHash('sha256').update(secret).digest('hex');
+    const principal = lookup.get(token, now());
+    if (!principal) return fail(401);
+    if (limited(principal)) return fail(429);
+    if (Number(req.headers['content-length']) > limit) return fail(413);
     let p;
     try {
       const chunks = [];
@@ -80,6 +99,7 @@ export function relay(db, now = () => Date.now()) {
       return fail(400);
     }
     if (!p || typeof p !== 'object') return fail(400);
+    // Recheck after a potentially slow upload in case the device was revoked.
     const row = lookup.get(token, now());
     if (!row) return fail(401);
     const device = { ...row, token };
@@ -96,6 +116,7 @@ export function relay(db, now = () => Date.now()) {
         })),
       });
     if (p.action === 'register') {
+      if (p.version !== 2) return fail(400);
       if (
         !Array.isArray(p.names) ||
         !p.names.length ||

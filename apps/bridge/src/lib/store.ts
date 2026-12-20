@@ -196,7 +196,9 @@ function makeConnection(config: ConnectionConfig, token: string, remember: boole
       provider: new SharedOpenClaw(() => relay().connect(config.url, 'openclaw')),
     } as OpenConnection;
   if (config.provider === 'hermes' && config.url.startsWith('relay:'))
-    return { provider: new HermesProvider(() => relay().connect(config.url)) } as OpenConnection;
+    return {
+      provider: new HermesProvider(() => relay().connect(config.url), undefined, true),
+    } as OpenConnection;
   if (config.provider === 'openai')
     return {
       provider: new OpenAIProvider(

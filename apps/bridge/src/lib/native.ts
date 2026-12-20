@@ -24,7 +24,7 @@ export class NativeGateway implements WireSocket {
       this.queue = [];
     }
   }
-  static async open(config: ConnectionConfig, token: string, remember: boolean) {
+  static async open(config: ConnectionConfig, token: string, remember: boolean, relay = false) {
     if (!nativeAvailable)
       throw new Error(
         'Open Bridge with npm run tauri dev to connect securely. The browser preview cannot access credentials or agent backends.',
@@ -42,7 +42,13 @@ export class NativeGateway implements WireSocket {
       }
     };
     socket.id = await invoke<number>('open_gateway', {
-      options: { url: config.url, local: !!config.local, token, remember },
+      options: {
+        url: config.url,
+        local: !!config.local,
+        token,
+        remember,
+        ...(relay ? { relay: true } : {}),
+      },
       events,
     });
     return socket;

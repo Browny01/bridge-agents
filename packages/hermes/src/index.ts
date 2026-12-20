@@ -84,6 +84,7 @@ export class HermesProvider implements AgentProvider {
       query: Record<string, string>,
       body?: unknown,
     ) => Promise<Record<string, unknown>>,
+    private readonly relayed = false,
   ) {
     this.rpc.onEvent = (frame) => this.handle(frame);
     this.rpc.onDisconnect = () => {
@@ -208,25 +209,26 @@ export class HermesProvider implements AgentProvider {
       this.capabilities = {
         ...noCapabilities,
         chat: true,
-        attachments: true,
+        attachments: !this.relayed,
         approvals: true,
         profiles: true,
         tasks: !!this.httpTransport,
         memory: !!this.httpTransport,
-        mcp: true,
+        mcp: !this.relayed,
       };
-      try {
-        await this.computer.status('default');
-        this.capabilities.computer = true;
-      } catch (e) {
-        if (!(e instanceof RpcError && e.code === -32601))
-          this.emit({
-            type: 'notice',
-            payload: {
-              message: 'Computer status unavailable. Check the Computer pane after connecting.',
-            },
-          });
-      }
+      if (!this.relayed)
+        try {
+          await this.computer.status('default');
+          this.capabilities.computer = true;
+        } catch (e) {
+          if (!(e instanceof RpcError && e.code === -32601))
+            this.emit({
+              type: 'notice',
+              payload: {
+                message: 'Computer status unavailable. Check the Computer pane after connecting.',
+              },
+            });
+        }
       this.heartbeat = setInterval(() => {
         void this.rpc.call('ping', {}, 10000).catch(() => this.disconnectWithEvent());
       }, 20000);

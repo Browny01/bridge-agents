@@ -37,18 +37,20 @@ export async function transcript(secret: string, context: string, host: boolean)
   const material = await crypto.subtle.importKey('raw', decode(secret), 'HKDF', false, [
     'deriveKey',
   ]);
-  const key = await crypto.subtle.deriveKey(
-    {
-      name: 'HKDF',
-      hash: 'SHA-256',
-      salt: encoder.encode('Bridge Hermes relay v1'),
-      info: encoder.encode(context),
-    },
-    material,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt'],
-  );
+  const derive = (fromHost: boolean) =>
+    crypto.subtle.deriveKey(
+      {
+        name: 'HKDF',
+        hash: 'SHA-256',
+        salt: encoder.encode('Bridge relay v2 ' + (fromHost ? 'host' : 'client')),
+        info: encoder.encode(context),
+      },
+      material,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt'],
+    );
+  const [outgoing, incoming] = await Promise.all([derive(host), derive(!host)]);
   let sent = 0,
     received = 0;
   const aad = (fromHost: boolean, n: number) => encoder.encode(JSON.stringify([fromHost, n]));
@@ -57,7 +59,7 @@ export async function transcript(secret: string, context: string, host: boolean)
       const iv = crypto.getRandomValues(new Uint8Array(12));
       const data = await crypto.subtle.encrypt(
         { name: 'AES-GCM', iv, additionalData: aad(host, sent++) },
-        key,
+        outgoing,
         encoder.encode(text),
       );
       const out = new Uint8Array(12 + data.byteLength);
@@ -70,7 +72,7 @@ export async function transcript(secret: string, context: string, host: boolean)
       return new TextDecoder().decode(
         await crypto.subtle.decrypt(
           { name: 'AES-GCM', iv: bytes.slice(0, 12), additionalData: aad(!host, received++) },
-          key,
+          incoming,
           bytes.slice(12),
         ),
       );
@@ -121,6 +123,7 @@ export class Relay {
     const kinds = configs.map(shareKind);
     if (kinds.includes(undefined)) throw new Error('Choose a supported direct connection.');
     const { id, agents } = await this.request<{ id: string; agents: Agent[] }>({
+      version: 2,
       action: 'register',
       kinds,
       names: configs.map((c) => c.name),
@@ -143,8 +146,19 @@ export class Relay {
     });
   }
   private async listen(host: string, configs: Map<string, ConnectionConfig>) {
+    let delay = 250;
     while (this.host === host) {
-      const { event: e } = await this.request<{ event?: Event }>({ action: 'listen', host });
+      let response: { event?: Event };
+      try {
+        response = await this.request<{ event?: Event }>({ action: 'listen', host });
+        delay = 250;
+      } catch (error) {
+        if (error !== 'relay_busy') throw error;
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        delay = Math.min(delay * 2, 4000);
+        continue;
+      }
+      const e = response.event;
       if (this.host !== host || !e) continue;
       const peer = this.peers.get(e.id);
       if (e.type === 'close') peer?.close();
@@ -182,14 +196,30 @@ export class Relay {
           try {
             const text = await channel.read(data);
             if (this.host !== host || !this.peers.has(e.id)) return;
-            if (gateway) return await gateway.send(text);
+            if (gateway) {
+              try {
+                await gateway.send(text);
+              } catch (error) {
+                if (String(error) !== 'RPC method or frame is not allowed') throw error;
+                const { id } = JSON.parse(text);
+                if (typeof id !== 'number') throw error;
+                forward(
+                  JSON.stringify({
+                    jsonrpc: '2.0',
+                    id,
+                    error: { code: -32601, message: 'Unavailable over sharing' },
+                  }),
+                );
+              }
+              return;
+            }
             if (text !== challenge) return close();
             gateway =
               config.provider === 'native'
                 ? await openRuntimeSocket(config, '', false, true)
                 : config.provider === 'openai'
                   ? openClawHost(config)
-                  : await NativeGateway.open(config, '', false);
+                  : await NativeGateway.open(config, '', false,true);
             if (this.host !== host || !this.peers.has(e.id)) return gateway.close();
             gateway.onclose = close;
             gateway.onmessage = forward;

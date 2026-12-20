@@ -77,16 +77,26 @@ it('encrypts appearance and host addresses before syncing and restores them on a
   await vi.waitFor(() => expect(revision).toBe(2));
   expect(atob(snapshot!)).not.toContain('https://home.test');
   expect([...entries.values()].join(' ')).not.toContain(token);
+  const [, settingsKey, relayKey] = savedKey!.split('.');
+  expect(atob(relayKey)).toHaveLength(32);
+  expect(relayKey).not.toBe(settingsKey);
+  expect(atob(snapshot!)).not.toContain(relayKey);
   const pairing = await account.issuePairing();
+  expect(JSON.stringify(mock.request.mock.calls)).not.toContain(relayKey);
   expect(pairing.code).not.toContain(savedKey!);
   expect(atob(mailbox!.sealed)).not.toContain(savedKey!);
   await account.leaveAccount();
   usePreferences.setState({ scale: 1, showToolActivity: false });
   await account.claimPairing(pairing.code);
   expect(savedKey).toMatch(new RegExp('^' + pairedToken + '\\.'));
+  expect(savedKey!.split('.')[2]).toBe(relayKey);
   await expect(account.claimPairing(pairing.code)).rejects.toThrow('Code expired');
   expect(usePreferences.getState()).toMatchObject({ scale: 1.35, showToolActivity: true });
   expect(account.useAccount.getState().hosts).toEqual([
     { name: 'Home', origin: 'https://home.test' },
   ]);
+  await account.leaveAccount();
+  await account.signInAccount(server, 'owner@example.test', password);
+  expect(savedKey!.split('.')[1]).toBe(settingsKey);
+  expect(savedKey!.split('.')[2]).not.toBe(relayKey);
 });

@@ -116,24 +116,10 @@ export function accountServer(
     attempts.set(bucket, count);
     return count > (req.method === 'POST' ? 30 : 180);
   }
-  let relayWindow = 0;
-  let relayCount = 0;
-  function limitedRelay() {
-    const second = Math.floor(Date.now() / 1000);
-    if (second !== relayWindow) {
-      relayWindow = second;
-      relayCount = 0;
-    }
-    return ++relayCount > 256;
-  }
   const server = createServer(async (req, res) => {
     const result =
       req.url === '/v1/relay'
-        ? limitedRelay()
-          ? { status: 429, body: { error: 'Relay busy' } }
-          : await hub
-              .handle(req)
-              .catch(() => ({ status: 503, body: { error: 'Relay unavailable' } }))
+        ? await hub.handle(req).catch(() => ({ status: 503, body: { error: 'Relay unavailable' } }))
         : await api({
             path: req.url,
             method: req.method,

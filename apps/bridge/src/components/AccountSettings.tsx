@@ -350,7 +350,10 @@ export function AccountSettings() {
           </Group>
           {account.relayAvailable && <SharedAgents />}
           <Group title="Signed-in devices">
-            <Row title="Devices" hint="Revoke account access for devices you no longer use.">
+            <Row
+              title="Devices"
+              hint="Revoking a device stops relay access but does not rotate the key. After device loss, reset your password and pair trusted devices again."
+            >
               <Button variant="ghost" disabled={busy} onClick={() => void manageDevices()}>
                 {devices ? 'Refresh devices' : 'Show devices'}
               </Button>
