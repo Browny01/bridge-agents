@@ -35,7 +35,7 @@ export function agentHttp(config: ConnectionConfig, token: string, remember: boo
     signal?.addEventListener('abort', cancel, { once: true });
     try {
       const response = await invoke<AgentHttpResponse>('agent_fetch', {
-        target: { url: config.url, token: token || null, remember },
+        target: { url: config.url, token: token || null, remember, local: !!config.local },
         request: {
           requestId,
           path: request.path,

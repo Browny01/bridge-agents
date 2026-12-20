@@ -4295,3 +4295,132 @@ kbd {
   padding-left: 0.6rem;
   border-left: 2px solid var(--line);
 }
+
+/* Agent Link guided setup (Grok Bot, OpenAI Dots, Muse) */
+.link-steps {
+  display: grid;
+  gap: 0.9rem;
+  margin: 0.25rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.link-step {
+  display: grid;
+  grid-template-columns: 1.6rem 1fr;
+  gap: 0.75rem;
+  align-items: start;
+}
+.link-step[data-state='todo'] {
+  opacity: 0.6;
+}
+.link-step-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 1.4rem;
+  height: 1.4rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.75rem;
+  line-height: 1;
+}
+.link-step[data-state='current'] .link-step-mark {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.link-step[data-state='done'] .link-step-mark {
+  border-color: var(--success);
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+  color: var(--success);
+}
+.link-step-body {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.link-step-body > p,
+.link-step-body > small {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+.link-step-body .platform-steps {
+  margin: 0;
+  padding-left: 1.2rem;
+  list-style: decimal;
+}
+.agent-link .platform-form-head strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.link-copy-row textarea {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+.link-copy {
+  display: grid;
+  gap: 0.25rem;
+}
+.link-copy-label {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.link-copy small,
+.link-hint {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+.link-copy-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+.link-copy-row input {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.8rem;
+}
+.link-custom label {
+  display: grid;
+  gap: 0.35rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.link-status {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.link-status[data-ok] {
+  color: var(--success);
+}
+.link-checkin {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: 0.9rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.link-checkin[data-state='waiting'] .ui-badge {
+  animation: link-pulse 1.6s ease-in-out infinite;
+}
+@keyframes link-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .link-checkin[data-state='waiting'] .ui-badge {
+    animation: none;
+  }
+}

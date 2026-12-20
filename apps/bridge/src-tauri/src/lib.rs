@@ -1114,6 +1114,10 @@ struct AgentTarget {
     url: String,
     token: Option<String>,
     remember: bool,
+    /// The Bridge Native runtime on this computer: the host supplies its address and pairing
+    /// token (and, for settings routes, the local admin token), so neither reaches the webview.
+    #[serde(default)]
+    local: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1153,6 +1157,28 @@ fn agent_path_ok(path: &str) -> bool {
         // are decoded later by the server or a proxy in front of it.
         && !["%2e", "%2f", "%5c"].iter().any(|bad| lower.contains(bad))
 }
+/// The Agent Link owner routes the app may call on the local runtime. Settings routes
+/// (`/link/admin/...`) get the local admin token added by the host; nothing else is reachable.
+fn local_link_route_ok(method: &str, path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/link/") else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    let platform = |p: &str| matches!(p, "grok-bot" | "openai-dots" | "muse-app");
+    let id = |i: &str| {
+        !i.is_empty() && i.len() <= 64 && i.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    match (method, parts.as_slice()) {
+        ("GET", ["status"]) => true,
+        ("POST" | "DELETE", ["platforms", p, "token"]) => platform(p),
+        ("GET", ["platforms", p, "conversations"]) => platform(p),
+        ("POST", ["platforms", p, "messages"]) => platform(p),
+        ("GET", ["conversations", c]) => id(c),
+        ("POST", ["admin", "enabled" | "public-url" | "check"]) => true,
+        ("POST", ["admin", "tunnel", "start" | "stop"]) => true,
+        _ => false,
+    }
+}
 fn agent_headers_ok(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     AGENT_HEADERS.contains(&name.as_str())
@@ -1191,8 +1217,31 @@ async fn agent_fetch(
     request: AgentRequest,
     events: Channel<AgentChunk>,
     state: State<'_, AgentRequests>,
+    manager: State<'_, runtime::Manager>,
 ) -> Result<Value, String> {
-    let url_base = endpoint(&target.url)?;
+    let mut admin_token = None;
+    let (url_base, mut token) = if target.local {
+        if !local_link_route_ok(&request.method, &request.path) {
+            return Err("This agent request is not allowed".into());
+        }
+        let (mut url, token) = manager.connect().await?;
+        url.set_scheme("http").map_err(|_| "Invalid scheme")?;
+        if request.path.starts_with("/link/admin/") {
+            admin_token = Some(
+                std::fs::read_to_string(runtime_home().join("admin-token"))
+                    .map_err(|_| "Update and restart Bridge Native to change Agent Link settings")?
+                    .trim()
+                    .to_owned(),
+            );
+        }
+        (url, token)
+    } else {
+        // Settings routes exist only on this computer's own runtime.
+        if request.path.starts_with("/link/admin/") {
+            return Err("This agent request is not allowed".into());
+        }
+        (endpoint(&target.url)?, target.token.unwrap_or_default())
+    };
     let origin = url_base.origin().ascii_serialization();
     if !agent_path_ok(&request.path)
         || !matches!(request.method.as_str(), "GET" | "POST" | "DELETE")
@@ -1204,8 +1253,7 @@ async fn agent_fetch(
     {
         return Err("This agent request is not allowed".into());
     }
-    let mut token = target.token.unwrap_or_default();
-    if token.is_empty() {
+    if token.is_empty() && !target.local {
         match agent_credential(&origin)?.get_password() {
             Ok(value) => token = value,
             Err(keyring::Error::NoEntry) => {}
@@ -1228,6 +1276,9 @@ async fn agent_fetch(
     );
     for (name, value) in &request.headers {
         builder = builder.header(name, value);
+    }
+    if let Some(admin) = admin_token {
+        builder = builder.header("x-bridge-admin", admin);
     }
     if !token.is_empty() {
         builder = builder.bearer_auth(&token);
@@ -1583,6 +1634,39 @@ mod tests {
             "https://agent.example?token=abc",
         ] {
             assert!(endpoint(raw).is_err(), "{raw}");
+        }
+    }
+    #[test]
+    fn local_agent_link_routes_are_an_allowlist() {
+        for (method, path) in [
+            ("GET", "/link/status"),
+            ("POST", "/link/platforms/grok-bot/token"),
+            ("DELETE", "/link/platforms/muse-app/token"),
+            ("GET", "/link/platforms/openai-dots/conversations"),
+            ("POST", "/link/platforms/grok-bot/messages"),
+            ("GET", "/link/conversations/3f2a-91"),
+            ("POST", "/link/admin/enabled"),
+            ("POST", "/link/admin/public-url"),
+            ("POST", "/link/admin/check"),
+            ("POST", "/link/admin/tunnel/start"),
+            ("POST", "/link/admin/tunnel/stop"),
+        ] {
+            assert!(local_link_route_ok(method, path), "{method} {path}");
+        }
+        for (method, path) in [
+            ("GET", "/api/fs/read-text"),
+            ("GET", "/link/admin/enabled"),
+            ("DELETE", "/link/admin/enabled"),
+            ("POST", "/link/admin/anything"),
+            ("POST", "/link/admin/tunnel/other"),
+            ("POST", "/link/platforms/other/token"),
+            ("GET", "/link/conversations/../status"),
+            ("GET", "/link/conversations/"),
+            ("GET", "/link/"),
+            ("GET", "/hooks/routine"),
+            ("POST", "/a2a/agent"),
+        ] {
+            assert!(!local_link_route_ok(method, path), "{method} {path}");
         }
     }
     #[test]

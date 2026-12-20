@@ -2,10 +2,12 @@
 //! app) check in to Bridge over MCP. None of them has a public API for sending them a message, but
 //! each can use a custom remote MCP connector. Agent Link is that connector.
 //!
-//! * MCP Streamable HTTP at `POST /mcp` on its own listener (`[agent_link] listen`, default
-//!   `127.0.0.1:9151`). Off by default; it only binds loopback addresses. The user publishes it
-//!   over public HTTPS with their own tunnel (Tailscale Funnel, Cloudflare Tunnel). Bridge creates
-//!   no tunnel.
+//! * MCP Streamable HTTP at `POST /mcp` on its own listener (default `127.0.0.1:9151`). Off by
+//!   default; it only binds loopback addresses. The Bridge app turns it on and off at runtime (the
+//!   choice is saved in `<home>/agent-link/settings.json`, which wins over `[agent_link] enabled`
+//!   in runtime.toml). The listener is reached from the cloud over public HTTPS: the app can start
+//!   a free Cloudflare quick tunnel for it (see `tunnel.rs`) or take an address from a tunnel the
+//!   owner already runs.
 //! * One random bearer token per platform. Only a SHA-256 hash is stored (owner-only file under
 //!   `<home>/secrets/`), compared in constant time; tokens can be rotated or revoked.
 //! * Rate-limited per platform, with a global limit on failed sign-ins; bodies of at most 64 KiB.
@@ -42,10 +44,10 @@ const FAILED_AUTH_PER_MINUTE: u32 = 30;
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct AgentLinkConfig {
-    /// Off unless you turn it on.
+    /// Off unless you turn it on. The Bridge app's on/off switch overrides this.
     #[serde(default)]
     pub enabled: bool,
-    /// Loopback only; publish it with your own HTTPS tunnel.
+    /// Loopback only; the app's tunnel (or your own) publishes it over HTTPS.
     #[serde(default = "default_listen")]
     pub listen: String,
     /// Requests per minute for each linked platform.
@@ -100,12 +102,34 @@ struct TokenRecord {
     created: i64,
 }
 
+/// What the Bridge app saves about Agent Link, so the choice survives a restart.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+struct Settings {
+    /// `Some` once the owner has chosen; it then wins over runtime.toml.
+    #[serde(default)]
+    enabled: Option<bool>,
+    /// The https origin of a tunnel the owner runs themselves (Tailscale Funnel, a named tunnel).
+    #[serde(default)]
+    public_url: Option<String>,
+}
+
+/// The running listener: its address and the task accepting connections.
+struct Bound {
+    addr: std::net::SocketAddr,
+    task: tokio::task::JoinHandle<()>,
+}
+
 pub struct AgentLink {
     home: PathBuf,
     pub config: AgentLinkConfig,
     state: Mutex<State>,
     tokens: Mutex<BTreeMap<String, TokenRecord>>,
     windows: Mutex<BTreeMap<String, (i64, u32)>>,
+    settings: Mutex<Settings>,
+    listener: Mutex<Option<Bound>>,
+    /// Serializes turning the listener and the tunnel on and off.
+    lifecycle: tokio::sync::Mutex<()>,
+    tunnel: crate::tunnel::Tunnel,
 }
 
 fn now() -> i64 {
@@ -131,13 +155,55 @@ impl AgentLink {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        // An unreadable settings file fails closed: Agent Link stays off until the owner turns it
+        // on again.
+        let settings = match std::fs::read(Self::settings_path(home)) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or(Settings {
+                enabled: Some(false),
+                public_url: None,
+            }),
+            Err(_) => Settings::default(),
+        };
         Ok(Arc::new(Self {
             home: home.to_path_buf(),
             config,
             state: Mutex::new(state),
             tokens: Mutex::new(tokens),
             windows: Mutex::new(BTreeMap::new()),
+            settings: Mutex::new(settings),
+            listener: Mutex::new(None),
+            lifecycle: tokio::sync::Mutex::new(()),
+            tunnel: crate::tunnel::Tunnel::new(),
         }))
+    }
+    fn settings_path(home: &Path) -> PathBuf {
+        home.join("agent-link").join("settings.json")
+    }
+    /// Saves a settings change; the old settings stay in force if the write fails.
+    fn update_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<()> {
+        let mut settings = self.settings.lock().unwrap();
+        let mut updated = settings.clone();
+        change(&mut updated);
+        let path = Self::settings_path(&self.home);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        crate::files::write_private(&path, &serde_json::to_vec_pretty(&updated)?)?;
+        *settings = updated;
+        Ok(())
+    }
+    /// Whether Agent Link is on: the owner's saved choice, else `[agent_link] enabled`.
+    pub fn enabled(&self) -> bool {
+        self.settings
+            .lock()
+            .unwrap()
+            .enabled
+            .unwrap_or(self.config.enabled)
+    }
+    /// The address the listener is bound to, while it runs.
+    pub fn address(&self) -> Option<std::net::SocketAddr> {
+        self.listener.lock().unwrap().as_ref().map(|b| b.addr)
+    }
+    fn tunnel_config(&self) -> PathBuf {
+        self.home.join("agent-link").join("quick-tunnel.yml")
     }
     fn state_path(home: &Path) -> PathBuf {
         home.join("agent-link").join("messages.json")
@@ -257,12 +323,156 @@ impl AgentLink {
                 })
             })
             .collect();
+        let tunnel = self.tunnel.state();
+        let custom = self.settings.lock().unwrap().public_url.clone();
+        let (public_url, source) = match (&tunnel.url, custom) {
+            (Some(url), _) => (Some(url.clone()), Some("tunnel")),
+            (None, Some(url)) => (Some(url), Some("custom")),
+            (None, None) => (None, None),
+        };
+        let address = self.address();
         json!({
-            "enabled": self.config.enabled,
+            "enabled": self.enabled(),
+            "listening": address.is_some(),
+            "address": address.map(|a| a.to_string()),
             "listen": self.config.listen,
             "path": "/mcp",
+            "publicUrl": public_url,
+            "publicSource": source,
+            "endpoint": public_url.as_ref().map(|u| format!("{u}/mcp")),
+            "tunnel": tunnel,
+            "tools": {
+                "cloudflared": { "installed": crate::tunnel::installed("cloudflared") },
+                "tailscale": { "installed": crate::providers::cli::find_binary("tailscale").is_some() },
+            },
             "platforms": platforms,
         })
+    }
+
+    // ---- settings: on/off, public address, tunnel (the Bridge app, on this computer) ----
+
+    /// Binds the loopback listener if it is not already bound. The caller holds `lifecycle`.
+    async fn bind_locked(self: &Arc<Self>) -> Result<std::net::SocketAddr> {
+        if let Some(addr) = self.address() {
+            return Ok(addr);
+        }
+        if !crate::server::loopback_listen(&self.config.listen) {
+            bail!(
+                "Agent Link listen address {} is not a loopback address. Agent Link only listens on this computer (127.0.0.1 or ::1) and is published through a tunnel.",
+                self.config.listen
+            );
+        }
+        let listener = TcpListener::bind(&self.config.listen)
+            .await
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::AddrInUse {
+                    anyhow::anyhow!(
+                        "Port {} is already used by another program, so Agent Link cannot turn on. Close that program and try again.",
+                        self.config.listen.rsplit(':').next().unwrap_or("")
+                    )
+                } else {
+                    anyhow::Error::new(e).context(format!("Agent Link: listen on {}", self.config.listen))
+                }
+            })?;
+        let addr = listener.local_addr()?;
+        let link = self.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    continue;
+                };
+                let link = link.clone();
+                tokio::spawn(async move {
+                    let _ = serve_mcp_connection(link, stream).await;
+                });
+            }
+        });
+        *self.listener.lock().unwrap() = Some(Bound { addr, task });
+        Ok(addr)
+    }
+    /// Stops accepting connections and ends the tunnel. The caller holds `lifecycle`.
+    fn unbind_locked(&self) {
+        self.tunnel.stop();
+        if let Some(bound) = self.listener.lock().unwrap().take() {
+            bound.task.abort();
+        }
+    }
+    /// Starts listening when Agent Link is on (at startup). `None` when it is off.
+    pub async fn listen(self: &Arc<Self>) -> Result<Option<std::net::SocketAddr>> {
+        if !self.enabled() {
+            return Ok(None);
+        }
+        let _guard = self.lifecycle.lock().await;
+        self.bind_locked().await.map(Some)
+    }
+    /// Turns Agent Link on or off now and remembers the choice. On: it listens and the choice is
+    /// saved only if that worked. Off: the listener and any tunnel stop.
+    pub async fn set_enabled(self: &Arc<Self>, on: bool) -> Result<Value> {
+        let _guard = self.lifecycle.lock().await;
+        if on {
+            self.bind_locked().await?;
+            if let Err(e) = self.update_settings(|s| s.enabled = Some(true)) {
+                self.unbind_locked();
+                return Err(e.context("could not save the Agent Link setting"));
+            }
+        } else {
+            self.update_settings(|s| s.enabled = Some(false))
+                .context("could not save the Agent Link setting")?;
+            self.unbind_locked();
+        }
+        Ok(self.status())
+    }
+    /// Saves (or clears) the https address of a tunnel the owner runs themselves.
+    pub fn set_public_url(&self, raw: Option<&str>) -> Result<Value> {
+        let url = match raw.map(str::trim).filter(|u| !u.is_empty()) {
+            Some(raw) => Some(normalize_public_url(raw)?),
+            None => None,
+        };
+        self.update_settings(|s| s.public_url = url)?;
+        Ok(self.status())
+    }
+    /// Starts the free quick tunnel to the listener.
+    pub async fn start_tunnel(self: &Arc<Self>, tool: &str) -> Result<Value> {
+        let _guard = self.lifecycle.lock().await;
+        let Some(program) = crate::tunnel::program(tool) else {
+            bail!(
+                "{} is not installed on this computer, so Bridge cannot start a tunnel with it.",
+                if tool == "cloudflared" {
+                    "cloudflared"
+                } else {
+                    "That tunnel program"
+                }
+            );
+        };
+        if !self.enabled() {
+            bail!("Turn Agent Link on first.");
+        }
+        let addr = self.bind_locked().await?;
+        // A tiny config of our own keeps a named-tunnel setup in ~/.cloudflared out of the way.
+        let config = self.tunnel_config();
+        std::fs::create_dir_all(config.parent().unwrap())?;
+        std::fs::write(&config, "no-autoupdate: true\n")?;
+        self.tunnel.start(&program, &config, addr.port())?;
+        Ok(self.status())
+    }
+    pub async fn stop_tunnel(self: &Arc<Self>) -> Value {
+        let _guard = self.lifecycle.lock().await;
+        self.tunnel.stop();
+        self.status()
+    }
+    /// Asks the public address for `/mcp` and checks that Agent Link answers: `reachable` means a
+    /// cloud agent can get through. No token is sent.
+    pub async fn check_public(&self) -> Result<Value> {
+        let status = self.status();
+        let Some(origin) = status["publicUrl"].as_str() else {
+            bail!("There is no public address yet. Start the tunnel or enter your own.");
+        };
+        if !self.listener.lock().unwrap().is_some() {
+            return Ok(
+                json!({ "url": origin, "reachable": false, "detail": "Agent Link is off." }),
+            );
+        }
+        Ok(probe_public(origin).await)
     }
     pub fn conversations(&self, platform: &str) -> Value {
         let state = self.state.lock().unwrap();
@@ -689,6 +899,10 @@ fn rpc_error(code: i64, message: &str) -> Value {
 
 /// One connection to the public (tunneled) listener: only `/mcp`.
 pub async fn serve_mcp_connection(link: Arc<AgentLink>, mut stream: TcpStream) -> Result<()> {
+    // A connection accepted just before the owner turned Agent Link off gets no answer.
+    if !link.enabled() {
+        return respond(&mut stream, "503 Service Unavailable", &[], None).await;
+    }
     let req = match read_request(&mut stream, BODY_LIMIT).await {
         Ok(r) => r,
         Err(ReadError::TooLarge) => {
@@ -814,37 +1028,143 @@ pub async fn serve_mcp_connection(link: Arc<AgentLink>, mut stream: TcpStream) -
     }
 }
 
-/// Starts the public listener when enabled. Returns the bound address, or `None` when off.
+/// Starts the listener when Agent Link is on. Returns the bound address, or `None` when off.
 pub async fn start(link: Arc<AgentLink>) -> Result<Option<std::net::SocketAddr>> {
-    if !link.config.enabled {
-        return Ok(None);
-    }
-    if !crate::server::loopback_listen(&link.config.listen) {
-        bail!(
-            "[agent_link] listen = {} is not a loopback address. Agent Link only binds 127.0.0.1 or ::1; publish it with your own HTTPS tunnel.",
-            link.config.listen
-        );
-    }
-    let listener = TcpListener::bind(&link.config.listen)
-        .await
-        .with_context(|| format!("Agent Link: listen on {}", link.config.listen))?;
-    let addr = listener.local_addr()?;
-    tokio::spawn(async move {
-        loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                continue;
-            };
-            let link = link.clone();
-            tokio::spawn(async move {
-                let _ = serve_mcp_connection(link, stream).await;
-            });
-        }
-    });
-    Ok(Some(addr))
+    link.listen().await
 }
 
-/// The owner API on the runtime port (`/link/...`), authorized by the pairing token.
-pub async fn serve_owner(link: Arc<AgentLink>, mut stream: TcpStream, token: &str) -> Result<()> {
+/// Turns what the owner typed into the https origin of their tunnel. Anything that is not a
+/// public https address is refused, so the address check cannot be aimed at this computer or the
+/// local network.
+pub fn normalize_public_url(raw: &str) -> Result<String> {
+    let url = reqwest::Url::parse(raw.trim()).map_err(|_| {
+        anyhow::anyhow!("That is not a web address. Enter it like https://my-bridge.example.com")
+    })?;
+    if url.scheme() != "https" {
+        bail!(
+            "The address must start with https:// because agents in the cloud only connect over HTTPS."
+        );
+    }
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        bail!("Enter the address without a password, query or fragment.");
+    }
+    let path = url.path().trim_end_matches('/');
+    if !(path.is_empty() || path == "/mcp") {
+        bail!(
+            "Enter only the address of your tunnel, for example https://my-bridge.example.com. Bridge adds /mcp itself."
+        );
+    }
+    let host = url
+        .host_str()
+        .context("The address has no host name")?
+        .to_ascii_lowercase();
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let private = match bare.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => {
+            ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_broadcast()
+                || ip.octets()[0] == 0
+                // Carrier-grade NAT (100.64.0.0/10): Tailscale's own addresses live here.
+                || (ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]))
+        }
+        Ok(std::net::IpAddr::V6(ip)) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_unique_local()
+                || ip.is_unicast_link_local()
+                || ip.to_ipv4_mapped().is_some()
+        }
+        Err(_) => {
+            bare == "localhost"
+                || !bare.contains('.')
+                || [".localhost", ".local", ".internal", ".lan", ".home.arpa"]
+                    .iter()
+                    .any(|suffix| bare.ends_with(suffix))
+        }
+    };
+    if private {
+        bail!(
+            "That address points at this computer or your local network. Enter the public https address of your tunnel."
+        );
+    }
+    let mut origin = format!("https://{host}");
+    if let Some(port) = url.port() {
+        origin.push_str(&format!(":{port}"));
+    }
+    Ok(origin)
+}
+
+/// Asks `<origin>/mcp` without a token and says whether Bridge's Agent Link answered. Redirects
+/// are not followed and only the verdict goes back to the app, never the response.
+async fn probe_public(origin: &str) -> Value {
+    let verdict = |reachable: bool, detail: &str| json!({ "url": origin, "reachable": reachable, "detail": detail });
+    let Ok(client) = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+    else {
+        return verdict(false, "Could not check the address from this computer.");
+    };
+    match client.get(format!("{origin}/mcp")).send().await {
+        Ok(r)
+            if r.status() == 401
+                && r.headers()
+                    .get("www-authenticate")
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.contains("bridge-agent-link")) =>
+        {
+            verdict(
+                true,
+                "Agents on the internet can reach Agent Link at this address.",
+            )
+        }
+        Ok(r) if r.status().is_redirection() => verdict(
+            false,
+            "The address redirects somewhere else. Use the address that forwards straight to Agent Link.",
+        ),
+        Ok(r) if r.status() == 502 || r.status() == 503 || r.status() == 504 => verdict(
+            false,
+            "The tunnel is up but cannot reach Agent Link on this computer. Check that Agent Link is on.",
+        ),
+        Ok(r) => verdict(
+            false,
+            &format!(
+                "The address answered with HTTP {}, but not from Bridge Agent Link. Check that it forwards to this computer's Agent Link.",
+                r.status().as_u16()
+            ),
+        ),
+        Err(_) => verdict(
+            false,
+            "Cannot reach that address yet. A new tunnel can take a few seconds to appear; check again, or check your internet connection.",
+        ),
+    }
+}
+
+/// Whether `given` is this computer's local admin token (`<home>/admin-token`), which only the
+/// desktop app on this computer reads. A paired phone or another computer never has it.
+fn admin_ok(home: &Path, given: Option<&str>) -> bool {
+    let Some(given) = given else { return false };
+    std::fs::read_to_string(home.join("admin-token")).is_ok_and(|token| {
+        token.trim().len() >= 32 && crate::server::ct_eq(token.trim(), given.trim())
+    })
+}
+
+/// The owner API on the runtime port (`/link/...`), authorized by the pairing token. `local` is
+/// whether the connection came from this computer. Routes under `/link/admin/` change settings and
+/// also need the local admin token in `x-bridge-admin`.
+pub async fn serve_owner(
+    link: Arc<AgentLink>,
+    mut stream: TcpStream,
+    token: &str,
+    local: bool,
+) -> Result<()> {
     let req = match read_request(&mut stream, BODY_LIMIT).await {
         Ok(r) => r,
         Err(ReadError::TooLarge) => {
@@ -863,6 +1183,17 @@ pub async fn serve_owner(link: Arc<AgentLink>, mut stream: TcpStream, token: &st
     }
     let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
     let parts: Vec<&str> = req.path.trim_start_matches("/link/").split('/').collect();
+    if parts.first() == Some(&"admin")
+        && !(local && admin_ok(&link.home, req.header("x-bridge-admin")))
+    {
+        return respond(
+            &mut stream,
+            "403 Forbidden",
+            &[],
+            Some(&json!({ "error": "Agent Link settings can only be changed from the Bridge app on the computer that runs Bridge Native." })),
+        )
+        .await;
+    }
     let result: Result<Value> = match (req.method.as_str(), parts.as_slice()) {
         ("GET", ["status"]) => Ok(link.status()),
         ("POST", ["platforms", p, "token"]) => link.issue_token(p).map(|t| json!({ "token": t })),
@@ -877,6 +1208,17 @@ pub async fn serve_owner(link: Arc<AgentLink>, mut stream: TcpStream, token: &st
             .conversation(id)
             .map(|c| json!(c))
             .context("no such conversation"),
+        ("POST", ["admin", "enabled"]) => match body["enabled"].as_bool() {
+            Some(on) => link.set_enabled(on).await,
+            None => Err(anyhow::anyhow!("enabled must be true or false")),
+        },
+        ("POST", ["admin", "public-url"]) => link.set_public_url(body["url"].as_str()),
+        ("POST", ["admin", "tunnel", "start"]) => {
+            link.start_tunnel(body["tool"].as_str().unwrap_or("cloudflared"))
+                .await
+        }
+        ("POST", ["admin", "tunnel", "stop"]) => Ok(link.stop_tunnel().await),
+        ("POST", ["admin", "check"]) => link.check_public().await,
         _ => {
             return respond(
                 &mut stream,
@@ -901,19 +1243,16 @@ pub async fn serve_owner(link: Arc<AgentLink>, mut stream: TcpStream, token: &st
     }
 }
 
-/// `bridge link status | token PLATFORM | revoke PLATFORM`.
+/// `bridge link status | on | off | token PLATFORM | revoke PLATFORM`, for a computer that runs
+/// Bridge Native without the desktop app. (The app's Connections page does all of this itself.)
 pub fn cli(home: &Path, config: AgentLinkConfig, args: &[String]) -> Result<()> {
     let link = AgentLink::open(home, config)?;
     match args.first().map(String::as_str) {
         Some("status") | None => {
             let s = link.status();
             println!(
-                "Agent Link is {} (listen {}, path /mcp). Publish it with your own HTTPS tunnel.",
-                if s["enabled"] == true {
-                    "on"
-                } else {
-                    "off: set [agent_link] enabled = true in runtime.toml"
-                },
+                "Agent Link is {} (listen {}, path /mcp). Turn it on in the Bridge app under Connections, or run: bridge link on",
+                if s["enabled"] == true { "on" } else { "off" },
                 s["listen"].as_str().unwrap_or("")
             );
             for p in s["platforms"].as_array().into_iter().flatten() {
@@ -928,6 +1267,13 @@ pub fn cli(home: &Path, config: AgentLinkConfig, args: &[String]) -> Result<()> 
                     p["waiting"]
                 );
             }
+            Ok(())
+        }
+        Some(choice @ ("on" | "off")) => {
+            link.update_settings(|s| s.enabled = Some(choice == "on"))?;
+            println!(
+                "Agent Link is now {choice}. If Bridge Native is already running, restart it (or use the Bridge app's switch) for this to apply."
+            );
             Ok(())
         }
         Some("token") => {
@@ -950,7 +1296,7 @@ pub fn cli(home: &Path, config: AgentLinkConfig, args: &[String]) -> Result<()> 
             );
             Ok(())
         }
-        _ => bail!("usage: bridge link status | token PLATFORM | revoke PLATFORM"),
+        _ => bail!("usage: bridge link status | on | off | token PLATFORM | revoke PLATFORM"),
     }
 }
 
@@ -1447,7 +1793,7 @@ mod tests {
                 loop {
                     let (s, _) = listener.accept().await.unwrap();
                     let (l, owner) = (l.clone(), owner.clone());
-                    tokio::spawn(async move { serve_owner(l, s, &owner).await });
+                    tokio::spawn(async move { serve_owner(l, s, &owner, true).await });
                 }
             })
         };
@@ -1506,5 +1852,191 @@ mod tests {
         assert_eq!(revoked["revoked"], true);
         assert_eq!(l.authenticate(token), None);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn the_owner_can_turn_it_on_and_off_without_a_restart_and_the_choice_sticks() {
+        // Off in runtime.toml; the app switches it on while Bridge Native is running.
+        let (l, dir) = link(false);
+        assert!(!l.enabled());
+        assert_eq!(l.address(), None);
+        let status = l.set_enabled(true).await.unwrap();
+        assert_eq!(status["enabled"], true);
+        assert_eq!(status["listening"], true);
+        let addr = l.address().unwrap();
+        assert!(addr.ip().is_loopback(), "still loopback only");
+        let token = l.issue_token("grok-bot").unwrap();
+        let init = call(1, "initialize", json!({ "protocolVersion": "2025-06-18" }));
+        assert_eq!(http(addr, post(Some(&token), &init, "")).await.0, 200);
+        assert_eq!(http(addr, post(Some("bl_wrong"), &init, "")).await.0, 401);
+        // The choice is saved: a restart with the same runtime.toml comes back on.
+        let again = AgentLink::open(dir.path(), AgentLinkConfig::default()).unwrap();
+        assert!(again.enabled());
+        // Switching off closes the port at once and survives a restart, even if runtime.toml says on.
+        let status = l.set_enabled(false).await.unwrap();
+        assert_eq!(status["listening"], false);
+        assert!(
+            TcpStream::connect(addr).await.is_err(),
+            "the port is closed"
+        );
+        let stored = AgentLinkConfig {
+            enabled: true,
+            ..AgentLinkConfig::default()
+        };
+        let again = AgentLink::open(dir.path(), stored).unwrap();
+        assert!(!again.enabled(), "the app's choice wins over runtime.toml");
+        assert_eq!(again.listen().await.unwrap(), None);
+        // Tokens survive turning it off and on.
+        assert_eq!(l.authenticate(&token).as_deref(), Some("grok-bot"));
+        l.set_enabled(true).await.unwrap();
+        assert!(l.address().is_some());
+        l.set_enabled(false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_busy_port_is_explained_and_nothing_is_saved() {
+        let squatter = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let config = AgentLinkConfig {
+            enabled: false,
+            listen: squatter.local_addr().unwrap().to_string(),
+            requests_per_minute: 10,
+        };
+        let l = AgentLink::open(dir.path(), config.clone()).unwrap();
+        let error = l.set_enabled(true).await.unwrap_err().to_string();
+        assert!(error.contains("already used by another program"), "{error}");
+        assert!(!l.enabled(), "a failed switch-on is not remembered");
+        assert!(!AgentLink::settings_path(dir.path()).exists());
+        // A corrupt settings file fails closed rather than turning Agent Link on.
+        std::fs::create_dir_all(dir.path().join("agent-link")).unwrap();
+        std::fs::write(AgentLink::settings_path(dir.path()), b"{not json").unwrap();
+        let on = AgentLinkConfig {
+            enabled: true,
+            ..config
+        };
+        assert!(!AgentLink::open(dir.path(), on).unwrap().enabled());
+    }
+
+    #[test]
+    fn public_addresses_must_be_public_https_origins() {
+        assert_eq!(
+            normalize_public_url(" https://Bridge.Example.com/mcp/ ").unwrap(),
+            "https://bridge.example.com"
+        );
+        assert_eq!(
+            normalize_public_url("https://x.trycloudflare.com:8443").unwrap(),
+            "https://x.trycloudflare.com:8443"
+        );
+        for bad in [
+            "http://bridge.example.com",
+            "https://127.0.0.1",
+            "https://[::1]",
+            "https://10.0.0.5",
+            "https://192.168.1.2",
+            "https://100.101.102.103",
+            "https://169.254.169.254",
+            "https://localhost",
+            "https://printer.local",
+            "https://intranet",
+            "https://user:pw@bridge.example.com",
+            "https://bridge.example.com/other",
+            "https://bridge.example.com/?a=1",
+            "not a url",
+        ] {
+            assert!(
+                normalize_public_url(bad).is_err(),
+                "{bad} should be refused"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn settings_routes_need_the_local_admin_token() {
+        let (l, dir) = link(false);
+        let admin = "a".repeat(64);
+        std::fs::write(dir.path().join("admin-token"), &admin).unwrap();
+        let owner = "o".repeat(64);
+        let serve = |local: bool| {
+            let (l, owner) = (l.clone(), owner.clone());
+            async move {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                tokio::spawn(async move {
+                    loop {
+                        let (s, _) = listener.accept().await.unwrap();
+                        let (l, owner) = (l.clone(), owner.clone());
+                        tokio::spawn(async move { serve_owner(l, s, &owner, local).await });
+                    }
+                });
+                addr
+            }
+        };
+        let req = |path: &str, admin: Option<&str>, body: &str| {
+            format!(
+                "POST {path} HTTP/1.1\r\nauthorization: Bearer {owner}\r\n{}content-length: {}\r\n\r\n{body}",
+                admin
+                    .map(|a| format!("x-bridge-admin: {a}\r\n"))
+                    .unwrap_or_default(),
+                body.len()
+            )
+        };
+        let local = serve(true).await;
+        let remote = serve(false).await;
+        let on = r#"{"enabled":true}"#;
+        // The pairing token alone is not enough, and a paired device elsewhere never is.
+        assert_eq!(
+            http(local, req("/link/admin/enabled", None, on)).await.0,
+            403
+        );
+        assert_eq!(
+            http(local, req("/link/admin/enabled", Some("wrong"), on))
+                .await
+                .0,
+            403
+        );
+        assert_eq!(
+            http(remote, req("/link/admin/enabled", Some(&admin), on))
+                .await
+                .0,
+            403,
+            "not from this computer"
+        );
+        assert!(!l.enabled());
+        // From this computer, with the admin token: on, a public address, off.
+        let (s, _, body) = http(local, req("/link/admin/enabled", Some(&admin), on)).await;
+        assert_eq!((s, &body["listening"]), (200, &json!(true)));
+        let (s, _, body) = http(
+            local,
+            req(
+                "/link/admin/public-url",
+                Some(&admin),
+                r#"{"url":"https://bridge.example.com/mcp"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(s, 200);
+        assert_eq!(body["endpoint"], "https://bridge.example.com/mcp");
+        assert_eq!(body["publicSource"], "custom");
+        let (s, _, body) = http(
+            local,
+            req(
+                "/link/admin/public-url",
+                Some(&admin),
+                r#"{"url":"http://10.0.0.1"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(s, 400);
+        assert!(body["error"].as_str().unwrap().contains("https"));
+        let (_, _, body) = http(
+            local,
+            req("/link/admin/enabled", Some(&admin), r#"{"enabled":false}"#),
+        )
+        .await;
+        assert_eq!(body["listening"], false);
+        // The tunnel needs Agent Link on.
+        let (s, _, body) = http(local, req("/link/admin/tunnel/start", Some(&admin), "{}")).await;
+        assert_eq!(s, 400);
+        assert!(body["error"].is_string());
     }
 }

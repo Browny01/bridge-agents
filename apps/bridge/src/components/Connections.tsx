@@ -76,6 +76,24 @@ export async function connectLocalNative() {
   });
 }
 
+/**
+ * Connect (starting if needed) one Agent Link platform through the Bridge Native on this computer.
+ * Nothing to type: the app already holds that runtime's credentials.
+ */
+export async function connectLocalLink(platform: Platform) {
+  const s = useBridge.getState();
+  const included = s.runtimeStatus && s.runtimeStatus !== 'manual';
+  if (included && s.runtimeStatus !== 'ready' && !(await s.prepareNative(true))) return;
+  await s.connect({
+    id: `local-link-${platform.id}`,
+    name: platform.name,
+    provider: 'link',
+    url: 'http://127.0.0.1:9150',
+    local: true,
+    platform: platform.id,
+  });
+}
+
 type ConnState = 'connected' | 'available' | 'disconnected';
 const stateLabel: Record<ConnState, string> = {
   connected: 'Connected',
@@ -238,6 +256,45 @@ export function Connections() {
     setToken('');
     await connectLocalNative();
   }
+  /** Agent Link platforms on the desktop app: guided setup, no address or token to type. */
+  const guided = (p: Platform) => p.provider === 'link' && nativeAvailable;
+  async function openGuide(p: Platform, id = `local-link-${p.id}`) {
+    setError('');
+    setEditing(undefined);
+    setPlatform(p);
+    const ready =
+      s.connectionId === id &&
+      s.status === 'connected' &&
+      s.provider instanceof AgentLinkProvider &&
+      s.provider.platform === p.id;
+    if (!ready) await connectLocalLink(p);
+  }
+  const guide = (p: Platform) => (
+    <div className="s-row-expand">
+      {s.status === 'connected' &&
+      s.provider instanceof AgentLinkProvider &&
+      s.provider.platform === p.id ? (
+        <AgentLinkSetup key={s.connectionId} provider={s.provider} />
+      ) : (
+        <div className="connection-form">
+          {s.status === 'error' ? (
+            <div className="notice error" role="alert">
+              {s.error ?? `Could not start ${p.name}.`}
+            </div>
+          ) : (
+            <p className="s-lead" role="status">
+              {starting ? 'Starting Bridge Native…' : `Connecting ${p.name}…`}
+            </p>
+          )}
+        </div>
+      )}
+      <div className="form-actions">
+        <Button variant="ghost" type="button" onClick={() => pick(undefined)}>
+          Close
+        </Button>
+      </div>
+    </div>
+  );
   const form = platform?.provider && (
     <div className="s-row-expand">
       <form className="connection-form" onSubmit={(e) => void submit(e)}>
@@ -465,13 +522,13 @@ export function Connections() {
                           : `${p.name} (coming soon)`
                     }
                     aria-expanded={available ? selected : undefined}
-                    onClick={() => pick(p)}
+                    onClick={() => (guided(p) ? void openGuide(p) : pick(p))}
                   >
                     {available ? 'Connect' : unavailable ? 'Desktop app only' : 'Coming soon'}
                   </Button>
                 </div>
               </div>
-              {selected && form}
+              {selected && (guided(p) ? guide(p) : form)}
               {saved.map((c) => {
                 const live = isLive(c.id);
                 const native = c.id === 'local-native';
@@ -492,7 +549,14 @@ export function Connections() {
                       state={live ? 'connected' : 'disconnected'}
                       primary={
                         live
-                          ? undefined
+                          ? c.provider === 'link' && c.local && guided(p)
+                            ? {
+                                label: 'Set up',
+                                aria: `Set up ${c.name}`,
+                                disabled: busy,
+                                run: () => void openGuide(p, c.id),
+                              }
+                            : undefined
                           : {
                               label: native && failed ? 'Retry' : 'Connect',
                               aria: native ? 'Connect local Bridge Native' : `Connect ${c.name}`,
@@ -522,11 +586,6 @@ export function Connections() {
           );
         })}
       </Group>
-      {s.status === 'connected' && s.provider instanceof AgentLinkProvider && (
-        <Group title="Agent Link">
-          <AgentLinkSetup provider={s.provider} />
-        </Group>
-      )}
       {!platform && (error || s.error) && (
         <div className="notice error" role="alert">
           {error || s.error}

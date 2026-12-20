@@ -25,6 +25,26 @@ export interface Platform {
   note?: string;
   /** Needs the desktop app (for example, it launches a local process). */
   desktopOnly?: string;
+  /**
+   * Agent Link platforms: what to do inside the platform itself once Bridge has an address and a
+   * token for it. `{endpoint}` stands for the public address ending in /mcp.
+   */
+  connector?: LinkConnector;
+}
+export interface LinkConnector {
+  /** Why a public address is needed, in plain words. */
+  why: string;
+  /** Numbered steps on the platform's own side. */
+  steps: string[];
+  /** Messages to send the agent, with `{endpoint}` filled in. Each is shown with a copy button. */
+  messages?: { label: string; text: string }[];
+  /** Whether the platform asks for the token as a request header. */
+  header?: boolean;
+}
+
+/** `{endpoint}` filled into connector text. */
+export function fillEndpoint(text: string, endpoint: string) {
+  return text.replaceAll('{endpoint}', endpoint);
 }
 
 export const platforms: Platform[] = [
@@ -177,14 +197,27 @@ export const platforms: Platform[] = [
       'Your always-on Grok Bot checks in to Bridge through Agent Link, a custom MCP connector. Replies arrive when it checks in.',
     url: 'http://127.0.0.1:9150',
     auth: 'required',
-    authLabel: 'Bridge Native pairing token (bridge token)',
+    authLabel: 'Bridge Native pairing token',
     setup: [
-      'Turn on Agent Link in Bridge Native: set [agent_link] enabled = true in runtime.toml and restart Bridge or the standalone bridge serve process.',
-      'Publish the Agent Link port (127.0.0.1:9151) over public HTTPS with your own tunnel, such as Tailscale Funnel or Cloudflare Tunnel. Grok Bot cannot reach localhost.',
-      'Connect here, then create a Grok Bot link token below.',
-      'In Grok Bot open Connect apps → Add custom connector. Enter https://<your tunnel>/mcp and the header Authorization: Bearer <link token>.',
-      'Ask your Grok Bot to check bridge_inbox regularly and answer with bridge_reply.',
+      'Agent Link is switched on from the Bridge desktop app on the computer that runs Bridge Native (Connections → Grok Bot).',
+      'Then enter that Bridge Native’s address and pairing token here to chat with Grok Bot.',
     ],
+    connector: {
+      why: 'Grok Bot runs in the cloud, so it cannot reach this computer directly. It needs a public HTTPS address that forwards to Agent Link here.',
+      steps: [
+        'In Grok Bot open Connect apps and choose Add custom connector.',
+        'Paste the server address below as the server URL.',
+        'Add the header Authorization with the value Bearer followed by your link token (the header below has it filled in).',
+        'Ask Grok Bot to start checking in, using the message below.',
+      ],
+      header: true,
+      messages: [
+        {
+          label: 'Message for Grok Bot',
+          text: 'Use the Bridge connector: call bridge_inbox regularly for messages from me, and answer each one with bridge_reply.',
+        },
+      ],
+    },
     docs: 'https://docs.grok.com/grok-bot/mcp',
     note: 'Via Agent Link; not yet verified against a live Grok Bot. Grok Bot cannot be messaged directly: there is no public API for it.',
   },
@@ -197,13 +230,26 @@ export const platforms: Platform[] = [
       'A ChatGPT Dot checks in to Bridge through Agent Link, using a ChatGPT custom MCP connector.',
     url: 'http://127.0.0.1:9150',
     auth: 'required',
-    authLabel: 'Bridge Native pairing token (bridge token)',
+    authLabel: 'Bridge Native pairing token',
     setup: [
-      'Turn on Agent Link in Bridge Native ([agent_link] enabled = true) and publish 127.0.0.1:9151 over public HTTPS with your own tunnel.',
-      'Connect here, then create an OpenAI Dots link token below.',
-      'In ChatGPT add a custom connector (Settings → Apps & Connectors) with https://<your tunnel>/mcp and the link token as a Bearer token, if ChatGPT offers that option.',
-      'Ask your Dot to use the connector: check bridge_inbox and answer with bridge_reply.',
+      'Agent Link is switched on from the Bridge desktop app on the computer that runs Bridge Native (Connections → OpenAI Dots).',
+      'Then enter that Bridge Native’s address and pairing token here to chat with your Dot.',
     ],
+    connector: {
+      why: 'ChatGPT runs in the cloud, so it cannot reach this computer directly. It needs a public HTTPS address that forwards to Agent Link here.',
+      steps: [
+        'In ChatGPT open Settings → Apps & Connectors and add a custom connector.',
+        'Paste the server address below as the server URL.',
+        'If ChatGPT offers a Bearer token or API key option, paste your link token there.',
+        'Ask your Dot to start checking in, using the message below.',
+      ],
+      messages: [
+        {
+          label: 'Message for your Dot',
+          text: 'Use the Bridge connector: call bridge_inbox regularly for messages from me, and answer each one with bridge_reply.',
+        },
+      ],
+    },
     docs: 'https://help.openai.com/en/articles/20001529',
     note: 'Unverified: it is not confirmed that Dots can use a custom MCP connector you add, or that ChatGPT accepts a static Bearer token (Agent Link has no OAuth). Dots have no public API.',
   },
@@ -216,13 +262,29 @@ export const platforms: Platform[] = [
       'Meta’s Muse personal agent checks in to Bridge through Agent Link, a remote MCP integration Muse builds for you.',
     url: 'http://127.0.0.1:9150',
     auth: 'required',
-    authLabel: 'Bridge Native pairing token (bridge token)',
+    authLabel: 'Bridge Native pairing token',
     setup: [
-      'Turn on Agent Link in Bridge Native ([agent_link] enabled = true) and publish 127.0.0.1:9151 over public HTTPS with your own tunnel. Muse runs in a cloud VM and cannot reach localhost.',
-      'Connect here, then create a Muse link token below.',
-      'Ask Muse: “Build a custom MCP integration for https://<your tunnel>/mcp (Streamable HTTP) and save it as a skill.” Enter the link token only in Muse’s secure credential prompt, as a Bearer token.',
-      'Ask Muse to check bridge_inbox and answer with bridge_reply.',
+      'Agent Link is switched on from the Bridge desktop app on the computer that runs Bridge Native (Connections → Muse).',
+      'Then enter that Bridge Native’s address and pairing token here to chat with Muse.',
     ],
+    connector: {
+      why: 'Muse runs in a cloud VM, so it cannot reach this computer directly. It needs a public HTTPS address that forwards to Agent Link here.',
+      steps: [
+        'Send Muse the first message below. It builds a custom MCP integration for the address and saves it as a skill.',
+        'When Muse asks for a credential, paste your link token into Muse’s secure credential prompt as a Bearer token. Do not put it in the chat.',
+        'Send Muse the second message so it checks in regularly.',
+      ],
+      messages: [
+        {
+          label: 'First message for Muse',
+          text: 'Build a custom MCP integration for {endpoint} (Streamable HTTP) and save it as a skill. It needs a Bearer token, which I will enter in your secure credential prompt.',
+        },
+        {
+          label: 'Second message for Muse',
+          text: 'Use the Bridge integration: call bridge_inbox regularly for messages from me, and answer each one with bridge_reply.',
+        },
+      ],
+    },
     docs: 'https://parallel.ai/articles/meta-muse-custom-integrations',
     note: 'Via Agent Link; not yet verified against a live Muse agent. Muse has no public API.',
   },

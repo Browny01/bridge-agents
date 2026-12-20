@@ -8,7 +8,7 @@ import type { Page } from '@playwright/test';
 export async function installPlatformHost(page: Page) {
   await page.addInitScript(() => {
     type Args = {
-      target?: { url: string; token: string | null; remember: boolean };
+      target?: { url: string; token: string | null; remember: boolean; local?: boolean };
       request?: {
         path: string;
         method: string;
@@ -23,10 +23,18 @@ export async function installPlatformHost(page: Page) {
       id?: number;
       text?: string;
     };
+    const platformIds = ['grok-bot', 'openai-dots', 'muse-app'] as const;
     const link = {
-      token: '',
-      linked: false,
-      lastSeen: null as number | null,
+      enabled: false,
+      /** Whether cloudflared is installed on the pretend computer. */
+      cloudflared: true,
+      tunnel: { status: 'stopped', url: null as string | null, error: null as string | null },
+      customUrl: null as string | null,
+      /** Whether the public address answers (what the app's "check" reports). */
+      reachable: true,
+      platforms: Object.fromEntries(
+        platformIds.map((id) => [id, { linked: false, lastSeen: null as number | null }]),
+      ) as Record<string, { linked: boolean; lastSeen: number | null }>,
       convos: [] as {
         id: string;
         platform: string;
@@ -40,7 +48,13 @@ export async function installPlatformHost(page: Page) {
           delivered_at: number | null;
         }[];
       }[],
-      requests: [] as { path: string; method: string; token: string | null }[],
+      requests: [] as {
+        path: string;
+        method: string;
+        token: string | null;
+        local: boolean;
+        body: Record<string, unknown>;
+      }[],
     };
     const modelRequests: { url: string; path: string; keyAccepted: boolean; remember: boolean }[] =
       [];
@@ -56,47 +70,107 @@ export async function installPlatformHost(page: Page) {
       contentType: 'application/json',
       body: JSON.stringify(body),
     });
-    function owner(path: string, method: string, body: Record<string, string>) {
-      if (path === '/link/status')
-        return json(200, {
-          enabled: true,
-          listen: '127.0.0.1:9151',
-          path: '/mcp',
-          platforms: [
-            {
-              id: 'grok-bot',
-              name: 'Grok Bot',
-              linked: link.linked,
-              lastSeen: link.lastSeen,
-              waiting: 0,
-            },
-            { id: 'openai-dots', name: 'OpenAI Dots', linked: false, lastSeen: null, waiting: 0 },
-            { id: 'muse-app', name: 'Muse', linked: false, lastSeen: null, waiting: 0 },
-          ],
-        });
-      if (path === '/link/platforms/grok-bot/token' && method === 'POST') {
-        link.linked = true;
-        return json(200, { token: 'bl_fixture_token' });
+    const names: Record<string, string> = {
+      'grok-bot': 'Grok Bot',
+      'openai-dots': 'OpenAI Dots',
+      'muse-app': 'Muse',
+    };
+    function linkStatus() {
+      const url = link.tunnel.url ?? link.customUrl;
+      return {
+        enabled: link.enabled,
+        listening: link.enabled,
+        address: link.enabled ? '127.0.0.1:9151' : null,
+        listen: '127.0.0.1:9151',
+        path: '/mcp',
+        publicUrl: url,
+        publicSource: link.tunnel.url ? 'tunnel' : link.customUrl ? 'custom' : null,
+        endpoint: url ? `${url}/mcp` : null,
+        tunnel: link.tunnel,
+        tools: { cloudflared: { installed: link.cloudflared }, tailscale: { installed: false } },
+        platforms: platformIds.map((id) => ({
+          id,
+          name: names[id],
+          linked: link.platforms[id]!.linked,
+          lastSeen: link.platforms[id]!.lastSeen,
+          waiting: 0,
+        })),
+      };
+    }
+    function admin(path: string, body: Record<string, unknown>) {
+      if (path === '/link/admin/enabled') {
+        link.enabled = body.enabled === true;
+        if (!link.enabled) link.tunnel = { status: 'stopped', url: null, error: null };
+        return json(200, linkStatus());
       }
-      if (path === '/link/platforms/grok-bot/conversations')
+      if (path === '/link/admin/tunnel/start') {
+        if (!link.enabled) return json(400, { error: 'Turn Agent Link on first.' });
+        link.tunnel = { status: 'starting', url: null, error: null };
+        // The pretend tunnel prints its address a moment later, like the real one.
+        setTimeout(() => {
+          link.tunnel = {
+            status: 'running',
+            url: 'https://fixture-bridge-demo.trycloudflare.com',
+            error: null,
+          };
+        }, 1500);
+        return json(200, linkStatus());
+      }
+      if (path === '/link/admin/tunnel/stop') {
+        link.tunnel = { status: 'stopped', url: null, error: null };
+        return json(200, linkStatus());
+      }
+      if (path === '/link/admin/public-url') {
+        link.customUrl = (body.url as string | null) ?? null;
+        return json(200, linkStatus());
+      }
+      if (path === '/link/admin/check')
+        return json(200, {
+          url: link.tunnel.url ?? link.customUrl,
+          reachable: link.reachable,
+          detail: link.reachable
+            ? 'Agents on the internet can reach Agent Link at this address.'
+            : 'Cannot reach that address yet.',
+        });
+      return json(404, { error: 'not found' });
+    }
+    function owner(path: string, method: string, body: Record<string, string>, local: boolean) {
+      if (path.startsWith('/link/admin/'))
+        return local ? admin(path, body) : json(403, { error: 'local only' });
+      if (path === '/link/status') return json(200, linkStatus());
+      const token = /^\/link\/platforms\/([a-z-]+)\/token$/.exec(path);
+      if (token && names[token[1]!]) {
+        const mine = link.platforms[token[1]!]!;
+        if (method === 'POST') {
+          mine.linked = true;
+          return json(200, { token: `bl_fixture_token_${token[1]}` });
+        }
+        mine.linked = false;
+        return json(200, { revoked: true });
+      }
+      const convos = /^\/link\/platforms\/([a-z-]+)\/conversations$/.exec(path);
+      if (convos && names[convos[1]!])
         return json(
           200,
-          link.convos.map((c) => ({
-            id: c.id,
-            title: c.title,
-            created: c.created,
-            updated: c.messages.at(-1)!.at,
-            preview: c.messages.at(-1)!.text,
-            waiting: c.messages.some((m) => m.from === 'user' && !m.delivered_at),
-          })),
+          link.convos
+            .filter((c) => c.platform === convos[1])
+            .map((c) => ({
+              id: c.id,
+              title: c.title,
+              created: c.created,
+              updated: c.messages.at(-1)!.at,
+              preview: c.messages.at(-1)!.text,
+              waiting: c.messages.some((m) => m.from === 'user' && !m.delivered_at),
+            })),
         );
-      if (path === '/link/platforms/grok-bot/messages') {
+      const messages = /^\/link\/platforms\/([a-z-]+)\/messages$/.exec(path);
+      if (messages && names[messages[1]!]) {
         let c = link.convos.find((x) => x.id === body.conversation);
         if (!c)
           link.convos.push(
             (c = {
               id: `c${++n}`,
-              platform: 'grok-bot',
+              platform: messages[1]!,
               title: body.text!,
               created: Date.now(),
               messages: [],
@@ -204,15 +278,19 @@ export async function installPlatformHost(page: Page) {
             const { target, request } = args;
             const body = request!.body ? (JSON.parse(request!.body) as Record<string, string>) : {};
             let response;
-            if (target!.url === 'http://127.0.0.1:9150') {
+            if (target!.local || target!.url === 'http://127.0.0.1:9150') {
+              // The desktop host holds the local runtime's token itself, so the page sends none.
+              const local = !!target!.local;
               link.requests.push({
                 path: request!.path,
                 method: request!.method,
                 token: target!.token,
+                local,
+                body,
               });
               response =
-                target!.token === 'pairing-token'
-                  ? owner(request!.path, request!.method, body)
+                local || target!.token === 'pairing-token'
+                  ? owner(request!.path, request!.method, body, local)
                   : json(401, { error: 'missing or wrong pairing token' });
             } else if (
               target!.url === 'https://api.x.ai' ||
@@ -256,6 +334,8 @@ export async function installPlatformHost(page: Page) {
             } else response = json(404, {});
             return response;
           }
+          // The desktop host starts the bundled runtime for local connections.
+          if (command === 'prepare_local_runtime') return { bundled: true, ready: true };
           if (command === 'agent_cancel' || command === 'forget_agent_credential') return null;
           if (command === 'acp_spawn') {
             acp.spawns.push(args.request);

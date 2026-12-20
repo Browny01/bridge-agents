@@ -79,9 +79,9 @@ Run `muse login` in a terminal, then try again. Muse Code only works in the desk
 
 The linked agent has not called Agent Link yet. Nothing is delivered until it checks in.
 
-* Confirm `[agent_link] enabled = true` in `runtime.toml` and that you restarted the service.
-* Confirm your tunnel publishes `https://<your tunnel>/mcp` over public HTTPS and forwards to `127.0.0.1:9151`. Grok Bot, Dots and Muse cannot reach localhost.
-* Confirm the platform sends `Authorization: Bearer <link token>`. A replaced or revoked token stops working. Create a new one in Settings or with `bridge link token PLATFORM`.
+* Open **Settings → Connections** and the platform's panel. Step 1 should say Agent Link is on; if not, press **Turn on Agent Link**.
+* Step 2 should say the address is **Reachable from the internet**. If it says it cannot reach the address, wait a few seconds after starting a tunnel and press **Check again**. A free tunnel gets a new address each time it starts, so add the new address to the platform.
+* Confirm the platform sends `Authorization: Bearer <link token>`. A replaced or revoked token stops working. Press **Replace link token** in step 3 and paste the new one.
 * Ask the agent to check `bridge_inbox`. Replies are picked up by polling every 15 seconds.
 * Calls are limited to 60 a minute per platform.
 
