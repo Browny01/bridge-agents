@@ -631,8 +631,16 @@ export const useBridge = create<BridgeState>((set, get) => ({
     };
     try {
       if (!reused) await provider.connect();
-      if (config.url.startsWith('relay:') && provider instanceof BridgeNativeProvider)
+      if (config.url.startsWith('relay:') && provider instanceof BridgeNativeProvider) {
         provider.providerManagement = false;
+        Object.assign(provider.capabilities, {
+          memory: false,
+          mcp: false,
+          tasks: false,
+          computer: false,
+          attachments: false,
+        });
+      }
       const profiles = await provider.profiles();
       if (generation !== connectionGeneration) {
         provider.disconnect();

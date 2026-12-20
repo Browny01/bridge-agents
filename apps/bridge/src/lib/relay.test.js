@@ -273,11 +273,27 @@ test('OpenClaw accepts only host-defined routes and ignores peer headers', async
     );
     socket.send(JSON.stringify({ op: 'delete', id: 2, path: '/admin' }));
     socket.send(JSON.stringify({ op: 'chat', id: 3, session: 'invalid', body: '{}' }));
-    await vi.waitFor(() => expect(replies).toHaveLength(3));
+    socket.send(
+      JSON.stringify({
+        id: 4,
+        op: 'chat',
+        session: 'bridge-' + globalThis.crypto.randomUUID(),
+        body: JSON.stringify({
+          model: 'openclaw',
+          messages: [
+            {
+              role: 'user',
+              content: [{ type: 'image_url', image_url: { url: 'https://example.test' } }],
+            },
+          ],
+        }),
+      }),
+    );
+    await vi.waitFor(() => expect(replies).toHaveLength(4));
     expect(request).toHaveBeenCalledTimes(1);
     expect(request.mock.calls[0][0]).toEqual({ path: '/proxy/v1/models' });
     expect(stream).not.toHaveBeenCalled();
-    expect(replies.filter((r) => r.error)).toHaveLength(2);
+    expect(replies.filter((r) => r.error)).toHaveLength(3);
     expect(JSON.parse(replies.find((r) => r.id === 1).result.body).data).toEqual([
       { id: 'openclaw/default' },
     ]);

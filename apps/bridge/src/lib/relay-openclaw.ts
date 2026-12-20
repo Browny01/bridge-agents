@@ -51,7 +51,8 @@ export function openClawHost(config: ConnectionConfig): WireSocket {
           typeof model !== 'string' ||
           !Array.isArray(messages) ||
           messages.length !== 1 ||
-          messages[0]?.role !== 'user'
+          messages[0]?.role !== 'user' ||
+          typeof messages[0].content !== 'string'
         )
           throw new Error('Invalid turn');
         return http.stream(
@@ -63,7 +64,11 @@ export function openClawHost(config: ConnectionConfig): WireSocket {
               accept: 'text/event-stream, application/json',
               'x-openclaw-session-key': session,
             },
-            body: JSON.stringify({ model, messages, stream: true }),
+            body: JSON.stringify({
+              model,
+              messages: [{ role: 'user', content: messages[0].content }],
+              stream: true,
+            }),
           },
           (chunk) => reply({ chunk }),
           controller.signal,
@@ -103,6 +108,7 @@ export class SharedOpenClaw extends OpenAIProvider {
         ),
     };
     super(http, { platform: 'openclaw' });
+    this.capabilities.attachments = false;
   }
   override async connect() {
     const socket = await this.factory();

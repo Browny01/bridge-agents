@@ -219,7 +219,7 @@ export class Relay {
                 ? await openRuntimeSocket(config, '', false, true)
                 : config.provider === 'openai'
                   ? openClawHost(config)
-                  : await NativeGateway.open(config, '', false,true);
+                  : await NativeGateway.open(config, '', false, true);
             if (this.host !== host || !this.peers.has(e.id)) return gateway.close();
             gateway.onclose = close;
             gateway.onmessage = forward;
