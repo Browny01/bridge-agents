@@ -1,3 +1,4 @@
+import { Billing } from './Billing';
 import { SharedAgents } from './SharedAgents';
 import { useState, type FormEvent } from 'react';
 import { ChevronDown, ImageUp } from 'lucide-react';
@@ -337,6 +338,7 @@ export function AccountSettings() {
               </div>
             )}
           </Group>
+          <Billing key={account.origin} />
           <Group title="Account security">
             <Row title="Account email" hint={verified ? 'Email verified' : 'Not verified yet.'}>
               {verified ? (

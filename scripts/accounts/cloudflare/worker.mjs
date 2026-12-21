@@ -1,3 +1,4 @@
+import { billingAPI } from '../billing.mjs';
 import { URL } from 'node:url';
 import { accountAPI, accountRoutes } from '../api.mjs';
 import { resendMailer } from '../mail.mjs';
@@ -33,6 +34,13 @@ function apiFor(env) {
     env.BRIDGE_ACCOUNTS_INVITE,
     Number(env.BRIDGE_ACCOUNTS_MAX ?? 25),
     resendMailer(env.RESEND_API_KEY, env.BRIDGE_ACCOUNTS_FROM),
+    billingAPI(
+      (sql, ...args) =>
+        env.DB.prepare(sql)
+          .bind(...args)
+          .first(),
+      env,
+    ),
   );
 }
 
@@ -56,7 +64,7 @@ export default {
         headers: {
           ...headers,
           'Access-Control-Allow-Methods': 'GET, POST, PUT',
-          'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+          'Access-Control-Allow-Headers': 'Authorization, Content-Type, Stripe-Signature',
           'Access-Control-Max-Age': '600',
         },
       });
@@ -64,6 +72,7 @@ export default {
     const result = await apiFor(env)({
       path: url.search ? '' : url.pathname,
       method: request.method,
+      signature: request.headers.get('Stripe-Signature'),
       authorization: request.headers.get('Authorization'),
       limited: async () => {
         const rate = request.method === 'POST' ? env.CREATE_LIMIT : env.SYNC_LIMIT;

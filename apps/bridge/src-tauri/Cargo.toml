@@ -25,6 +25,7 @@ futures-util = "0.3"
 url = "2"
 dirs = "6"
 tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
 
 [target.'cfg(unix)'.dependencies]
 # Kills an ACP agent's whole process group when Bridge closes it.

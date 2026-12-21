@@ -6,6 +6,13 @@ workers_dev = true
 preview_urls = false
 
 [vars]
+# Test billing only. Store STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET as Worker secrets.
+# STRIPE_PRICE_STARTER = "<starter-price-id>"
+# STRIPE_PRICE_PRO = "<pro-price-id>"
+# STRIPE_PRICE_MAX = "<max-price-id>"
+# BILLING_SUCCESS_URL = "<checkout-success-url>"
+# BILLING_CANCEL_URL = "<checkout-cancel-url>"
+# BILLING_PORTAL_RETURN_URL = "<portal-return-url>"
 BRIDGE_ACCOUNTS_MAX = "25"
 BRIDGE_WEB_ORIGIN = "https://bridge.example.com"
 
