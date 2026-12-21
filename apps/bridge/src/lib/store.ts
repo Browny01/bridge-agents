@@ -242,6 +242,8 @@ function makeConnection(config: ConnectionConfig, token: string, remember: boole
         (config.platform && config.platform in linkPlatforms
           ? config.platform
           : 'grok-bot') as LinkPlatform,
+        undefined,
+        config.local === true,
       ),
     } as OpenConnection;
   if (config.provider === 'a2a')
@@ -658,7 +660,8 @@ export const useBridge = create<BridgeState>((set, get) => ({
         profiles,
         connections,
         status: 'connected',
-        settings: false,
+        // Setting up an Agent Link platform happens in Settings, so keep it open there.
+        settings: config.provider === 'link' && config.local ? get().settings : false,
         followLatest: workspace.followLatest !== false,
         profile:
           profiles.find((p) => p.id === workspace.profile)?.id ?? profiles[0]?.id ?? 'default',

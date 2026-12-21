@@ -1,5 +1,5 @@
 pub use reply::complete;
-pub use runner::private_dir;
+pub use runner::{private_dir, search_path};
 mod reply;
 mod runner;
 use super::*;
@@ -216,6 +216,11 @@ pub fn codex_model_ids(result: &Value) -> Vec<String> {
         .map(String::from)
         .take(200)
         .collect()
+}
+
+/// A program on the same search path the CLI providers use (also finds `~/.local/bin` and shims).
+pub fn find_binary(name: &str) -> Option<PathBuf> {
+    runner::find(name)
 }
 
 /// Whether this CLI is turned on for turns (Settings → Providers).

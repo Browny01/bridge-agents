@@ -30,11 +30,34 @@ export interface LinkPlatformStatus {
   /** Your messages it has not fetched yet. */
   waiting: number;
 }
+/** A free quick tunnel Bridge Native can start for Agent Link (needs `cloudflared`). */
+export interface LinkTunnel {
+  status: 'stopped' | 'starting' | 'running' | 'failed';
+  url?: string | null;
+  error?: string | null;
+}
 export interface LinkStatus {
+  /** Whether Agent Link is switched on (saved in the app, or in the runtime's own config). */
   enabled: boolean;
+  /** Whether the loopback listener is actually up. */
+  listening?: boolean;
+  /** The loopback address it listens on, while it runs. */
+  address?: string | null;
   listen: string;
   path: string;
+  /** The public https address agents in the cloud use, and where it came from. */
+  publicUrl?: string | null;
+  publicSource?: 'tunnel' | 'custom' | null;
+  /** `publicUrl` + `/mcp`: what you give the agent. */
+  endpoint?: string | null;
+  tunnel?: LinkTunnel;
+  tools?: { cloudflared?: { installed: boolean }; tailscale?: { installed: boolean } };
   platforms: LinkPlatformStatus[];
+}
+export interface LinkCheck {
+  url: string;
+  reachable: boolean;
+  detail: string;
 }
 interface LinkMessage {
   id: string;
@@ -91,6 +114,8 @@ export class AgentLinkProvider implements AgentProvider {
     private readonly http: AgentHttp,
     readonly platform: LinkPlatform,
     private readonly pollMs = 15_000,
+    /** The Bridge Native on this computer: only then can the app change Agent Link's settings. */
+    readonly local = false,
   ) {}
 
   get name() {
@@ -107,9 +132,12 @@ export class AgentLinkProvider implements AgentProvider {
     if (response.status < 200 || response.status >= 300)
       throw new Error(
         describeHttpFailure(response.status, response.body, {
-          notFound:
-            'This Bridge Native has no Agent Link. Update Bridge Native and restart bridge serve.',
-          auth: 'Bridge Native refused the pairing token. Run bridge token on that computer and paste it here.',
+          notFound: this.local
+            ? 'This version of Bridge Native has no Agent Link. Update Bridge.'
+            : 'The Bridge Native you connected to has no Agent Link. Update Bridge Native on that computer.',
+          auth: this.local
+            ? 'Bridge Native refused the app’s access. Quit and reopen Bridge, then try again.'
+            : 'Bridge Native refused the pairing token. Run bridge token on that computer and paste it here.',
         }),
       );
     return JSON.parse(response.body) as T;
@@ -170,9 +198,40 @@ export class AgentLinkProvider implements AgentProvider {
     await this.json(`/link/platforms/${this.platform}/token`, 'DELETE');
     await this.refreshStatus();
   }
+  /** Settings can only be changed on the Bridge Native running on this computer. */
+  private async admin<T>(path: string, body: unknown = {}) {
+    if (!this.local)
+      throw new Error(
+        'Agent Link settings can only be changed in the Bridge app on the computer that runs Bridge Native.',
+      );
+    return this.json<T>(`/link/admin/${path}`, 'POST', body);
+  }
+  /** Turns Agent Link on or off now (no restart) and remembers the choice. */
+  async setEnabled(enabled: boolean) {
+    this.status = await this.admin<LinkStatus>('enabled', { enabled });
+    return this.status;
+  }
+  /** Uses a tunnel you already run (`https://…`), or `null` to forget it. */
+  async setPublicUrl(url: string | null) {
+    this.status = await this.admin<LinkStatus>('public-url', { url });
+    return this.status;
+  }
+  /** Starts the free quick tunnel (cloudflared). The address appears in `status.tunnel`. */
+  async startTunnel() {
+    this.status = await this.admin<LinkStatus>('tunnel/start', { tool: 'cloudflared' });
+    return this.status;
+  }
+  async stopTunnel() {
+    this.status = await this.admin<LinkStatus>('tunnel/stop');
+    return this.status;
+  }
+  /** Asks whether agents on the internet can reach the public address right now. */
+  checkPublic() {
+    return this.admin<LinkCheck>('check');
+  }
   private waitingText() {
     const mine = this.mine;
-    if (!mine?.linked) return `Not linked yet: create a ${this.name} link token in Connections.`;
+    if (!mine?.linked) return `Not linked yet: finish setting up ${this.name} in Connections.`;
     return `Waiting for ${this.name} to check in · ${seenText(mine.lastSeen)}`;
   }
   async profiles(): Promise<AgentProfile[]> {

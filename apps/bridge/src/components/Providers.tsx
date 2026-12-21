@@ -130,6 +130,9 @@ function ProviderRow({ p, client, reload }: Controls & { p: NativeProviderInfo }
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [risk, setRisk] = useState(false);
+  // After the sign-in command is copied, look for the sign-in every few seconds (for a while),
+  // so the card updates by itself.
+  const [watching, setWatching] = useState(false);
   // Disabled CLIs are only probed when asked: a probe starts the CLI three times.
   const disabled = cli && p.status === 'disabled';
   const canList = listable(p) && p.connected;
@@ -149,6 +152,29 @@ function ProviderRow({ p, client, reload }: Controls & { p: NativeProviderInfo }
       alive = false;
     };
   }, [cli, disabled, p.id, client]);
+  useEffect(() => {
+    if (!watching) return;
+    let alive = true;
+    let tries = 0;
+    const timer = setInterval(() => {
+      if (++tries > 36) return setWatching(false);
+      void client
+        .manageProvider('probe', { id: p.id })
+        .then((r) => {
+          if (!alive) return;
+          setProbe(r);
+          if (r.auth === 'Signed in' || r.auth === 'Saved accounts') {
+            setWatching(false);
+            setMessage(`Signed in to ${p.name}`);
+          }
+        })
+        .catch(() => {});
+    }, 5000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [watching, p.id, p.name, client]);
   // A connected provider whose models were never read: read them once, quietly.
   const listed = useRef(false);
   useEffect(() => {
@@ -187,7 +213,10 @@ function ProviderRow({ p, client, reload }: Controls & { p: NativeProviderInfo }
     try {
       if (action === 'copy') {
         await navigator.clipboard.writeText(p.login!);
-        setMessage('Command copied');
+        setMessage(
+          'Command copied. Paste it in a terminal and sign in; this card updates when it sees you signed in.',
+        );
+        setWatching(true);
         return;
       }
       const result = await client.manageProvider(action, {
@@ -269,7 +298,16 @@ function ProviderRow({ p, client, reload }: Controls & { p: NativeProviderInfo }
                 </small>
               </>
             ) : (
-              <code>{p.login}</code>
+              <>
+                {probe?.auth === 'Sign in required' && (
+                  <small>
+                    {watching
+                      ? `Waiting for you to sign in to ${p.name}. This card updates by itself.`
+                      : `${p.name} is installed but not signed in. Copy the sign-in command, run it once in a terminal, and Bridge notices when it is done.`}
+                  </small>
+                )}
+                <code>{p.login}</code>
+              </>
             )}
           </div>
           <div className="provider-actions">
@@ -403,7 +441,7 @@ function LocalProviders({ client }: { client: BridgeNativeProvider }) {
       </Group>
       <Group
         title="CLI providers"
-        description="Sign in from your terminal, then refresh status. Codex is on by default. Enable experimental providers individually."
+        description="Bridge checks whether each tool is installed, installs it for you, and notices when you have signed in. Codex is on by default. Enable experimental providers individually."
       >
         {data.providers
           .filter((p) => p.kind === 'cli')

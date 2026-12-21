@@ -227,7 +227,7 @@ async fn connection(
             .iter()
             .any(|p| peek[..n].starts_with(p))
         {
-            return crate::agent_link::serve_owner(link, stream, &token).await;
+            return crate::agent_link::serve_owner(link, stream, &token, local).await;
         }
     }
     let ws = tokio_tungstenite::accept_hdr_async(stream, |req: &Request, mut resp: Response| {

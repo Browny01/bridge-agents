@@ -32,8 +32,8 @@ Bridge Native (bundled with the app) and Hermes Agent work end to end. Adapters 
 
 **Agent Link** is an experimental MCP server inside Bridge Native at `127.0.0.1:9151/mcp`. It lets a compatible connector check in on behalf of Grok Bot, OpenAI Dots or Meta's Muse app.
 
-- Off by default. Turn it on with `[agent_link] enabled = true` in Bridge Native's `runtime.toml`.
-- It listens on loopback only. You publish it over public HTTPS with your own tunnel (for example Tailscale Funnel or Cloudflare Tunnel); Bridge never creates one.
+- Off by default. Turn it on from the app (Settings → Connections → Grok Bot, OpenAI Dots or Muse); it starts at once and the choice is remembered.
+- It listens on loopback only. The app can start a free Cloudflare quick tunnel for it when `cloudflared` is installed, or take the address of a tunnel you already run. Nothing is installed or started without you asking.
 - Each platform gets its own bearer token, shown once and revocable. There is no OAuth.
 - Its four tools only carry text (`bridge_inbox`, `bridge_reply`, `bridge_post`, `bridge_status`). Replies appear when the agent checks in; nothing is streamed or simulated.
 

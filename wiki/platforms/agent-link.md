@@ -14,7 +14,7 @@ So Bridge lets them connect **in**. Bridge Native's **Agent Link** is an MCP ser
 
 <Callout type="warn">
 
-**Agent Link is off by default.** It needs Bridge Native, and you must publish it over public HTTPS with a tunnel you run yourself. Bridge never creates a tunnel. **Verification status:** Agent Link passes its own MCP conformance tests (initialize, `tools/list`, auth, limits), but it has not yet been connected from a real Grok Bot, OpenAI Dot or Muse agent.
+**Agent Link is off by default.** You turn it on, get a public HTTPS address and add the connector to the platform, all from the Bridge desktop app. Bridge only starts a tunnel when you ask, and it never installs anything. **Verification status:** Agent Link passes its own MCP conformance tests (initialize, `tools/list`, auth, limits), but it has not yet been connected from a real Grok Bot, OpenAI Dot or Muse agent.
 
 </Callout>
 
@@ -22,7 +22,8 @@ So Bridge lets them connect **in**. Bridge Native's **Agent Link** is an MCP ser
 
 * Agent Link is an MCP server using Streamable HTTP, `POST /mcp`, with JSON responses. Supported protocol revisions are 2025-11-25, 2025-06-18 and 2025-03-26.
 * It binds its own loopback port, `127.0.0.1:9151`, and refuses any non-loopback `listen` address. Only `/mcp` is served there. The owner API is not.
-* You publish that port over public HTTPS with your own tunnel, for example Tailscale Funnel or Cloudflare Tunnel.
+* The on/off switch in the app takes effect at once (no restart) and is remembered across restarts. Only the Bridge desktop app on the same computer can change it: the app uses a private admin token that stays on that computer, so a paired phone or another computer cannot switch Agent Link on or off.
+* The platform reaches that port over public HTTPS. The app can start a free Cloudflare quick tunnel for you when `cloudflared` is installed (no account; only Agent Link is shared), or you can give it the address of a tunnel you already run, such as Tailscale Funnel.
 * Each platform gets its own random bearer token (`bl_…`), shown once. Only its SHA-256 hash is stored, in `<home>/secrets/agent-link.json` (owner-only), and it is compared in constant time. Replacing a token invalidates the old one, and tokens can be revoked. There is no OAuth.
 * Nothing reaches the agent until it checks in, so response time depends on how often the agent checks.
 
@@ -46,38 +47,35 @@ They only carry text. None of them runs commands or reads files.
 
 ## Set up
 
+Open **Settings → Connections** in the Bridge desktop app and choose **Grok Bot**, **OpenAI Dots** or **Muse (Meta AI app)**. The guided panel walks through four steps and shows a live status line at the bottom. You never edit a file.
+
 <Steps>
 
 <Step>
 
-### Turn Agent Link on
+### Turn on Agent Link
 
-Add this to `~/.bridge-native/runtime.toml`, then restart `bridge serve` (or the background service):
-
-```toml
-[agent_link]
-enabled = true
-# listen = "127.0.0.1:9151"      # loopback only
-# requests_per_minute = 60
-```
+Press **Turn on Agent Link**. It listens on this computer only and starts at once. **Turn off Agent Link** closes the port and ends any tunnel; your link tokens are kept.
 
 </Step>
 
 <Step>
 
-### Publish it over HTTPS
+### Give it a public HTTPS address
 
-Point your tunnel at `127.0.0.1:9151` so that `https://<your tunnel>/mcp` reaches it. Grok Bot, Dots and Muse run in the cloud and cannot reach your computer directly.
+The platform runs in the cloud, so it needs an address it can reach.
+
+* If `cloudflared` is installed, press **Start free tunnel**. Bridge starts it, reads the `https://….trycloudflare.com` address and keeps checking that the address reaches Agent Link. The address changes each time the tunnel starts, so add it to the platform again if you restart the tunnel. The tunnel ends when you stop it, turn Agent Link off or quit Bridge Native.
+* If `cloudflared` is not installed, the panel links to its download. Bridge notices it once it is installed.
+* If you already run a tunnel (Tailscale Funnel, your own domain, a named Cloudflare tunnel), paste its `https://` address instead. Bridge refuses addresses that point at your own computer or network, and adds `/mcp` itself.
 
 </Step>
 
 <Step>
 
-### Connect in Bridge and create a link token
+### Create a link token
 
-In **Settings → Connections → Add an agent platform** choose **Grok Bot**, **OpenAI Dots** or **Muse (Meta AI app)**. Connect to Bridge Native's address (`http://127.0.0.1:9150`) with your pairing token (`bridge token`). Then use **Create link token** in the Agent Link panel. The token is shown once. Copy it.
-
-You can also manage tokens from a terminal: `bridge link status`, `bridge link token PLATFORM` and `bridge link revoke PLATFORM`, where PLATFORM is `grok-bot`, `openai-dots` or `muse-app`.
+Press **Create link token**. The token is shown once, with a copy button. Replacing it invalidates the old one.
 
 </Step>
 
@@ -85,17 +83,19 @@ You can also manage tokens from a terminal: `bridge link status`, `bridge link t
 
 ### Add the connector on the platform
 
+The panel shows the exact address, header and messages to paste, with copy buttons.
+
 <Tabs items={["Grok Bot", "OpenAI Dots", "Muse"]}>
 
 <Tab value="Grok Bot">
 
-In Grok Bot open **Connect apps → Add custom connector**. Use the URL `https://<your tunnel>/mcp` and the header `Authorization: Bearer <link token>`. Then ask the Bot to check `bridge_inbox` regularly and answer with `bridge_reply`.
+In Grok Bot open **Connect apps → Add custom connector**. Paste the address, add the `Authorization: Bearer <link token>` header (the panel has it filled in), then send the Bot the message from the panel so it checks `bridge_inbox` regularly and answers with `bridge_reply`.
 
 </Tab>
 
 <Tab value="OpenAI Dots">
 
-In ChatGPT add a custom connector (**Settings → Apps & Connectors**) with `https://<your tunnel>/mcp` and the link token as a Bearer token, if ChatGPT offers that option. Ask your Dot to check `bridge_inbox` and answer with `bridge_reply`.
+In ChatGPT add a custom connector (**Settings → Apps & Connectors**) with the address and the link token as a Bearer token, if ChatGPT offers that option. Send your Dot the message from the panel.
 
 This is **unverified**: it is not confirmed that Dots can use a custom connector you add, or that ChatGPT accepts a static Bearer token.
 
@@ -103,7 +103,7 @@ This is **unverified**: it is not confirmed that Dots can use a custom connector
 
 <Tab value="Muse">
 
-Ask Muse: "Build a custom MCP integration for `https://<your tunnel>/mcp` (Streamable HTTP) and save it as a skill." Enter the link token only in Muse's secure credential prompt, as a Bearer token. Then ask Muse to check `bridge_inbox` and answer with `bridge_reply`.
+Send Muse the first message from the panel (it asks Muse to build a custom MCP integration for the address and save it as a skill). Enter the link token only in Muse's secure credential prompt, as a Bearer token. Then send the second message so Muse checks `bridge_inbox` and answers with `bridge_reply`.
 
 </Tab>
 
@@ -111,6 +111,12 @@ Ask Muse: "Build a custom MCP integration for `https://<your tunnel>/mcp` (Strea
 </Step>
 
 </Steps>
+
+The status line shows **Waiting for first check-in** until the platform calls Agent Link, then **Linked** with when it last checked in.
+
+### Not using the desktop app?
+
+On a computer that runs Bridge Native without the desktop app, `bridge link on` and `bridge link off` change the same saved setting (restart `bridge serve` to apply it), and `bridge link status`, `bridge link token PLATFORM` and `bridge link revoke PLATFORM` manage tokens. Phones and other computers can chat with a linked agent by connecting to that Bridge Native, but Agent Link itself is switched on from the desktop app on the computer that runs it.
 
 ## Using it
 

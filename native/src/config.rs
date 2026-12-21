@@ -37,7 +37,8 @@ pub struct Config {
     /// Time zone for routines, such as "Australia/Perth"; the system's when unset.
     #[serde(default)]
     pub timezone: Option<String>,
-    /// Agent Link: an MCP endpoint that Grok Bot, OpenAI Dots and Muse check in to. Off by default.
+    /// Agent Link: an MCP endpoint that Grok Bot, OpenAI Dots and Muse check in to. Off by default;
+    /// the Bridge app turns it on and off (and that choice wins over this section).
     #[serde(default)]
     pub agent_link: crate::agent_link::AgentLinkConfig,
     #[serde(skip)]
@@ -223,12 +224,8 @@ pub const TEMPLATE: &str = r#"# Bridge Native runtime configuration.
 
 listen = "127.0.0.1:9150"
 
-# Agent Link lets Grok Bot, OpenAI Dots and Meta's Muse app check in over MCP (bridge link token NAME).
-# Loopback only: publish the port with your own HTTPS tunnel (Tailscale Funnel, Cloudflare Tunnel).
-# [agent_link]
-# enabled = true
-# listen = "127.0.0.1:9151"
-# timezone = "Australia/Perth"   # for routines; defaults to this computer's time zone
+# Time zone for routines; defaults to this computer's time zone.
+# timezone = "Australia/Perth"
 
 # Hard limits, enforced before every model call.
 # [limits]

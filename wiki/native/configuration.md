@@ -115,9 +115,11 @@ days = 30          # how far back to look
 
 ## [agent_link]
 
+Most people never edit this: turn Agent Link on and off in Bridge (**Settings → Connections**). That choice is saved by the app and overrides the section below.
+
 ```toml
 [agent_link]
-enabled = false                # off by default
+enabled = false                # the app's on/off switch wins once you have used it
 listen = "127.0.0.1:9151"      # loopback only
 requests_per_minute = 60
 ```

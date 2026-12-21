@@ -26,7 +26,7 @@ The `--plan` flag, `/approve` and `bridge history` arrived in v0.3.1. They are n
 | `bridge routines when TEXT` | Check a schedule, such as `'every weekday at 9am'` |
 | `bridge browser status` / `bridge browser forget AGENT` | The managed browser. `forget` signs an agent out of every site. |
 | `bridge desktop status` / `bridge desktop forget AGENT` | The agents' virtual desktops |
-| `bridge link status` / `token PLATFORM` / `revoke PLATFORM` | Agent Link tokens for `grok-bot`, `openai-dots`, `muse-app` |
+| `bridge link status` / `on` / `off` / `token PLATFORM` / `revoke PLATFORM` | Agent Link for `grok-bot`, `openai-dots`, `muse-app` (the app does this itself) |
 | `bridge a2a` | A2A addresses of your agents and their token |
 | `bridge project [status\|trust\|deny\|forget] [--agent ID]` | Whether you approved this version of the workspace's `AGENTS.md`, `CLAUDE.md` or `.cursorrules` |
 | `bridge skills list` | Installed skills |

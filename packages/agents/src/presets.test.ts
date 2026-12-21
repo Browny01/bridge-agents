@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { OpenAIProvider } from './openai';
-import { platforms, splitAddress } from './platforms';
+import { fillEndpoint, platforms, splitAddress } from './platforms';
 import { collect, mockHttp, sse } from './testing';
 
 /**
@@ -126,5 +126,32 @@ describe('platform catalog', () => {
         note: expect.stringMatching(/[Uu]nverified|not yet verified/),
       });
     expect(platforms.find((p) => p.id === 'acp')?.status).toBe('planned');
+  });
+  it('never tells anyone to edit Bridge’s own config or code to connect a platform', () => {
+    const text = JSON.stringify(platforms);
+    for (const forbidden of [
+      /runtime\.toml/i,
+      /\[agent_link\]/,
+      /agent_link\]? ?enabled/i,
+      /enabled = true/,
+      /restart bridge serve/i,
+      /in the code/i,
+    ])
+      expect(text).not.toMatch(forbidden);
+  });
+  it('gives every Agent Link platform guided connector steps with an endpoint placeholder to fill', () => {
+    for (const id of ['grok-bot', 'openai-dots', 'muse-app']) {
+      const connector = platforms.find((p) => p.id === id)?.connector;
+      expect(connector?.why).toMatch(/public HTTPS address/);
+      expect(connector?.steps.length).toBeGreaterThan(2);
+      expect(connector?.messages?.length).toBeGreaterThan(0);
+      expect(fillEndpoint('x {endpoint} {endpoint}', 'https://a.test/mcp')).toBe(
+        'x https://a.test/mcp https://a.test/mcp',
+      );
+    }
+    const muse = platforms.find((p) => p.id === 'muse-app')!.connector!;
+    expect(fillEndpoint(muse.messages![0]!.text, 'https://a.test/mcp')).toContain(
+      'https://a.test/mcp (Streamable HTTP)',
+    );
   });
 });

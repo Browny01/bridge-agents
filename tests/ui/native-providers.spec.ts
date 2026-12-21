@@ -157,3 +157,58 @@ test('older Native runtimes do not expose credential fields', async ({ page }) =
   await expect(page.getByText(/can’t manage providers yet/)).toBeVisible();
   await expect(page.locator('input[type=password]')).toHaveCount(0);
 });
+
+test('a CLI that needs sign-in explains it and notices the sign-in by itself', async ({
+  context,
+  page,
+}) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  let signedIn = false;
+  let probes = 0;
+  await connectNative(page, {
+    'providers.list': () => ({
+      defaultModel: 'openrouter/openrouter/auto',
+      providers: [
+        {
+          id: 'opencode',
+          name: 'OpenCode',
+          kind: 'cli',
+          models: ['model'],
+          connected: false,
+          enabled: false,
+          status: 'experimental',
+          warning: null,
+          login: 'opencode auth login',
+          install: 'npm install -g @opencode/cli',
+        },
+      ],
+    }),
+    'providers.probe': () => (
+      probes++,
+      {
+        installed: true,
+        version: '2.0',
+        auth: signedIn ? 'Saved accounts' : 'Sign in required',
+        compatible: true,
+      }
+    ),
+  });
+  await page.clock.install();
+  await openSettings(page, 'Providers');
+  const row = page.getByRole('group', { name: 'OpenCode', exact: true });
+  await expect(row.getByText(/installed but not signed in/)).toBeVisible();
+  const quiet = probes;
+  await page.clock.runFor(30_000);
+  expect(probes, 'no polling until the sign-in command is copied').toBe(quiet);
+  await row.getByRole('button', { name: 'Copy login command' }).click();
+  await expect(row.getByText(/Waiting for you to sign in to OpenCode/)).toBeVisible();
+  await page.clock.runFor(6_000);
+  await expect(row.getByText(/Sign in required/)).toBeVisible();
+  signedIn = true;
+  await page.clock.runFor(6_000);
+  await expect(row.getByText(/Saved accounts/)).toBeVisible();
+  await expect(row.getByText('Signed in to OpenCode')).toBeVisible();
+  const done = probes;
+  await page.clock.runFor(30_000);
+  expect(probes, 'polling stops once signed in').toBe(done);
+});

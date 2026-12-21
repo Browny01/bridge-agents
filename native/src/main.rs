@@ -28,8 +28,8 @@ USAGE:
   bridge [--home DIR] routines when TEXT    Check a schedule, such as 'every weekday at 9am'
   bridge [--home DIR] browser status|forget AGENT
   bridge [--home DIR] desktop status|forget AGENT
-  bridge [--home DIR] link status|token PLATFORM|revoke PLATFORM
-                                                   Agent Link tokens for grok-bot, openai-dots, muse-app
+  bridge [--home DIR] link status|on|off|token PLATFORM|revoke PLATFORM
+                                                   Agent Link for grok-bot, openai-dots, muse-app (the app does this itself)
   bridge [--home DIR] a2a                   A2A addresses of your agents and their token
                                                    The managed browser; forget signs an agent out everywhere
   bridge [--home DIR] project [status|trust|deny|forget] [--agent ID]

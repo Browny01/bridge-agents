@@ -186,6 +186,62 @@ describe('Agent Link provider', () => {
     await expect(wrong.connect()).rejects.toThrow(/refused the pairing token/);
   });
 
+  it('turns Agent Link on and off, runs the tunnel and checks the address from this computer only', async () => {
+    const status = {
+      enabled: false,
+      listening: false,
+      listen: '127.0.0.1:9151',
+      path: '/mcp',
+      publicUrl: null as string | null,
+      endpoint: null as string | null,
+      tunnel: { status: 'stopped' },
+      platforms: [{ id: 'grok-bot', name: 'Grok Bot', linked: false, lastSeen: null, waiting: 0 }],
+    };
+    const { http, requests } = mockHttp((r) => {
+      const body = r.body ? (JSON.parse(r.body) as Record<string, unknown>) : {};
+      if (r.path === '/link/admin/enabled') {
+        status.enabled = status.listening = body.enabled === true;
+      } else if (r.path === '/link/admin/tunnel/start') {
+        status.tunnel = { status: 'running' };
+        status.publicUrl = 'https://abc.trycloudflare.com';
+        status.endpoint = 'https://abc.trycloudflare.com/mcp';
+      } else if (r.path === '/link/admin/tunnel/stop') {
+        status.tunnel = { status: 'stopped' };
+        status.publicUrl = status.endpoint = null;
+      } else if (r.path === '/link/admin/public-url') {
+        status.publicUrl = (body.url as string | null) ?? null;
+      } else if (r.path === '/link/admin/check')
+        return {
+          body: JSON.stringify({ url: status.publicUrl, reachable: true, detail: 'ok' }),
+        };
+      return { body: JSON.stringify(status) };
+    });
+    const provider = new AgentLinkProvider(http, 'grok-bot', 0, true);
+    expect((await provider.setEnabled(true)).enabled).toBe(true);
+    expect((await provider.startTunnel()).endpoint).toBe('https://abc.trycloudflare.com/mcp');
+    expect(await provider.checkPublic()).toMatchObject({ reachable: true });
+    expect((await provider.stopTunnel()).endpoint).toBeNull();
+    expect((await provider.setPublicUrl('https://me.example.com')).publicUrl).toBe(
+      'https://me.example.com',
+    );
+    expect((await provider.setEnabled(false)).enabled).toBe(false);
+    expect(requests.map((r) => `${r.method} ${r.path}`)).toEqual([
+      'POST /link/admin/enabled',
+      'POST /link/admin/tunnel/start',
+      'POST /link/admin/check',
+      'POST /link/admin/tunnel/stop',
+      'POST /link/admin/public-url',
+      'POST /link/admin/enabled',
+    ]);
+    expect(JSON.parse(requests[1]!.body!)).toEqual({ tool: 'cloudflared' });
+
+    // A Bridge Native on another computer cannot be reconfigured from here: no request is sent.
+    const remote = mockHttp(() => ({ body: '{}' }));
+    const elsewhere = new AgentLinkProvider(remote.http, 'grok-bot', 0);
+    await expect(elsewhere.setEnabled(true)).rejects.toThrow(/computer that runs Bridge Native/);
+    expect(remote.requests).toHaveLength(0);
+  });
+
   it('formats check-in times', () => {
     expect(seenText(null)).toBe('has not checked in yet');
     expect(seenText(1000, 31_000)).toBe('checked in just now');
