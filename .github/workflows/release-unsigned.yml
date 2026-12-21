@@ -1,14 +1,9 @@
-# UNSIGNED desktop release: macOS .dmg (ad-hoc signed, not notarized) and Linux .deb/.AppImage.
-#
-# No secrets are used. The app is built without the updater overlay, so it has no update feed,
-# no Tauri updater signature and no post-quantum update signature. The signed path for
-# `desktop-v*` tags is desktop-release.yml and is unchanged.
-#
+# Desktop installers with optional signed updates. macOS remains ad-hoc signed.
 # Triggers:
 #   - push of a `v*` tag (for example v0.2.0): build, then publish a GitHub release for that tag.
 #   - workflow_dispatch: build; publish only when `publish` is true (the tag must already exist).
 #   - pull_request touching this file: build only (dry run). Nothing is published.
-name: Unsigned desktop release
+name: Desktop release
 on:
   push:
     tags: ['v*']
@@ -26,6 +21,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/release-unsigned.yml
+      - scripts/releases/desktop.mjs
 
 permissions:
   contents: read
@@ -38,8 +34,30 @@ env:
   # Empty on a pull request: the dry run builds the checked-out commit.
   RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag || '' }}
 
+  CARGO_BUILD_JOBS: 2
+  BRIDGE_UPDATE_URL: ${{ vars.BRIDGE_UPDATE_URL }}
+
 jobs:
+  mode:
+    runs-on: ubuntu-24.04
+    outputs:
+      signed: ${{ steps.mode.outputs.signed }}
+    steps:
+      - id: mode
+        env:
+          SIGNED: ${{ github.event_name != 'pull_request' && secrets.TAURI_SIGNING_PRIVATE_KEY != '' && vars.BRIDGE_UPDATER_PUBKEY != '' }}
+          MISSING_PQ_KEY: ${{ vars.BRIDGE_PQ_UPDATE_PUBKEY != '' && secrets.BRIDGE_PQ_SIGNING_KEY == '' }}
+        run: |
+          echo "signed=$SIGNED" >> "$GITHUB_OUTPUT"
+          if [ "$SIGNED" != true ]; then
+            echo "::notice::Unsigned build without updates. Signing is disabled on PRs and requires secret TAURI_SIGNING_PRIVATE_KEY and variable BRIDGE_UPDATER_PUBKEY."
+          elif [ "$MISSING_PQ_KEY" = true ]; then
+            echo "::error::BRIDGE_PQ_UPDATE_PUBKEY requires secret BRIDGE_PQ_SIGNING_KEY"
+            exit 1
+          fi
+
   build:
+    needs: mode
     strategy:
       fail-fast: false
       matrix:
@@ -53,7 +71,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || '' }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || '' }}
       - name: Version
         shell: bash
         run: |
@@ -64,10 +82,7 @@ jobs:
             exit 1
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
-      - name: Unsigned mode
-        run: |
-          echo "UNSIGNED BUILD: no Apple Developer ID, no notarization, no Windows certificate."
-          echo "UNSIGNED BUILD: updater signing and post-quantum update signing are skipped; the updater is not configured in this build."
+          echo "BRIDGE_RELEASE_VERSION=$version" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -78,25 +93,63 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev patchelf
       - run: npm ci
-      # `app` keeps Bridge.app next to the dmg so its ad-hoc signature can be checked below.
-      - name: Build macOS dmg (arm64 and x86_64)
-        if: runner.os == 'macOS'
+      - name: Configure signed updates
+        if: needs.mode.outputs.signed == 'true'
         env:
-          # Ad-hoc signature only ('-'): no certificate, no notarization.
+          BRIDGE_UPDATER_PUBKEY: ${{ vars.BRIDGE_UPDATER_PUBKEY }}
+        run: node scripts/releases/desktop.mjs config apps/bridge/src-tauri/update.release.json
+      - name: Build Bridge Native
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            node scripts/releases/native.mjs sidecar aarch64-apple-darwin
+            node scripts/releases/native.mjs sidecar x86_64-apple-darwin
+          else
+            node scripts/releases/native.mjs sidecar x86_64-unknown-linux-gnu
+          fi
+      - name: Build desktop installers
+        shell: bash
+        env:
           APPLE_SIGNING_IDENTITY: '-'
-        run: |
-          node scripts/releases/native.mjs sidecar aarch64-apple-darwin
-          npm run tauri -- build --bundles app,dmg --target aarch64-apple-darwin --config src-tauri/sidecar.json
-          node scripts/releases/native.mjs sidecar x86_64-apple-darwin
-          npm run tauri -- build --bundles app,dmg --target x86_64-apple-darwin --config src-tauri/sidecar.json
-      - name: Build Linux deb and AppImage
-        if: runner.os == 'Linux'
-        env:
-          # linuxdeploy's bundled strip cannot read Ubuntu 24.04's newer ELF sections.
           NO_STRIP: 'true'
+          SIGNED: ${{ needs.mode.outputs.signed }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ needs.mode.outputs.signed == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.mode.outputs.signed == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          BRIDGE_PQ_UPDATE_PUBKEY: ${{ needs.mode.outputs.signed == 'true' && vars.BRIDGE_PQ_UPDATE_PUBKEY || '' }}
         run: |
-          node scripts/releases/native.mjs sidecar x86_64-unknown-linux-gnu
-          npm run tauri -- build --bundles deb,appimage --target x86_64-unknown-linux-gnu --config src-tauri/sidecar.json
+          config=(--config src-tauri/sidecar.json)
+          if [ "$SIGNED" = true ]; then
+            config+=(--config src-tauri/update.release.json)
+          fi
+          if [ "$RUNNER_OS" = macOS ]; then
+            npm run tauri -- build --bundles app,dmg --target aarch64-apple-darwin "${config[@]}"
+            npm run tauri -- build --bundles app,dmg --target x86_64-apple-darwin "${config[@]}"
+          else
+            npm run tauri -- build --bundles deb,appimage --target x86_64-unknown-linux-gnu "${config[@]}"
+          fi
+      - name: Add hybrid signatures
+        if: needs.mode.outputs.signed == 'true' && vars.BRIDGE_PQ_UPDATE_PUBKEY != ''
+        shell: bash
+        env:
+          BRIDGE_PQ_UPDATE_PUBKEY: ${{ vars.BRIDGE_PQ_UPDATE_PUBKEY }}
+          BRIDGE_PQ_SIGNING_KEY: ${{ secrets.BRIDGE_PQ_SIGNING_KEY }}
+        run: |
+          cargo build --release --locked --manifest-path crates/bridge-pqsig/Cargo.toml
+          t=apps/bridge/src-tauri/target
+          if [ "$RUNNER_OS" = macOS ]; then
+            node scripts/releases/desktop.mjs pq-sign darwin-aarch64 "$t/aarch64-apple-darwin/release/bundle"
+            node scripts/releases/desktop.mjs pq-sign darwin-x86_64 "$t/x86_64-apple-darwin/release/bundle"
+          else
+            node scripts/releases/desktop.mjs pq-sign linux-x86_64 "$t/x86_64-unknown-linux-gnu/release/bundle"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: needs.mode.outputs.signed == 'true'
+        with:
+          name: updates-${{ matrix.platform }}
+          if-no-files-found: error
+          path: |
+            apps/bridge/src-tauri/target/*/release/bundle/macos/*.app.tar.gz*
+            apps/bridge/src-tauri/target/*/release/bundle/appimage/*.AppImage*
       - name: Collect assets
         shell: bash
         run: |
@@ -137,12 +190,46 @@ jobs:
           shasum -a 256 *
       - uses: actions/upload-artifact@v4
         with:
-          name: unsigned-${{ matrix.platform }}
+          name: installers-${{ matrix.platform }}
           if-no-files-found: error
           path: dist-release/*
 
+  stage:
+    needs: [mode, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        if: needs.mode.outputs.signed == 'true'
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+      - uses: actions/setup-node@v4
+        if: needs.mode.outputs.signed == 'true'
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        if: needs.mode.outputs.signed == 'true'
+        with:
+          pattern: updates-*
+          path: bundles
+          merge-multiple: true
+      - name: Stage signed update feed
+        if: needs.mode.outputs.signed == 'true'
+        env:
+          BRIDGE_PQ_REQUIRED: ${{ vars.BRIDGE_PQ_UPDATE_PUBKEY != '' && '1' || '0' }}
+        run: |
+          BRIDGE_RELEASE_VERSION="${RELEASE_TAG#v}" node scripts/releases/desktop.mjs manifest feed \
+            darwin-aarch64=bundles/aarch64-apple-darwin \
+            darwin-x86_64=bundles/x86_64-apple-darwin \
+            linux-x86_64=bundles/x86_64-unknown-linux-gnu
+      - uses: actions/upload-artifact@v4
+        if: needs.mode.outputs.signed == 'true'
+        with:
+          name: desktop-update-feed
+          path: feed/
+          if-no-files-found: error
+
   publish:
-    needs: build
+    needs: [mode, build, stage]
     # Only a v* tag push, or a dispatch with publish: true. Never on a pull request.
     if: github.event_name != 'pull_request' && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish))
     runs-on: ubuntu-24.04
@@ -151,14 +238,35 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.RELEASE_TAG }}
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: actions/download-artifact@v4
         with:
-          pattern: unsigned-*
+          pattern: installers-*
           path: release-assets
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        if: needs.mode.outputs.signed == 'true'
+        with:
+          name: desktop-update-feed
+          path: feed
+      - name: Include updater assets
+        if: needs.mode.outputs.signed == 'true'
+        run: |
+          test -s feed/latest.json
+          # Custom static feeds can have identical macOS filenames in separate directories.
+          if [ -d feed/releases ]; then
+            cp feed/latest.json release-assets/
+            for dir in feed/releases/*/*; do
+              for file in "$dir"/*; do
+                cp "$file" "release-assets/$(basename "$dir")-$(basename "$file")"
+              done
+            done
+          else
+            cp feed/* release-assets/
+          fi
       - name: Create GitHub release
         env:
+          TITLE_SUFFIX: ${{ needs.mode.outputs.signed == 'true' && 'signed updates' || 'unsigned' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -171,6 +279,6 @@ jobs:
           gh release create "$RELEASE_TAG" release-assets/* \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
-            --title "Bridge $RELEASE_TAG (unsigned)" \
+            --title "Bridge $RELEASE_TAG ($TITLE_SUFFIX)" \
             --notes-file "$notes" \
             --latest

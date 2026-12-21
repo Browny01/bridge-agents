@@ -7,9 +7,13 @@ import { env, argv, platform } from 'node:process';
 const [action, directory, ...assets] = argv.slice(2);
 const version =
   env.BRIDGE_RELEASE_VERSION ||
-  (env.GITHUB_REF_TYPE === 'tag' && env.GITHUB_REF_NAME?.replace(/^desktop-v/, ''));
+  (env.GITHUB_REF_TYPE === 'tag' && env.GITHUB_REF_NAME?.replace(/^(?:desktop-)?v/, ''));
 if (!/^\d+\.\d+\.\d+$/.test(version ?? '')) throw new Error('Set BRIDGE_RELEASE_VERSION to x.y.z');
-const feed = new URL(env.BRIDGE_UPDATE_URL);
+const releases = 'https://github.com/itsbrownyy/bridge-agents/releases';
+const githubFeed = `${releases}/latest/download/latest.json`;
+const feed = new URL(env.BRIDGE_UPDATE_URL || githubFeed);
+const github = feed.href === githubFeed;
+const downloadBase = github ? `${releases}/download/v${version}/` : feed;
 if (
   feed.protocol !== 'https:' ||
   feed.username ||
@@ -26,6 +30,13 @@ const bundlePatterns = {
   'darwin-x86_64': /\.app\.tar\.gz\.sig$/,
   'linux-x86_64': /\.AppImage\.sig$/,
   'windows-x86_64': /\.msi\.sig$/,
+};
+// The two macOS bundles both arrive as Bridge.app.tar.gz. Keep the existing Linux installer name.
+const githubAssets = {
+  'darwin-aarch64': `Bridge-${version}-macOS-arm64.app.tar.gz`,
+  'darwin-x86_64': `Bridge-${version}-macOS-x86_64.app.tar.gz`,
+  'linux-x86_64': `Bridge-${version}-linux-amd64.AppImage`,
+  'windows-x86_64': `Bridge-${version}-windows-x86_64.msi`,
 };
 const pqSignature = /^bridge-pq-sig-v1:[A-Za-z0-9+/]+=*$/;
 
@@ -63,18 +74,22 @@ if (action === 'config') {
     const signature = fs.readFileSync(signatureFile, 'utf8').trim();
     if (!/^[A-Za-z0-9+/]+=*$/.test(signature))
       throw new Error(`Invalid signature file for ${target}`);
-    const relative = `releases/${version}/${target}/${path.basename(bundle)}`;
+    const relative = github
+      ? githubAssets[target]
+      : `releases/${version}/${target}/${path.basename(bundle)}`;
     const destination = path.join(directory, relative);
     fs.mkdirSync(path.dirname(destination), { recursive: true });
     fs.copyFileSync(bundle, destination, fs.constants.COPYFILE_EXCL);
+    fs.copyFileSync(signatureFile, `${destination}.sig`);
     // The hybrid post-quantum signature travels beside the Tauri one. Builds that embed the
     // post-quantum public key refuse an update without it, so a release that is meant to carry it
     // must not be staged without it (BRIDGE_PQ_REQUIRED=1).
-    platforms[target] = { signature, url: new URL(relative, feed).href };
+    platforms[target] = { signature, url: new URL(relative, downloadBase).href };
     if (fs.existsSync(`${bundle}.pqsig`)) {
       const hybrid = fs.readFileSync(`${bundle}.pqsig`, 'utf8').trim();
       if (!pqSignature.test(hybrid))
         throw new Error(`Invalid post-quantum signature for ${target}`);
+      fs.copyFileSync(`${bundle}.pqsig`, `${destination}.pqsig`);
       platforms[target].pqSignature = hybrid;
     } else if (env.BRIDGE_PQ_REQUIRED === '1') {
       throw new Error(`Missing post-quantum signature for ${target}`);

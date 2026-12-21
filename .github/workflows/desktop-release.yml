@@ -17,6 +17,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  CARGO_BUILD_JOBS: 2
   BRIDGE_RELEASE_VERSION: ${{ inputs.version }}
   # docs/desktop-updates.md documents this as a repository variable; a secret still works.
   BRIDGE_UPDATE_URL: ${{ vars.BRIDGE_UPDATE_URL || secrets.BRIDGE_UPDATE_URL }}
@@ -41,7 +42,6 @@ jobs:
           missing=()
           [ "$HAS_SIGNING_KEY" = true ] || missing+=("secret TAURI_SIGNING_PRIVATE_KEY")
           [ "$HAS_PUBKEY" = true ] || missing+=("variable BRIDGE_UPDATER_PUBKEY")
-          [ -n "$BRIDGE_UPDATE_URL" ] || missing+=("variable BRIDGE_UPDATE_URL")
           if [ "$HAS_PQ_PUBKEY" = true ] && [ "$HAS_PQ_KEY" != true ]; then
             missing+=("secret BRIDGE_PQ_SIGNING_KEY (BRIDGE_PQ_UPDATE_PUBKEY is set)")
           fi
@@ -75,7 +75,7 @@ jobs:
             rust: x86_64-apple-darwin
             platform: darwin-x86_64
             bundles: app,dmg
-    timeout-minutes: 30
+    timeout-minutes: 75
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -92,8 +92,18 @@ jobs:
       - run: node scripts/releases/desktop.mjs config apps/bridge/src-tauri/update.release.json
         env:
           BRIDGE_UPDATER_PUBKEY: ${{ vars.BRIDGE_UPDATER_PUBKEY }}
-      - run: npm run tauri -- build --config src-tauri/update.release.json --target ${{ matrix.rust }} --bundles ${{ matrix.bundles }}
+      # Bridge Native currently supports macOS and Linux only.
+      - if: runner.os != 'Windows'
+        run: node scripts/releases/native.mjs sidecar ${{ matrix.rust }}
+      - shell: bash
+        run: |
+          config=(--config src-tauri/update.release.json)
+          if [ "$RUNNER_OS" != Windows ]; then
+            config+=(--config src-tauri/sidecar.json)
+          fi
+          npm run tauri -- build "${config[@]}" --target ${{ matrix.rust }} --bundles ${{ matrix.bundles }}
         env:
+          NO_STRIP: 'true'
           APPLE_SIGNING_IDENTITY: '-'
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
