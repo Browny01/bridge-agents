@@ -4,7 +4,7 @@
 
 An independent, open-source AI agent workspace built with Tauri 2, Rust, React, and TypeScript. Hermes is the first backend; the provider contracts are framework-neutral.
 
-**Status: 0.4.0, still pre-1.0.** The desktop app for macOS and Linux is usable day to day, but the macOS build is unsigned and not notarized, and there is no Windows build, mobile app or auto-update yet. Real Hermes streaming and persisted conversations have been tested against a running gateway. Mobile native integration and voice remain unfinished. Hermes management pages are implemented, with host-specific availability and authentication limits. The browser preview never fabricates responses or connects through an insecure development proxy.
+**Status: 0.5.0 (pre-release), still pre-1.0.** The desktop app for macOS and Linux is usable day to day, but the macOS build is ad-hoc signed and not notarized, and there is no Windows build or mobile app yet. Signed auto-updates start with this release. Real Hermes streaming and persisted conversations have been tested against a running gateway. Mobile native integration and voice remain unfinished. Hermes management pages are implemented, with host-specific availability and authentication limits. The browser preview never fabricates responses or connects through an insecure development proxy.
 
 ## Install
 
@@ -17,7 +17,7 @@ Download the latest build from the [Releases page](https://github.com/Browny01/b
 | Linux x86_64 (Debian or Ubuntu) | `Bridge-linux-amd64.deb`      |
 | Linux x86_64 (other)            | `Bridge-linux-amd64.AppImage` |
 
-Each file is also attached with the version in its name (for example `Bridge-0.4.0-macOS-arm64.dmg`). `SHA256SUMS.txt` lists the checksums; check a download with `shasum -a 256 -c SHA256SUMS.txt --ignore-missing`.
+Each file is also attached with the version in its name (for example `Bridge-0.5.0-macOS-arm64.dmg`). `SHA256SUMS.txt` lists the checksums; check a download with `shasum -a 256 -c SHA256SUMS.txt --ignore-missing`.
 
 - **macOS: the app is unsigned and not notarized** (ad-hoc signature only). Open the DMG and drag Bridge to Applications. The first time, right-click Bridge in Applications, choose **Open**, then confirm. If macOS still refuses, open **System Settings → Privacy & Security** and choose **Open Anyway**.
 - **Linux:** install the `.deb` with `sudo apt install ./Bridge-linux-amd64.deb`, or make the AppImage executable (`chmod +x Bridge-linux-amd64.AppImage`) and run it. The packages are not signed.
